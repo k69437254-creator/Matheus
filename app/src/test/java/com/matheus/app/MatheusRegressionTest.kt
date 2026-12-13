@@ -1,0 +1,154 @@
+package com.matheus.app
+
+import com.matheus.app.core.*
+import com.matheus.app.crypto.CryptoLab
+import com.matheus.app.evidence.EvidenceRepository
+import com.matheus.app.network.*
+import com.matheus.app.storage.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class MatheusRegressionTest {
+    private fun zip(vararg entries: Pair<String, ByteArray>): File = Files.createTempFile("matheus-fixture", ".apk").toFile().also { file ->
+        ZipOutputStream(file.outputStream()).use { out -> entries.forEach { (name, bytes) -> out.putNextEntry(ZipEntry(name)); out.write(bytes); out.closeEntry() } }
+    }
+    private fun text(value: String) = value.toByteArray(Charsets.ISO_8859_1)
+
+    @Test fun cryptoDoesNotConfuseGenericDigestOrShaAlgorithms() {
+        val f = zip("classes.dex" to text("Ljava/security/MessageDigest; getInstance runtime choice"), "classes2.dex" to text("MessageDigest.getInstance(\"SHA-256\") SHA-1"))
+        val r = CryptoLab().analyze(f).getOrThrow()
+        assertFalse(r.findings.any { it.ruleId == "CRYPTO_MD5" })
+        assertTrue(r.findings.any { it.ruleId == "CRYPTO_SHA256" })
+        assertTrue(r.findings.any { it.ruleId == "CRYPTO_SHA1" })
+    }
+
+    @Test fun cryptoNeedsSpecificMd5AndCipherEvidenceAndHandlesKeystoreContext() {
+        val f = zip("classes.dex" to text("MessageDigest.getInstance(\"MD5\") AES/GCM/NoPadding AndroidKeyStore"))
+        val r = CryptoLab().analyze(f).getOrThrow()
+        assertTrue(r.findings.any { it.ruleId == "CRYPTO_MD5" })
+        assertTrue(r.findings.any { it.ruleId == "CRYPTO_AES_GCM" })
+        assertFalse(r.findings.any { it.ruleId == "CRYPTO_AES_ECB" })
+        val keyStore = r.findings.single { it.ruleId == "CRYPTO_KEYSTORE" }
+        assertEquals(Severity.INFO, keyStore.severity)
+        assertNull(keyStore.remediation)
+    }
+
+    @Test fun desRequiresCryptoContextAndDexLimitIsReported() {
+        val f = zip("classes.dex" to text("design description DES words"), "classes2.dex" to text("DESede/ECB"))
+        val r = CryptoLab(maxBytesPerDex = 24).analyze(f).getOrThrow()
+        assertTrue(r.findings.any { it.ruleId == "CRYPTO_DES" })
+        assertTrue(r.warnings.isNotEmpty())
+        val falsePositive = zip("classes.dex" to text("DES is a common word in a design description"))
+        assertFalse(CryptoLab().analyze(falsePositive).getOrThrow().findings.any { it.ruleId == "CRYPTO_DES" })
+    }
+
+    private fun ipv4(protocol: Int = 6, payload: ByteArray = ByteArray(20), flagsOffset: Int = 0): ByteArray {
+        val p = ByteArray(20 + payload.size); p[0] = 0x45; val total = p.size
+        p[2] = (total ushr 8).toByte(); p[3] = total.toByte(); p[6] = (flagsOffset ushr 8).toByte(); p[7] = flagsOffset.toByte(); p[9] = protocol.toByte()
+        p[12] = 10; p[15] = 1; p[16] = 8; p[19] = 8; payload.copyInto(p, 20); return p
+    }
+    private fun tcp(src: Int = 1234, dst: Int = 443): ByteArray = ByteArray(20).also { b -> b[0] = (src ushr 8).toByte(); b[1] = src.toByte(); b[2] = (dst ushr 8).toByte(); b[3] = dst.toByte(); b[12] = 0x50 }
+    private fun udp(src: Int = 1200, dst: Int = 53, length: Int = 8): ByteArray = ByteArray(8).also { b -> b[0] = (src ushr 8).toByte(); b[1] = src.toByte(); b[2] = (dst ushr 8).toByte(); b[3] = dst.toByte(); b[4] = (length ushr 8).toByte(); b[5] = length.toByte() }
+
+    @Test fun packetParserValidatesIpAndTransportHeaders() {
+        val parser = NetworkPacketParser()
+        assertEquals(1234, parser.parse(ipv4(payload = tcp()), 1, Direction.OUTBOUND).getOrThrow().source.port)
+        assertTrue(parser.parse(ipv4(protocol = 17, payload = udp(length = 80)), 1, Direction.OUTBOUND).isFailure)
+        val brokenOffset = tcp().also { it[12] = 0x40 }
+        assertTrue(parser.parse(ipv4(payload = brokenOffset), 1, Direction.OUTBOUND).isFailure)
+        val truncated = ipv4(payload = tcp()); truncated[3] = 80
+        assertTrue(parser.parse(truncated, 1, Direction.OUTBOUND).isFailure)
+        val ipv6 = ByteArray(40).also { it[0] = 0x60 }
+        assertTrue(parser.parse(ipv6, 1, Direction.OUTBOUND).exceptionOrNull()?.message?.contains("IPv6") == true)
+    }
+
+    @Test fun fragmentsNeverReadPortsFromNonFirstFragment() {
+        val parser = NetworkPacketParser()
+        val first = parser.parse(ipv4(payload = tcp(), flagsOffset = 0x2000), 1, Direction.OUTBOUND).getOrThrow()
+        assertEquals(1234, first.source.port)
+        val later = parser.parse(ipv4(payload = ByteArray(8), flagsOffset = 1), 2, Direction.OUTBOUND).getOrThrow()
+        assertNull(later.source.port); assertNull(later.destination.port)
+    }
+
+    @Test fun flowAggregationIsBidirectionalBoundedAndKeepsDirections() {
+        val parser = NetworkPacketParser()
+        val out = parser.parse(ipv4(payload = tcp()), 10, Direction.OUTBOUND).getOrThrow()
+        val reverse = parser.parse(ipv4(payload = tcp(443, 1234)).also { it[12] = 8; it[15] = 8; it[16] = 10; it[19] = 1 }, 12, Direction.INBOUND).getOrThrow()
+        val ag = FlowAggregator(1); ag.accept(out); val merged = ag.accept(reverse)
+        assertEquals(1, ag.snapshot().size); assertEquals(2, merged.packets); assertEquals(1, merged.inboundPackets); assertEquals(1, merged.outboundPackets)
+        val next = parser.parse(ipv4(payload = tcp(55, 56)), 13, Direction.OUTBOUND).getOrThrow(); ag.accept(next); assertEquals(1, ag.snapshot().size)
+    }
+
+    @Test fun storageValidatesJsonScalarsAndTrailingContent() {
+        fun inspect(ext: String, body: String) = Files.createTempFile("json-fixture", ext).toFile().apply { writeText(body) }
+        for ((body, expected) in listOf("{}" to "object", "[]" to "array", "7" to "scalar", "true" to "scalar", "\"ok\"" to "scalar")) {
+            val r = StorageInspector().analyze(inspect(".dat", body)).getOrThrow(); assertEquals(StorageKind.JSON, r.kind); assertTrue(r.summary.contains(expected))
+        }
+        assertTrue(StorageInspector().analyze(inspect(".json", "{broken")).isFailure)
+        assertTrue(StorageInspector().analyze(inspect(".json", "{} garbage")).isFailure)
+        assertTrue(StorageInspector().analyze(inspect(".json", "'single quote'")).isFailure)
+    }
+
+    @Test fun storageSecuresXmlDetectsSqliteByHeaderAndEnforcesSize() {
+        val valid = Files.createTempFile("safe", ".xml").toFile().apply { writeText("<root><ok/></root>") }
+        assertTrue(StorageInspector().analyze(valid).getOrThrow().summary.contains("root"))
+        val xxe = Files.createTempFile("xxe", ".xml").toFile().apply { writeText("<!DOCTYPE root [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><root>&x;</root>") }
+        assertTrue(StorageInspector().analyze(xxe).isFailure)
+        val sqlite = Files.createTempFile("db", ".bin").toFile().apply { writeBytes("SQLite format 3\u0000data".toByteArray()) }
+        val dbReport = StorageInspector().analyze(sqlite).getOrThrow(); assertEquals(StorageKind.SQLITE_DETECTED, dbReport.kind); assertTrue(dbReport.summary.contains("لم يُحلل"))
+        val fake = Files.createTempFile("fake", ".sqlite").toFile().apply { writeText("not sqlite") }
+        assertEquals(StorageKind.UNKNOWN, StorageInspector().analyze(fake).getOrThrow().kind)
+        assertTrue(StorageInspector(1).analyze(valid).isFailure)
+    }
+
+    @Test fun evidenceRoundTripPreservesAllFieldsAndSkipsCorruptReports() {
+        val dir = Files.createTempDirectory("repository").toFile(); val repo = EvidenceRepository(dir)
+        val ev = Evidence(id = "e1", engine = EngineId.CRYPTO, kind = EvidenceKind.CRYPTO_REFERENCE, source = "classes2.dex", value = "MD5", confidence = Confidence.INFERRED, details = mapOf("context" to "getInstance"), collectedAtMs = 123)
+        val finding = Finding(id = "f1", engine = EngineId.CRYPTO, ruleId = "CRYPTO_MD5", title = "title", description = "desc", severity = Severity.HIGH, confidence = Confidence.INFERRED, evidenceIds = listOf("e1"), remediation = "replace algorithm")
+        val original = AnalysisSession(id = "s1", sourceName = "app.apk", sourceSha256 = "abc", startedAt = 42, findings = listOf(finding), evidence = listOf(ev), warnings = listOf("warning"))
+        assertTrue(repo.save(original)); assertEquals(original, repo.list().single())
+        File(dir, "corrupt.json").writeText("{bad json")
+        val restored = repo.listWithWarnings(); assertEquals(1, restored.sessions.size); assertEquals(1, restored.warnings.size)
+    }
+
+    @Test fun coordinatorRunsOnlyApplicableApkEnginesAndLinksEvidence() {
+        val f = zip("AndroidManifest.xml" to byteArrayOf(1), "classes.dex" to text("MD5 AES/ECB"), "classes2.dex" to text("https://api.example.com/v1"), "resources.arsc" to byteArrayOf(1, 2), "res/raw/config.xml" to text("<config/>"), "lib/arm64-v8a/libvalid.so" to byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0xb7.toByte(), 0), "lib/arm64-v8a/libbad.so" to text("not an ELF"))
+        val repository = EvidenceRepository(Files.createTempDirectory("coordinator").toFile())
+        val coordinator = AnalysisCoordinator(repository)
+        val report = coordinator.analyze(f)
+        assertTrue(report.saved); assertEquals(3, report.engines.count { it.status == EngineExecutionStatus.EXECUTED })
+        assertEquals(EngineExecutionStatus.UNAVAILABLE, report.engines.single { it.engine == EngineId.FRIDA }.status)
+        assertEquals(EngineExecutionStatus.UNAVAILABLE, report.engines.single { it.engine == EngineId.NETWORK }.status)
+        val inventory = report.engines.single { it.engine == EngineId.APK }.payload as com.matheus.app.apk.ApkInventory
+        assertEquals(2, inventory.dexEntries.size); assertEquals(2, inventory.nativeLibraries.size)
+        assertTrue(inventory.nativeLibraries.any { it.validElf }); assertTrue(inventory.nativeLibraries.any { !it.validElf }); assertTrue(inventory.resources.isNotEmpty())
+        assertTrue(report.engines.single { it.engine == EngineId.API }.evidence.isNotEmpty())
+        assertTrue(report.session.findings.all { finding -> finding.evidenceIds.all { id -> report.session.evidence.any { it.id == id } } })
+        assertEquals(report.session, repository.list().single())
+    }
+
+    @Test fun coordinatorCancellationKeepsCompletedResultsAndDoesNotRunNetwork() {
+        val f = zip("AndroidManifest.xml" to byteArrayOf(1), "classes.dex" to text("SHA-256"))
+        var checks = 0
+        val result = AnalysisCoordinator(EvidenceRepository(Files.createTempDirectory("cancel").toFile())).analyze(f, isCancelled = { checks++ >= 2 })
+        assertTrue(result.cancelled); assertTrue(result.engines.any { it.engine == EngineId.APK && it.status == EngineExecutionStatus.EXECUTED }); assertTrue(result.saved)
+    }
+
+    @Test fun failedEngineDoesNotDiscardSuccessfulSiblingResults() {
+        val f = zip("AndroidManifest.xml" to byteArrayOf(1), "classes.dex" to text("SHA-256 https://example.test/v1"))
+        val failingApk = object : AnalysisEngine<File, com.matheus.app.apk.ApkInventory> {
+            override val id = EngineId.APK
+            override fun analyze(input: File): Result<com.matheus.app.apk.ApkInventory> = Result.failure(IllegalStateException("synthetic APK engine failure"))
+        }
+        val report = AnalysisCoordinator(EvidenceRepository(Files.createTempDirectory("isolated-engine").toFile()), apk = failingApk).analyze(f)
+        assertEquals(EngineExecutionStatus.FAILED, report.engines.single { it.engine == EngineId.APK }.status)
+        assertEquals(EngineExecutionStatus.EXECUTED, report.engines.single { it.engine == EngineId.CRYPTO }.status)
+        assertEquals(EngineExecutionStatus.EXECUTED, report.engines.single { it.engine == EngineId.API }.status)
+        assertTrue(report.session.evidence.any { it.engine == EngineId.API })
+        assertTrue(report.saved)
+    }
+}

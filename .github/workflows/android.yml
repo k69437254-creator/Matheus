@@ -34,11 +34,45 @@ jobs:
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 
+      - name: Summarize JUnit results
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          files = glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')
+          if not files:
+              text = 'JUnit XML not produced; test counts unavailable.'
+          else:
+              totals = {'tests': 0, 'failures': 0, 'errors': 0, 'skipped': 0}
+              for path in files:
+                  root = ET.parse(path).getroot()
+                  for key in totals:
+                      totals[key] += int(root.attrib.get(key, '0'))
+              text = f"JUnit: {totals['tests']} tests, {totals['failures']} failures, {totals['errors']} errors, {totals['skipped']} skipped."
+          open('test-summary.txt', 'w').write(text + '\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write('## Unit test results\n\n' + text + '\n')
+          print(text)
+          PY
+
+      - name: Upload JUnit reports even on test failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Matheus-junit-results
+          path: |
+            app/build/test-results/testDebugUnitTest/*.xml
+            test-summary.txt
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
 
       - name: Create APK SHA-256
-        run: sha256sum app/build/outputs/apk/debug/app-debug.apk > app/build/outputs/apk/debug/app-debug.apk.sha256
+        run: |
+          sha256sum app/build/outputs/apk/debug/app-debug.apk > app/build/outputs/apk/debug/app-debug.apk.sha256
+          git rev-parse HEAD > app/build/outputs/apk/debug/SOURCE_COMMIT.txt
 
       - uses: actions/upload-artifact@v4
         with:
@@ -46,6 +80,9 @@ jobs:
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/debug/app-debug.apk.sha256
+            app/build/outputs/apk/debug/SOURCE_COMMIT.txt
             MATHEUS_2_IMPLEMENTATION_REPORT.md
+            app/build/test-results/testDebugUnitTest/*.xml
+            test-summary.txt
           if-no-files-found: error
           retention-days: 14

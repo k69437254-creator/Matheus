@@ -3,6 +3,8 @@ package com.matheus.app
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,11 +26,18 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import com.matheus.app.api.ApiReport
 import com.matheus.app.apk.ApkInventory
-import com.matheus.app.apk.AdvancedApkInspector
 import com.matheus.app.crypto.CryptoReport
-import com.matheus.app.crypto.CryptoLab
+import com.matheus.app.core.*
+import com.matheus.app.evidence.EvidenceRepository
 import java.util.zip.ZipFile
 
 private val Ink = Color(0xFF090B0F)
@@ -44,31 +53,54 @@ class MainActivity : ComponentActivity() {
         frida = FridaEngine(this)
         setContent { MatheusScreen(::inspectApk, frida) }
     }
-    private fun inspectApk(uri: Uri): ApkReport {
+    private fun inspectApk(uri: Uri, isCancelled: () -> Boolean, onProgress: (AnalysisProgress) -> Unit): ApkReport {
         val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
             val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (c.moveToFirst() && i >= 0) c.getString(i) else "selected.apk"
         } ?: "selected.apk"
-        val temp = java.io.File(cacheDir, "matheus-inspection.apk")
-        contentResolver.openInputStream(uri)?.use { input -> temp.outputStream().use { output -> input.copyTo(output) } } ?: error("تعذر قراءة ملف APK")
-        val entries = ZipFile(temp).use { zip -> val e = zip.entries(); buildList { while (e.hasMoreElements()) add(e.nextElement().name) } }
-        @Suppress("DEPRECATION") val info = packageManager.getPackageArchiveInfo(temp.absolutePath, PackageManager.GET_PERMISSIONS)
-        val advanced = AdvancedApkInspector().analyze(temp).getOrThrow()
-        val crypto = CryptoLab().analyze(temp).getOrThrow()
-        val api = com.matheus.app.api.ApiDiscovery().analyze(temp).getOrThrow()
-        return ApkReport(name, temp.length(), info?.packageName ?: "غير متاح", info?.versionName ?: "غير معروف", info?.applicationInfo?.minSdkVersion?.toString() ?: "غير معروف", info?.applicationInfo?.targetSdkVersion?.toString() ?: "غير معروف", info?.requestedPermissions?.toList().orEmpty(), entries.filter { Regex("""classes(\d*)\.dex""").matches(it) }.sorted(), entries.filter { it.startsWith("lib/") && it.endsWith(".so") }.distinct().sorted(), StaticIndicators.inspect(temp, info?.requestedPermissions?.toList().orEmpty()), advanced, crypto, api).also { temp.delete() }
+        val temp = java.io.File.createTempFile("matheus-inspection-", ".apk", cacheDir)
+        try {
+            contentResolver.openInputStream(uri)?.use { input -> temp.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024); var copied = 0L
+                while (true) {
+                    if (isCancelled()) throw CancellationException("تم إلغاء نسخ الملف")
+                    val count = input.read(buffer); if (count < 0) break
+                    copied += count; require(copied <= 512L * 1024 * 1024) { "حجم APK يتجاوز حد 512 MiB" }; output.write(buffer, 0, count)
+                }
+            } } ?: error("تعذر قراءة ملف APK")
+            val entries = ZipFile(temp).use { zip -> val e = zip.entries(); buildList { while (e.hasMoreElements()) add(e.nextElement().name) } }
+            @Suppress("DEPRECATION") val info = packageManager.getPackageArchiveInfo(temp.absolutePath, PackageManager.GET_PERMISSIONS)
+            val mainHandler = Handler(Looper.getMainLooper())
+            val unified = AnalysisCoordinator(EvidenceRepository(java.io.File(filesDir, "evidence"))).analyze(temp, name, isCancelled) { value -> mainHandler.post { onProgress(value) } }
+            val advanced = unified.engines.firstOrNull { it.engine == EngineId.APK }?.payload as? ApkInventory ?: error("فشل محرك APK")
+            val crypto = unified.engines.firstOrNull { it.engine == EngineId.CRYPTO }?.payload as? CryptoReport ?: error("فشل Crypto Lab")
+            val api = unified.engines.firstOrNull { it.engine == EngineId.API }?.payload as? ApiReport ?: error("فشل API Discovery")
+            ApkReport(name, temp.length(), info?.packageName ?: "غير متاح", info?.versionName ?: "غير معروف", info?.applicationInfo?.minSdkVersion?.toString() ?: "غير معروف", info?.applicationInfo?.targetSdkVersion?.toString() ?: "غير معروف", info?.requestedPermissions?.toList().orEmpty(), entries.filter { Regex("""classes(\d*)\.dex""").matches(it) }.sorted(), entries.filter { it.startsWith("lib/") && it.endsWith(".so") }.distinct().sorted(), StaticIndicators.inspect(temp, info?.requestedPermissions?.toList().orEmpty()), advanced, crypto, api, unified)
+        } finally { temp.delete() }
     }
 }
 
-private data class ApkReport(val name: String, val bytes: Long, val packageName: String, val version: String, val minSdk: String, val targetSdk: String, val permissions: List<String>, val dex: List<String>, val nativeLibs: List<String>, val indicators: StaticIndicators.Result, val advanced: ApkInventory, val crypto: CryptoReport, val api: ApiReport)
+private data class ApkReport(val name: String, val bytes: Long, val packageName: String, val version: String, val minSdk: String, val targetSdk: String, val permissions: List<String>, val dex: List<String>, val nativeLibs: List<String>, val indicators: StaticIndicators.Result, val advanced: ApkInventory, val crypto: CryptoReport, val api: ApiReport, val analysis: UnifiedAnalysisReport)
 
 @Composable
-private fun MatheusScreen(inspect: (Uri) -> ApkReport, frida: FridaEngine) {
+private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Unit) -> ApkReport, frida: FridaEngine) {
     var active by remember { mutableIntStateOf(0) }
     var report by remember { mutableStateOf<ApkReport?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var analysisProgress by remember { mutableStateOf<AnalysisProgress?>(null) }
+    val scope = rememberCoroutineScope()
+    var analysisJob by remember { mutableStateOf<Job?>(null) }
+    val cancellation = remember { AtomicBoolean(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) { loading = true; message = null; runCatching { inspect(uri) }.onSuccess { report = it }.onFailure { message = it.message ?: "فشل فحص الملف" }; loading = false }
+        if (uri != null && !loading) {
+            loading = true; message = null; analysisProgress = null; cancellation.set(false)
+            analysisJob = scope.launch {
+                try { val result = withContext(Dispatchers.IO) { inspect(uri, { cancellation.get() }) { analysisProgress = it } }; report = result }
+                catch (_: CancellationException) { message = "تم إلغاء الفحص؛ تم الاحتفاظ بالنتائج السابقة" }
+                catch (e: Exception) { message = e.message ?: "فشل فحص الملف" }
+                finally { loading = false; analysisJob = null }
+            }
+        }
     }
     MaterialTheme(colorScheme = darkColorScheme(background = Ink, surface = Panel, primary = Silver, secondary = BlueGrey)) {
         Scaffold(containerColor = Ink, bottomBar = {
@@ -102,10 +134,21 @@ private fun MatheusScreen(inspect: (Uri) -> ApkReport, frida: FridaEngine) {
 @Composable private fun ApkDashboard(picker: androidx.activity.compose.ManagedActivityResultLauncher<Array<String>, Uri?>, report: ApkReport?, loading: Boolean, message: String?, modifier: Modifier) {
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp), contentPadding = PaddingValues(top = 26.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
         item { Header() }
-        item { Button(onClick = { picker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Silver, contentColor = Ink)) { Icon(Icons.Default.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("اختيار ملف APK", fontWeight = FontWeight.Bold) } }
-        if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        item { Button(enabled = !loading, onClick = { picker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Silver, contentColor = Ink)) { Icon(Icons.Default.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("اختيار ملف APK", fontWeight = FontWeight.Bold) } }
+        if (loading) item { Column { LinearProgressIndicator(progress = { (analysisProgress?.let { it.completed.toFloat() / it.total.coerceAtLeast(1) } ?: 0f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth()); Text(analysisProgress?.let { "${it.completed}/${it.total} • ${it.message}" } ?: "جارٍ التحليل…", color = Muted, fontSize = 11.sp); TextButton(onClick = { cancellation.set(true); analysisJob?.cancel() }) { Text("إلغاء التحليل") } } }
         message?.let { item { Text(it, color = Color(0xFFFFA0A0), fontSize = 12.sp) } }
-        report?.let { item { ReportPanel(it) } }
+        report?.let { r ->
+            item {
+                Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("حالة التحليل الموحد", color = Silver, fontWeight = FontWeight.Bold)
+                        Detail("النتائج / الأدلة / التحذيرات", "${r.analysis.session.findings.size} / ${r.analysis.session.evidence.size} / ${r.analysis.warnings.size}")
+                        r.analysis.engines.forEach { engine -> Text("${engine.engine}: ${engine.status}${engine.error?.let { " — $it" } ?: ""}", color = if (engine.status == EngineExecutionStatus.FAILED) Color(0xFFFFA0A0) else Muted, fontSize = 11.sp) }
+                    }
+                }
+            }
+            item { ReportPanel(r) }
+        }
     }
 }
 

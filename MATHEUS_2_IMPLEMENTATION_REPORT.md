@@ -1,38 +1,35 @@
-# MATHEUS 2.0 — تقرير المرحلة الأولى
+# MATHEUS 2.0 — تقرير التدقيق والتنفيذ
 
-## ما تم تنفيذه فعليًا
+## حالة المستودع عند بدء التدقيق
 
-تم إنشاء طبقة `MATHEUS INTELLIGENCE CORE` بنماذج موحدة للأدلة والنتائج والجلسات، مع `EngineId` و`Severity` و`Confidence` و`EvidenceKind`، بحيث ترتبط كل نتيجة بمصدرها ودرجة الثقة بدل تجميع نصوص غير قابلة للتتبع.
+في 13 ديسمبر 2026 جرى جلب `main` من المستودع الأصلي والتحقق من HEAD. كان HEAD هو `da511fa6c36be7fa77b50c6cf6e9db99b3c1fe32`، وهو نفسه آخر SHA الوارد في الطلب؛ لم توجد commits أحدث أو تغييرات بعده. كان أحدث GitHub Actions run هو `49072346634` على SHA نفسه وانتهى بنجاح، كما نجح `testDebugUnitTest` و`assembleDebug` وفق سجل الخطوات.
 
-تمت إضافة محركات مستقلة قابلة للاختبار:
+لم يرفع ذلك التشغيل ملفات JUnit XML أو ملخصاً قابلاً لاستخراج عدد الاختبارات منه؛ لذلك لا يُعاد اعتماد أعداد الاختبارات القديمة الواردة في تقارير سابقة بوصفها نتيجة CI مثبتة. الـArtifact القديم احتوى APK وSHA-256 والتقرير فقط. لا توجد في ذلك التشغيل أدلة على اختبار Android حقيقي أو Frida/Network backend حي.
 
-- **Advanced APK Inspector:** جرد APK وDEX وموارد `res/` وملفات Native، حساب SHA-256، فحص ترويسة ELF، استخراج ABI من مسار المكتبة، وكشف مكتبات `.so` غير الصالحة.
-- **Crypto Lab:** كشف مؤشرات مرجعية لـMD5 وSHA-1 وAES/ECB وDES وAndroid Keystore من DEX، مع Evidence ومصدر وثقة. هذه مؤشرات triage وليست إثباتًا لسلوك تشفير وقت التشغيل.
-- **API Discovery:** استخراج عناوين HTTP/HTTPS والمضيفين من DEX مع تنقيح query، deduplication، حدود قراءة، ومصدر الدليل.
-- **Network Analysis:** محلل metadata لحزم IPv4 وTCP/UDP/ICMP وملخص التدفقات بحدود ثابتة، دون الادعاء بفك TLS أو معرفة التطبيق المالك للحزمة.
-- **Storage Inspector:** تحليل آمن محدود الحجم للملفات وJSON وXML، مع منع DTD/XXE في XML، وتوضيح أن SQLite يحتاج Android adapter في المرحلة التالية.
-- **Evidence Repository:** حفظ واستعادة جلسات الأدلة في JSON داخل مساحة التطبيق.
-- **واجهة APK:** نتيجة فحص APK تعرض SHA-256 وموارد APK وأدلة Crypto ومؤشرات API، مع إبقاء فحص Frida منفصلًا.
+## التدقيق والإصلاحات
 
-## الاختبارات والبناء
+- **Crypto Lab:** أزيل الربط الخاطئ بين `MessageDigest` العام وMD5. أضيف تمييز مستقل لـMD5 وSHA-1 وSHA-256، وفصل AES/GCM عن AES/ECB، وتحسين قرائن DES/3DES/DESede بالسياق. Android Keystore يظهر كمعلومة محايدة لا كإثبات أمن أو ضعف. لكل نتيجة Evidence بالمصدر والثقة، مع حد قراءة لكل DEX وتحذير عند الاقتصاص، ومع دعم ملفات DEX المتعددة.
+- **Network Engine:** تحولت قراءة البايتات إلى unsigned، وأضيفت صحة IPv4/IHL/Total Length وحدود الحزمة. عولجت fragmentation بحيث لا تُقرأ المنافذ من fragment غير أول، وأضيف تحقق TCP Data Offset وUDP Length. يعرض IPv6 كغير مدعوم بوضوح. مجمّع التدفقات يدمج الاتجاهين للـ5-tuple مع عدادات inbound/outbound وحد أقصى للتدفقات. هذا parser لحزم يزوده بها المستدعي، وليس التقاطاً حياً أو VPNService.
+- **Storage Inspector:** صار JSON يمر عبر parser مع رفض المستند التالف والبيانات الزائدة ودعم الجذر object/array/scalar. أُمن XML ضد DOCTYPE وXXE وexternal entities. تُكتشف SQLite من ترويسة الملف وتُعلن `SQLITE_DETECTED` دون ادعاء تحليلها؛ الامتداد وحده لا يكفي. توجد حدود قراءة فعلية وحالات واضحة للملفات التالفة وغير المقروءة.
+- **Evidence Repository:** صار المخطط versioned (الإصدار 2 مع قراءة بيانات الإصدار 1)، والحفظ يستخدم ملفاً مؤقتاً في المجلد نفسه ومزامنة ثم `ATOMIC_MOVE` والتحقق من البايتات. تُحفظ روابط Findings إلى Evidence، وremediation، وdetails، ووقت جمع الدليل، وتُستعاد الحقول كاملة. تُرفض التقارير ذات الروابط المكسورة أو الحجم غير المقبول، ويُتجاوز التقرير التالف مع تحذير دون إسقاط بقية التقارير.
+- **AnalysisCoordinator:** يجمع SHA-256 والجلسة وتشغيل APK/Crypto/API على APK فقط، أو Storage على ملف عام؛ لا يشغّل Network على APK. يبلغ عن Frida وNetwork كـ`UNAVAILABLE` لعدم وجود backend حي متحقق، ويتابع الفشل لكل محرك، ويتحقق من روابط evidence، يدعم الإلغاء بين المحركات، ويحفظ الجلسة وينتج `UnifiedAnalysisReport` مع تقدم.
+- **واجهة Android:** أُخرج تحليل APK من Main Thread إلى `Dispatchers.IO`، مع إلغاء وتقدم بين المحركات وحالة منفصلة لكل محرك وإحصاء findings/evidence/warnings، مع الاحتفاظ بالنتيجة السابقة عند بدء الفحص. حُذفت الملفات المؤقتة في `finally`.
+- **GitHub Actions:** الاختبارات تسبق البناء كما كان مطلوباً. أضيف جمع عدد الاختبارات من JUnit XML الناتج فعلياً، ورفع XML والملخص حتى عند فشل الاختبارات، وإرفاق تقارير الاختبار وSHA و`SOURCE_COMMIT.txt` مع Artifact APK. SHA المصدر هو commit الذي تعمل عليه عملية checkout نفسها.
 
-- اختبارات Frida السابقة: 10 اختبارات ناجحة.
-- اختبارات Matheus 2.0 الجديدة: 4 اختبارات ناجحة.
-- الإجمالي الحالي: **14 اختبارًا ناجحًا، 0 فشل، 0 أخطاء**.
-- البناء المحلي: `testDebugUnitTest assembleDebug` — **BUILD SUCCESSFUL**، 41 مهمة.
+## تغطية الاختبارات المضافة
 
-الاختبارات الحالية JVM/Offline. لا تُعد دليلًا على تشغيل VPN أو SQLite الخاص بـAndroid أو اتصال Frida حي.
+أضيفت اختبارات JVM اصطناعية تشمل: مراجع تشفير سالبة وإيجابية، SHA-1/SHA-256، AES/GCM، DES context وحد DEX؛ حزم IPv4 صحيحة وتالفة، fragments، IPv6 unsupported، اتجاهي التدفق وحد الذاكرة؛ JSON وXML/XXE وSQLite والتجاوز؛ round-trip لجميع الحقول واستعادة ملف تالف؛ ودورة APK متعددة DEX مع مكتبة ELF صالحة وغير صالحة وموارد ومؤشرات API عبر المنسق والمستودع.
 
-## ما لم يُدّعَ إنجازه
+أعداد الاختبارات ونتيجة البناء لهذا التغيير تُستخرج من GitHub Actions وملفات JUnit المرفوعة بعد تشغيل الـcommit النهائي؛ ولا تسجل هنا أعداداً يدوية. تصنيفها هو JVM Unit/Integration tests وليست Instrumentation أو Live Device tests.
 
-- لم يتم تنفيذ اعتراض VPN كامل أو TCP/UDP forwarding؛ `VpnService` يحتاج موافقة المستخدم وforeground service ومسار forwarding حقيقيًا.
-- لم يتم فك HTTPS أو تجاوز Certificate Pinning.
-- لم يتم ادعاء معرفة package owner من raw TUN packet.
-- لم يتم تنفيذ Crypto runtime monitor الحي؛ ذلك يحتاج Frida Backend حقيقيًا وتطبيق اختبار مصرحًا.
-- لم يتم تنفيذ استعادة كلمة مرور أو كسر تشفير. Recovery Workspace الآمن سيقبل ملفًا ومفتاحًا يقدمهما المستخدم في مرحلة لاحقة، دون تخمين عام.
-- SQLite وKeystore وPackageManager signing details تحتاج Android instrumented tests، وليست مثبتة باختبارات JVM.
-- لم يتم إجراء اتصال Frida حي لعدم توفر جهاز Root/Gadget مجهز.
+## ما لم يثبت أو بقي غير منفذ
 
-## القيود الأمنية والتشغيلية
+- لم يجر اختبار Instrumentation على جهاز Android فعلي، ولم يتوفر جهاز Android متصل أو Root/Gadget أو frida-server لاختبار Frida حي.
+- لا يوجد التقاط شبكة حي أو `VpnService` أو اعتراض/فك HTTPS؛ Network Engine يحلل فقط الحزم المقدمة إليه.
+- لا يوجد Android SQLite adapter في هذا التغيير؛ الترويسة تُكتشف فقط ولا تُحلل قاعدة البيانات.
+- لم تُنفذ مرحلة Web & API Intelligence الإضافية؛ تظل مؤجلة إلى ما بعد اجتياز التصحيحات والتحقق من CI.
+- لم تُعد كتابة Frida Engine؛ التعديل لم يمس تنفيذ Frida. لا تستنتج من اختبار JVM وجود Backend متحقق على جهاز حقيقي.
 
-التحليل مخصص للتطبيقات والملفات التي يملك المستخدم حق اختبارها. لا توجد ثنائيات Frida مضمّنة أو مصادر مجهولة. لا تُسجل المفاتيح أو كلمات المرور أو Authorization tokens في الأدلة العادية. Android Sandbox وSAF وقيود Package Visibility ما زالت نافذة.
+## أدلة النشر
+
+سيكون SHA النهائي ونتيجة الاختبارات ورابط Workflow وArtifact وبصمة APK النهائية موثقة في نتيجة التسليم بعد انتهاء GitHub Actions للـcommit الذي يحتوي هذه التغييرات. يُحسب SHA-256 المطلوب مباشرة من APK المنزّل، ويُقارن مع ملف البصمة المرفق.
