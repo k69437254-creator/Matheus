@@ -111,7 +111,7 @@ private fun MatheusScreen(inspect: (Uri) -> ApkReport, frida: FridaEngine) {
     var scriptName by remember { mutableStateOf("monitor") }
     var log by remember { mutableStateOf(listOf<FridaEngine.Event>()) }
     var error by remember { mutableStateOf<String?>(null) }
-    var running by remember { mutableStateOf(false) }
+    var sessionState by remember { mutableStateOf(FridaEngine.SessionState.IDLE) }
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(top = 22.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Header() }
         item { StatusCard(status, { status = engine.inspect(); targets = engine.listTargets() }) }
@@ -121,8 +121,8 @@ private fun MatheusScreen(inspect: (Uri) -> ApkReport, frida: FridaEngine) {
         item { Text("سكربت JavaScript", color = Silver, fontWeight = FontWeight.Bold) }
         item { OutlinedTextField(scriptName, { scriptName = it }, label = { Text("اسم السكربت") }, modifier = Modifier.fillMaxWidth(), singleLine = true) }
         item { OutlinedTextField(source, { source = it }, label = { Text("المصدر") }, modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp), minLines = 7) }
-        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Button(onClick = { selectedScript = engine.saveScript(scriptName, source); scripts = engine.loadScripts(); error = null }) { Text("حفظ") }; OutlinedButton(onClick = { if (selectedTarget == null) error = "اختر هدفًا أولًا" else if (selectedScript == null) selectedScript = engine.saveScript(scriptName, source); val target = selectedTarget; val script = selectedScript; if (target != null && script != null) { val result = engine.start(target, script) { e -> log = (log + e).takeLast(200) }; result.onSuccess { running = true; error = null }.onFailure { error = it.message }; } }) { Text("تشغيل الجلسة") }; OutlinedButton(onClick = { engine.stop(); running = false }) { Text("إيقاف") } } }
-        item { Text(if (running) "الجلسة نشطة" else "لا توجد جلسة نشطة", color = if (running) Color(0xFF8FE0A7) else Muted, fontSize = 12.sp) }
+        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Button(onClick = { selectedScript = engine.saveScript(scriptName, source); scripts = engine.loadScripts(); error = null }) { Text("حفظ") }; OutlinedButton(onClick = { if (selectedTarget == null) error = "اختر هدفًا أولًا" else if (selectedScript == null) selectedScript = engine.saveScript(scriptName, source); val target = selectedTarget; val script = selectedScript; if (target != null && script != null) { val result = engine.start(target, script) { e -> log = (log + e).takeLast(200); sessionState = engine.activeSession()?.state ?: sessionState }; result.onSuccess { sessionState = it.state; error = null }.onFailure { sessionState = FridaEngine.SessionState.FAILED; error = it.message }; } }) { Text("تشغيل الجلسة") }; OutlinedButton(onClick = { engine.stop(); sessionState = FridaEngine.SessionState.STOPPED }) { Text("إيقاف") } } }
+        item { Text("حالة الجلسة: ${sessionState.name}", color = if (sessionState == FridaEngine.SessionState.RUNNING) Color(0xFF8FE0A7) else Muted, fontSize = 12.sp) }
         error?.let { item { Text(it, color = Color(0xFFFFA0A0), fontSize = 12.sp) } }
         item { Text("السجل المباشر (${log.size})", color = Silver, fontWeight = FontWeight.Bold) }
         items(log.reversed()) { event -> Text("${event.kind} • ${event.message}", color = if (event.kind == "error") Color(0xFFFFA0A0) else Muted, fontSize = 11.sp) }
