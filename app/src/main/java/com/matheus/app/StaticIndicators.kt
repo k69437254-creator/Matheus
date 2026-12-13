@@ -34,6 +34,10 @@ internal object StaticIndicators {
     fun inspect(apk: File, permissions: List<String>): Result {
         val urls = linkedSetOf<String>()
         val domains = linkedSetOf<String>()
+        val warnings = mutableListOf<String>()
+        var truncated = false
+        var dexEntriesScanned = 0
+        var totalDexBytes = 0
         ZipFile(apk).use { zip ->
             val entries = zip.entries()
             while (entries.hasMoreElements()) {
@@ -65,10 +69,6 @@ internal object StaticIndicators {
             }
         }
         val findings = mutableListOf<String>()
-        val warnings = mutableListOf<String>()
-        var truncated = false
-        var dexEntriesScanned = 0
-        var totalDexBytes = 0
         var score = 0
         sensitivePermissions.forEach { (permission, label) ->
             if (permission in permissions) {

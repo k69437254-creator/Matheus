@@ -161,7 +161,7 @@ const api_key = "local-test-secret-12345";
         assertTrue(binaryResult.contains("00 01 02 ff 80"))
     }
 
-    @Test fun harImporterRejectsInvalidHarAndExcessiveEntryCounts()
+    @Test fun harImporterRejectsInvalidHarAndExcessiveEntryCounts() {
         assertTrue(runCatching { HarImporter.parse("{bad") }.isFailure)
         val many = (0..1000).joinToString(",") { """{"request":{},"response":{}}""" }
         assertTrue(runCatching { HarImporter.parse("""{"log":{"entries":[$many]}}""") }.isFailure)
