@@ -8,6 +8,8 @@
 
 مسار Root يتحقق من `su` ونتيجة `id=uid=0`، ثم يستطيع تشغيل `frida-server` على `127.0.0.1:27042` وفحصه قبل إنشاء الجلسة. مسار Gadget يفحص مكتبة Gadget والـABI و`frida-gadget.config` ويختبر العنوان والمنفذ قبل الاتصال. لا يستخدم التطبيق `-U` كطريقة اتصال عامة ولا يخلط بين USB/ADB واتصال TCP.
 
+بعد فتح TCP ينفذ التطبيق مصافحة عبر Frida CLI نفسه، وليس مجرد فحص Socket؛ يستخدم `-n Gadget` لمسار Gadget ويتحقق من الوصول إلى الهدف عبر `send('matheus-frida-probe')`. كما يدعم أسماء Android الشائعة `libgadget.so` و`libgadget.config.so` و`libfrida-gadget.so` ويتحقق من `interaction` وABI والمنفذ.
+
 دورة الجلسة هي `IDLE → CONNECTING → CONNECTED → SCRIPT_LOADING → RUNNING → STOPPING → STOPPED` أو `FAILED`. لا تصبح الجلسة `RUNNING` إلا بعد وصول رسالة Frida فعلية من نوع `send`. تُحفظ الأحداث مع نوعها وتوقيتها ورمز خروج العملية في JSON، ويتوفر تصدير HTML.
 
 ## القيود ومتطلبات التشغيل

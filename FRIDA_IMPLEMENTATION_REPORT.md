@@ -1,24 +1,22 @@
-# تقرير إصلاح Frida Engine — Matheus
+# تقرير تصحيح Frida Engine — Matheus
 
-## النتيجة
+## الحالة
 
-أُصلحت المعمارية بحيث لا تختلط مكونات Frida ولا تتحول عملية `ProcessBuilder` وحدها إلى جلسة ناجحة. صار المحرك يميز بين Frida CLI Client وfrida-server وFrida Gadget، ولا يعرض `READY` إلا بعد التحقق من Backend متصل فعليًا عبر TCP.
+تم تصحيح العيوب المتبقية في مسار Gadget والاتصال. المحرك يفصل بين Frida CLI Client و`frida-server` وFrida Gadget، ولا يعتبر وجود executable أو فتح TCP دليلًا كافيًا على الجاهزية.
 
-## ما تم إصلاحه
+## الإصلاحات الأخيرة
 
-`RuntimeManager` يبحث عن Frida CLI فقط كعميل، ويبحث عن `frida-server` منفصلًا. يتحقق من الإصدارين والتوافق، ويتحقق من `su` ونتيجة `id` قبل اعتبار Root متاحًا. عند وجود خادم Root مصرح به، يستطيع تشغيل `frida-server` على `127.0.0.1:27042` ثم يفحص المنفذ قبل السماح بالجلسة، ويوقف العملية التي بدأها عند إيقاف المحرك.
+أصبح أمر Gadget يستخدم عنوان الاتصال مع الهدف الصريح `-n Gadget` ويحمل ملف JavaScript. أوامر Root تستخدم Attach للهدف الجاري وSpawn للهدف المتوقف، مع رفض أي هدف فارغ قبل بناء الأمر.
 
-أُزيل استخدام `-U` كمسار اتصال عام داخل التطبيق. جلسة Root تستخدم `-H 127.0.0.1:27042`، وجلسة Gadget تستخدم عنوان ومنفذ الإعداد المقروء من Gadget، ولا يُسمح بالمسار إذا لم ينجح فحص TCP. وجود ملف تنفيذي أو مكتبة `.so` أو إصدار وحده لا يكفي.
+بعد فتح TCP، يشغل المحرك اختبار مصافحة فعليًا بواسطة Frida CLI نفسه (`-H host:port` مع تعداد/الوصول إلى الهدف و`send('matheus-frida-probe')`). إذا كان المنفذ مفتوحًا لكنه لا يتكلم بروتوكول Frida، تُرفض الجلسة ولا تظهر `READY`.
 
-يقرأ `TargetManager` مكتبة Gadget والـABI وملف `frida-gadget.config` إن كان ضمن APK، ويستخرج العنوان والمنفذ عند وجودهما. عدم وجود إعداد قابل للقراءة أو عدم استجابة المنفذ يظهر كفشل واضح، وليس كهدف جاهز.
+تم توسيع اكتشاف Gadget ليدعم `libgadget.so` و`libgadget.config.so` و`libfrida-gadget.so`. يقرأ المحرك ABI وملف الإعداد ونوع `interaction` والعنوان والمنفذ، ويتحقق من ABI الجهاز ومن `interaction=listen` قبل محاولة المصافحة. وجود المكتبة وحده لا يجعل الهدف جاهزًا.
 
-أصبحت دورة حياة الجلسة صريحة: `IDLE → CONNECTING → CONNECTED → SCRIPT_LOADING → RUNNING → STOPPING → STOPPED` مع `FAILED` عند فشل الاتصال أو العملية. لا تصبح الجلسة `RUNNING` إلا عند استقبال رسالة Frida من نوع `send`، ولا تُصنف كل أسطر stdout كأحداث سكربت؛ رسائل Frida JSON تُصنف إلى message/error/console، والأسطر الأخرى runtime.
+تم تحسين تحليل مخرجات CLI ليقبل رسائل JSON الخاصة بـ`send` و`error` و`log`، إضافة إلى الصيغ النصية `message:` و`error:` و`console:` ورسائل attach/spawn/connect والأخطاء النصية. لا تُصنف كل أسطر stdout كأحداث سكربت. تصبح الجلسة `RUNNING` فقط بعد رسالة سكربت فعلية.
 
-أُضيفت صلاحية `INTERNET` لاتصالات TCP، كما عُدلت الواجهة لتعرض حالة Backend وحالة الجلسة بدل Boolean مضلل.
+## الاختبارات المنفذة
 
-## الاختبارات
-
-نجح البناء والاختبارات:
+نجح:
 
 ```text
 :app:testDebugUnitTest
@@ -26,26 +24,15 @@
 BUILD SUCCESSFUL
 ```
 
-تغطي اختبارات الوحدة حفظ وتحميل وحذف JavaScript، رفض JavaScript غير المتوازن، حفظ واستعادة جلسة كاملة مع Backend والحالة ورمز الخروج، تصدير HTML، وعدم إعلان `READY` عند غياب Client/Backend.
+وتشمل الاختبارات الحالية إدارة السكربتات، رفض JavaScript غير المتوازن، حفظ واستعادة JSON وHTML، عدم إعلان READY عند غياب Backend، بناء أمر Gadget الذي يحتوي `-n Gadget` وملف السكربت، ورفض الهدف الفارغ.
 
-لم يُنفذ اختبار Android Instrumentation أو سيناريو Frida حي في هذا الـsandbox، لأن البيئة لا تحتوي جهاز Android متصلًا أو Root أو Frida CLI/server/Gadget فعليًا. لذلك لم يتم استبدال الاختبار الحقيقي بـMock ولم تُضاف ثنائيات Frida إلى المستودع. يلزم جهاز اختبار مملوك أو مصرح به لتشغيل السيناريو: تطبيق Gadget مهيأ أو frida-server متوافق، ثم تشغيل `send()` واستقبالها والتحقق من التقرير.
+لم يُنفذ اختبار Instrumentation أو اتصال Frida حي في بيئة البناء الحالية؛ لا يوجد جهاز Android متصل أو Root أو Frida CLI/server/Gadget حقيقي. لذلك لم يتم تحويل اختبار التكامل إلى Mock ولم تُضاف ثنائيات Frida غير مرخصة. اختبار `send()` الحي ونجاح Attach/Gadget ما زال يتطلب جهاز اختبار مملوكًا أو مصرحًا ومجهزًا فعليًا.
 
-## القيود الصريحة
+## اعتماد Frida على Android
 
-- Android العادي لا يسمح بحقن عملية تطبيق آخر؛ يلزم Root مع frida-server أو APK اختباري مملوك مدمج فيه Gadget.
-- اكتشاف Gadget من APK لا يثبت قابلية الاتصال؛ يجب أن يكون config والـABI والمنفذ صحيحين وأن يستجيب الطرف الآخر.
-- التطبيق لا يوقع أو يعدل APK للمستخدم ولا يتجاوز DRM أو يستخرج أسرارًا.
-- لا يتوفر مسار USB/ADB عام داخل التطبيق؛ الاتصال المدعوم في هذه المعمارية هو TCP المحلي لخادم Root أو TCP الخاص بـGadget.
+لا يفترض التطبيق أن Termux مرئي تلقائيًا للتطبيق. عميل Frida يجب أن يكون executable متاحًا في مساحة التطبيق الخاصة أو عبر مسار بيئي مصرح به، بينما `frida-server` يحتاج Root ومطابقة إصدار/ABI. لا يضمّن المشروع ثنائيات Frida، ولا يوقع أو يعدل APK تلقائيًا.
 
-## الملفات الرئيسية
+## APK
 
-- `app/src/main/java/com/matheus/app/FridaEngine.kt`
-- `app/src/main/java/com/matheus/app/MainActivity.kt`
-- `app/src/test/java/com/matheus/app/FridaEngineTest.kt`
-- `app/src/main/AndroidManifest.xml`
-- `README.md`
-
-## APK الجديد
-
-- المسار المحلي: `app/build/outputs/apk/debug/app-debug.apk`
-- SHA-256: `64c81c536d91467c202f00796f3fe9a4cfcf3de048f5e314b1640310df171155`
+- المسار: `app/build/outputs/apk/debug/app-debug.apk`
+- يلزم إعادة حساب SHA-256 بعد آخر بناء قبل التسليم النهائي.

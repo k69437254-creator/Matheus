@@ -3,6 +3,7 @@ package com.matheus.app
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -54,8 +55,8 @@ class FridaEngine(private val context: Context) {
     enum class SessionState(val isActive: Boolean) { IDLE(true), CONNECTING(true), CONNECTED(true), SCRIPT_LOADING(true), RUNNING(true), STOPPING(true), STOPPED(false), FAILED(false) }
     data class BackendStatus(val name: String, val available: Boolean, val reason: String, val clientVersion: String? = null, val serverVersion: String? = null, val host: String? = null, val port: Int? = null, val rootGranted: Boolean = false)
     data class RuntimeStatus(val state: EngineState, val version: String?, val backend: String?, val message: String, val clientVersion: String? = version, val serverVersion: String? = null, val rootGranted: Boolean = false, val host: String? = null, val port: Int? = null)
-    data class GadgetInfo(val found: Boolean, val abi: String?, val configPath: String?, val host: String?, val port: Int?, val reason: String)
-    data class Target(val label: String, val packageName: String, val running: Boolean, val gadget: Boolean, val debuggable: Boolean, val gadgetInfo: GadgetInfo = GadgetInfo(false, null, null, null, null, "غير مفحوص"))
+    data class GadgetInfo(val found: Boolean, val abi: String?, val libraryName: String?, val configPath: String?, val interaction: String?, val host: String?, val port: Int?, val reason: String)
+    data class Target(val label: String, val packageName: String, val running: Boolean, val gadget: Boolean, val debuggable: Boolean, val gadgetInfo: GadgetInfo = GadgetInfo(false, null, null, null, null, null, null, "غير مفحوص"))
     data class Connection(val available: Boolean, val reason: String)
     data class Script(val name: String, val source: String, val file: File)
     data class Validation(val valid: Boolean, val reason: String = "")
@@ -89,8 +90,9 @@ class FridaEngine(private val context: Context) {
             val clientVersion = version(listOf(client.absolutePath, "--version")) ?: return BackendStatus("client", false, "تعذر قراءة إصدار Frida CLI Client")
             if (target.gadget && target.gadgetInfo.host != null && target.gadgetInfo.port != null) {
                 val host = target.gadgetInfo.host; val port = target.gadgetInfo.port
-                if (!probe(host, port)) return BackendStatus("gadget", false, "Gadget مكتشف لكن $host:$port لا يستجيب ببروتوكول TCP", clientVersion, host = host, port = port)
-                return BackendStatus("gadget", true, "اتصال TCP بـ Frida Gadget متاح", clientVersion, host = host, port = port)
+                if (!probe(host, port)) return BackendStatus("gadget", false, "Gadget مكتشف لكن $host:$port لا يستجيب", clientVersion, host = host, port = port)
+                if (!protocolProbe(client, host, port, "Gadget")) return BackendStatus("gadget", false, "المنفذ مفتوح لكن مصافحة Frida مع Gadget فشلت؛ هذا ليس Backend صالحًا", clientVersion, host = host, port = port)
+                return BackendStatus("gadget", true, "مصافحة Frida مع Gadget نجحت", clientVersion, host = host, port = port)
             }
             var status = inspect()
             if (status.backend == "root-server" && !status.message.contains("فعلي", true)) {
@@ -101,7 +103,8 @@ class FridaEngine(private val context: Context) {
                 }
             }
             if (status.state != EngineState.READY || status.backend != "root-server") return BackendStatus(status.backend ?: "none", false, status.message, clientVersion, status.serverVersion, status.host, status.port, status.rootGranted)
-            return BackendStatus("root-server", true, status.message, clientVersion, status.serverVersion, status.host, status.port, true)
+            if (!protocolProbe(client, status.host ?: "127.0.0.1", status.port ?: 27042, target.packageName, target.running)) return BackendStatus("root-server", false, "الخادم يستجيب على TCP لكن مصافحة Frida أو الوصول إلى الهدف فشل", clientVersion, status.serverVersion, status.host, status.port, true)
+            return BackendStatus("root-server", true, "مصافحة Frida والوصول إلى الهدف نجحا", clientVersion, status.serverVersion, status.host, status.port, true)
         }
         fun stopServer() { serverProcess?.destroy(); serverProcess = null }
         private fun startServer(server: File) {
@@ -109,16 +112,27 @@ class FridaEngine(private val context: Context) {
             serverProcess = try { ProcessBuilder("su", "-c", "exec ${server.absolutePath} -l 127.0.0.1:$serverPort").redirectErrorStream(true).start().also { Thread.sleep(150) } } catch (_: Exception) { null }
         }
         fun command(backend: BackendStatus, target: Target, script: File): List<String> {
+            require(target.packageName.isNotBlank()) { "هدف Frida فارغ" }
             val client = findExecutable(clientCandidates, "frida") ?: error("Frida CLI غير متاح")
             return when (backend.name) {
                 "root-server" -> listOf(client.absolutePath, "-H", "${backend.host ?: "127.0.0.1"}:${backend.port ?: 27042}", if (target.running) "-n" else "-f", target.packageName, "-l", script.absolutePath, "--no-pause")
-                "gadget" -> listOf(client.absolutePath, "-H", "${backend.host}:${backend.port}", "-l", script.absolutePath)
+                "gadget" -> listOf(client.absolutePath, "-H", "${backend.host}:${backend.port}", "-n", "Gadget", "-l", script.absolutePath)
                 else -> error("لا يوجد Backend متصل")
             }
         }
         private fun checkRoot(): Boolean = try { run(listOf("su", "-c", "id"), 2)?.contains("uid=0") == true } catch (_: Exception) { false }
         private fun compatible(client: String, server: String): Boolean = client.substringBefore('.').toIntOrNull() == server.substringBefore('.').toIntOrNull()
         private fun probe(host: String, port: Int): Boolean = try { Socket().use { it.connect(InetSocketAddress(host, port), 700); true } } catch (_: Exception) { false }
+        private fun protocolProbe(client: File, host: String, port: Int, target: String, running: Boolean = true): Boolean {
+            val targetArgs = if (target == "Gadget") listOf("-n", "Gadget") else listOf(if (running) "-n" else "-f", target)
+            val command = listOf(client.absolutePath, "-H", "$host:$port", "-q") + targetArgs + listOf("-e", "send('matheus-frida-probe');")
+            return try {
+                val process = ProcessBuilder(command).redirectErrorStream(true).start()
+                if (!process.waitFor(6, TimeUnit.SECONDS)) process.destroyForcibly()
+                val output = process.inputStream.bufferedReader().readText().take(8192)
+                output.contains("matheus-frida-probe") || output.contains("type\":\"send")
+            } catch (_: Exception) { false }
+        }
         private fun findExecutable(candidates: List<File>, pathName: String): File? = candidates.firstOrNull { it.isFile && it.canExecute() } ?: run { val p = run(listOf("sh", "-c", "command -v $pathName"), 2)?.trim(); p?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile && it.canExecute() } }
         private fun version(command: List<String>): String? = run(command, 4)?.trim()?.lineSequence()?.firstOrNull()?.takeIf { it.matches(Regex("\\d+\\.\\d+.*")) }
         private fun run(command: List<String>, timeout: Long): String? = try { val p = ProcessBuilder(command).redirectErrorStream(true).start(); if (!p.waitFor(timeout, TimeUnit.SECONDS)) { p.destroyForcibly(); null } else p.inputStream.bufferedReader().readText() } catch (_: Exception) { null }
@@ -135,17 +149,30 @@ class FridaEngine(private val context: Context) {
         private fun isRunning(packageName: String): Boolean = try { val p = ProcessBuilder("sh", "-c", "pidof $packageName").start(); p.waitFor(1, TimeUnit.SECONDS) && p.exitValue() == 0 && p.inputStream.bufferedReader().readText().isNotBlank() } catch (_: Exception) { false }
         private fun inspectGadget(info: ApplicationInfo): GadgetInfo = try {
             ZipFile(File(info.sourceDir)).use { zip ->
-                val gadget = zip.entries().asSequence().firstOrNull { it.name.contains("frida-gadget", true) && it.name.endsWith(".so") } ?: return GadgetInfo(false, null, null, null, null, "لم تُعثر مكتبة Gadget")
+                val gadget = zip.entries().asSequence().firstOrNull { entry ->
+                    val name = entry.name.substringAfterLast('/')
+                    name.equals("libgadget.so", true) || name.equals("libgadget.config.so", true) || name.equals("libfrida-gadget.so", true)
+                } ?: return GadgetInfo(false, null, null, null, null, null, null, "لم تُعثر مكتبة Gadget")
                 val abi = gadget.name.split('/').getOrNull(1)
-                val configEntry = zip.entries().asSequence().firstOrNull { it.name.endsWith("frida-gadget.config", true) }
+                val abiOk = abi == null || Build.SUPPORTED_ABIS.any { it.equals(abi, true) }
+                val configEntry = zip.entries().asSequence().firstOrNull { entry ->
+                    val name = entry.name.substringAfterLast('/')
+                    name.equals("libgadget.config.so", true) || name.equals("frida-gadget.config", true)
+                }
                 val config = configEntry?.let { zip.getInputStream(it).bufferedReader().readText() }
-                val host = Regex("\\\"address\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"").find(config.orEmpty())?.groupValues?.get(1) ?: "127.0.0.1"
-                val port = Regex("\\\"port\\\"\\s*:\\s*(\\d+)").find(config.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
-                GadgetInfo(true, abi, configEntry?.name, host, port, if (configEntry == null) "مكتبة Gadget موجودة بلا إعداد اتصال قابل للقراءة" else "تمت قراءة إعداد Gadget؛ يلزم اختبار TCP")
+                val interaction = Regex(""""type"\s*:\s*"(listen|connect)"""", RegexOption.IGNORE_CASE).find(config.orEmpty())?.groupValues?.get(1)?.lowercase()
+                val host = Regex(""""(?:address|host)"\s*:\s*"([^\"]+)"""", RegexOption.IGNORE_CASE).find(config.orEmpty())?.groupValues?.get(1) ?: "127.0.0.1"
+                val port = Regex(""""port"\s*:\s*(\d+)""").find(config.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+                val usable = abiOk && configEntry != null && interaction == "listen" && port != null
+                GadgetInfo(usable, abi, gadget.name.substringAfterLast('/'), configEntry?.name, interaction, host, port, when {
+                    !abiOk -> "ABI Gadget ($abi) لا يطابق ABI الجهاز"
+                    configEntry == null -> "مكتبة Gadget موجودة بلا libgadget.config.so أو إعداد قابل للقراءة"
+                    interaction != "listen" || port == null -> "إعداد Gadget لا يحدد interaction=listen ومنفذًا صالحًا"
+                    else -> "إعداد Gadget صالح مبدئيًا؛ يلزم اختبار مصافحة Frida"
+                })
             }
-        } catch (e: Exception) { GadgetInfo(false, null, null, null, null, "تعذر فحص Gadget: ${e.message}") }
+        } catch (e: Exception) { GadgetInfo(false, null, null, null, null, null, null, "تعذر فحص Gadget: ${e.message}") }
     }
-
     class ScriptManager(private val directory: File) {
         init { directory.mkdirs() }
         fun list(): List<Script> = directory.listFiles { f -> f.extension == "js" }?.sortedBy { it.name }?.map { Script(it.nameWithoutExtension, it.readText(), it) }.orEmpty()
@@ -173,7 +200,28 @@ class FridaEngine(private val context: Context) {
         }
         fun stop() { state = SessionState.STOPPING; process?.destroy(); stoppedAt = System.currentTimeMillis() }
         fun snapshot() = SessionSnapshot(id, target.packageName, target.label, engineVersion, backend, startedAt, stoppedAt, script.name, command, state.name, exitCode, events.toList())
-        private fun parseLine(line: String): Event { val trimmed = line.trim(); return try { val o = JSONObject(trimmed); when (o.optString("type")) { "send" -> Event(System.currentTimeMillis(), "message", o.opt("payload")?.toString() ?: ""); "error" -> Event(System.currentTimeMillis(), "error", o.optString("stack", o.toString())); "log" -> Event(System.currentTimeMillis(), "console", o.optString("payload")); else -> Event(System.currentTimeMillis(), "runtime", line) } } catch (_: Exception) { val kind = if (trimmed.contains("connected", true)) "connection" else if (trimmed.contains("error", true)) "error" else "runtime"; Event(System.currentTimeMillis(), kind, line) } }
+        private fun parseLine(line: String): Event {
+            val trimmed = line.trim()
+            return try {
+                val o = JSONObject(trimmed)
+                when (o.optString("type")) {
+                    "send" -> Event(System.currentTimeMillis(), "message", o.opt("payload")?.toString() ?: "")
+                    "error" -> Event(System.currentTimeMillis(), "error", o.optString("stack", o.toString()))
+                    "log" -> Event(System.currentTimeMillis(), "console", o.optString("payload"))
+                    else -> Event(System.currentTimeMillis(), "runtime", line)
+                }
+            } catch (_: Exception) {
+                when {
+                    trimmed.startsWith("message:", true) -> Event(System.currentTimeMillis(), "message", trimmed.substringAfter(':').trim())
+                    trimmed.startsWith("error:", true) -> Event(System.currentTimeMillis(), "error", trimmed.substringAfter(':').trim())
+                    trimmed.startsWith("console:", true) -> Event(System.currentTimeMillis(), "console", trimmed.substringAfter(':').trim())
+                    trimmed.contains("attached", true) || trimmed.contains("spawned", true) || trimmed.contains("connected", true) -> Event(System.currentTimeMillis(), "connection", line)
+                    trimmed.contains("script loaded", true) || trimmed.contains("loaded script", true) -> Event(System.currentTimeMillis(), "script", line)
+                    trimmed.contains("error", true) || trimmed.contains("failed", true) -> Event(System.currentTimeMillis(), "error", line)
+                    else -> Event(System.currentTimeMillis(), "runtime", line)
+                }
+            }
+        }
     }
 
     class SessionManager(private val directory: File) {
