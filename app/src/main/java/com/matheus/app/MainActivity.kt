@@ -58,7 +58,7 @@ class MainActivity : ComponentActivity() {
             val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (c.moveToFirst() && i >= 0) c.getString(i) else "selected.apk"
         } ?: "selected.apk"
         val temp = java.io.File.createTempFile("matheus-inspection-", ".apk", cacheDir)
-        try {
+        return try {
             contentResolver.openInputStream(uri)?.use { input -> temp.outputStream().use { output ->
                 val buffer = ByteArray(64 * 1024); var copied = 0L
                 while (true) {
