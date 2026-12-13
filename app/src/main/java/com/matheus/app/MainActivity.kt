@@ -108,25 +108,27 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
             NavigationBar(containerColor = Panel) {
                 NavigationBarItem(active == 0, { active = 0 }, icon = { Icon(Icons.Default.Dashboard, null) }, label = { Text("الرئيسية") })
                 NavigationBarItem(active == 1, { active = 1 }, icon = { Icon(Icons.Default.FolderOpen, null) }, label = { Text("فحص APK") })
-                NavigationBarItem(active == 2, { active = 2 }, icon = { Icon(Icons.Default.BugReport, null) }, label = { Text("Frida") })
-                NavigationBarItem(active == 3, { active = 3 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("الإعدادات") })
+                NavigationBarItem(active == 2, { active = 2 }, icon = { Icon(Icons.Default.Public, null) }, label = { Text("Web/API") })
+                NavigationBarItem(active == 3, { active = 3 }, icon = { Icon(Icons.Default.BugReport, null) }, label = { Text("Frida") })
             }
         }) { pad ->
             when (active) {
-                2 -> FridaDashboard(frida, Modifier.padding(pad))
+                2 -> WebApiDashboard(Modifier.padding(pad))
+                3 -> FridaDashboard(frida, Modifier.padding(pad))
                 1 -> ApkDashboard(picker, report, loading, message, analysisProgress, { cancellation.set(true); analysisJob?.cancel() }, Modifier.padding(pad))
-                else -> HomeDashboard({ active = 1 }, { active = 2 }, Modifier.padding(pad))
+                else -> HomeDashboard({ active = 1 }, { active = 2 }, { active = 3 }, Modifier.padding(pad))
             }
         }
     }
 }
 
-@Composable private fun HomeDashboard(openApk: () -> Unit, openFrida: () -> Unit, modifier: Modifier) {
+@Composable private fun HomeDashboard(openApk: () -> Unit, openWebApi: () -> Unit, openFrida: () -> Unit, modifier: Modifier) {
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp), contentPadding = PaddingValues(top = 26.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
         item { Header() }
         item { Surface(color = Panel, shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(19.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Text("مساحة التحليل", color = Muted); Text("افهم التطبيق من الداخل", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.SemiBold); Text("فحص APK ثابت أو جلسة Frida حقيقية ضمن بيئة اختبار مصرح بها.", color = Muted, fontSize = 13.sp, lineHeight = 21.sp) } } }
         item { Text("الأدوات", color = Silver, fontWeight = FontWeight.Bold) }
         item { ToolRow(Icons.Default.Apps, "تحليل APK", "معلومات الحزمة والصلاحيات وملفات DEX", openApk) }
+        item { ToolRow(Icons.Default.Public, "Web & API Intelligence", "اكتشاف الأسرار وفحص طلبات واستجابات HTTPS", openWebApi) }
         item { ToolRow(Icons.Default.BugReport, "Frida / Dynamic", "محرك حقيقي مع هدف Root أو Gadget متوافق", openFrida) }
         item { Text("لا يحقن التطبيق في تطبيقات عشوائية ولا يعلن نجاحًا دون Runtime فعلي.", color = Muted, fontSize = 11.sp) }
     }

@@ -33,3 +33,12 @@
 ## أدلة النشر
 
 سيكون SHA النهائي ونتيجة الاختبارات ورابط Workflow وArtifact وبصمة APK النهائية موثقة في نتيجة التسليم بعد انتهاء GitHub Actions للـcommit الذي يحتوي هذه التغييرات. يُحسب SHA-256 المطلوب مباشرة من APK المنزّل، ويُقارن مع ملف البصمة المرفق.
+
+
+## Web & API Intelligence — Phase 1
+
+- Local Secret Discovery scans user-selected APK/ZIP, DEX, JavaScript, HTML, JSON, configuration and source files with archive-entry, byte and finding limits.
+- Findings retain only classification, source, line, confidence and a one-way fingerprint. Raw credential values are not persisted or displayed.
+- HTTP Workbench issues scoped HTTPS requests created by Matheus to an exact host allowlist. Redirect following is disabled and sensitive headers/body fields are redacted in the preview.
+- HAR import displays captured request/response records with common credential redaction and input-size/count limits.
+- This is not transparent interception of other apps. VPN capture, general MITM, HTTPS decryption and pinning tests remain unimplemented and unclaimed.

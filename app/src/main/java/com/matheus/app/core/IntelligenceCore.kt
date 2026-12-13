@@ -14,10 +14,10 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.ZipFile
 
-enum class EngineId { APK, FRIDA, NETWORK, STORAGE, API, CRYPTO, EVIDENCE }
+enum class EngineId { APK, FRIDA, NETWORK, STORAGE, API, CRYPTO, EVIDENCE, SECRETS, WEB_API }
 enum class Severity { INFO, LOW, MEDIUM, HIGH, CRITICAL }
 enum class Confidence { CONFIRMED, INFERRED, POSSIBLE, UNKNOWN }
-enum class EvidenceKind { FILE_HASH, MANIFEST, DEX_STRING, NATIVE_LIBRARY, PERMISSION, NETWORK_FLOW, STORAGE_ITEM, CRYPTO_REFERENCE, FRIDA_EVENT }
+enum class EvidenceKind { FILE_HASH, MANIFEST, DEX_STRING, NATIVE_LIBRARY, PERMISSION, NETWORK_FLOW, STORAGE_ITEM, CRYPTO_REFERENCE, FRIDA_EVENT, SECRET_CANDIDATE, HTTP_EXCHANGE }
 
 data class Evidence(
     val id: String = UUID.randomUUID().toString(), val engine: EngineId, val kind: EvidenceKind,
