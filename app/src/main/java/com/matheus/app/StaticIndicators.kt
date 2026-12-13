@@ -9,8 +9,14 @@ internal object StaticIndicators {
         val urls: List<String>,
         val domains: List<String>,
         val findings: List<String>,
-        val riskScore: Int
+        val riskScore: Int,
+        val truncated: Boolean = false,
+        val warnings: List<String> = emptyList()
     )
+
+    private const val MAX_DEX_ENTRIES = 128
+    private const val MAX_BYTES_PER_DEX = 32 * 1024 * 1024
+    private const val MAX_TOTAL_DEX_BYTES = 512 * 1024 * 1024
 
     private val urlPattern = Regex("https?://[^\\s\\u0000\\\"'<>]+", RegexOption.IGNORE_CASE)
     private val domainPattern = Regex("(?i)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:com|net|org|io|co|app|dev|info|biz|xyz|top|ru|cn|ir|iq)")
@@ -33,18 +39,25 @@ internal object StaticIndicators {
             while (entries.hasMoreElements()) {
                 val entry = entries.nextElement()
                 if (!entry.name.matches(Regex("classes(\\d*)\\.dex"))) continue
-                val bytes = zip.getInputStream(entry).use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buffer = ByteArray(8192)
-                    var total = 0
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0 || total >= 16 * 1024 * 1024) break
-                        val allowed = minOf(count, 16 * 1024 * 1024 - total)
-                        out.write(buffer, 0, allowed)
-                        total += allowed
-                    }
-                    out.toByteArray()
+                if (dexEntriesScanned >= MAX_DEX_ENTRIES) {
+                    truncated = true
+                    warnings += "تم بلوغ حد ملفات DEX ($MAX_DEX_ENTRIES)"
+                    break
+                }
+                val remaining = MAX_TOTAL_DEX_BYTES - totalDexBytes
+                if (remaining <= 0) {
+                    truncated = true
+                    warnings += "تم بلوغ حد القراءة الإجمالي لملفات DEX ($MAX_TOTAL_DEX_BYTES بايت)"
+                    break
+                }
+                dexEntriesScanned++
+                val readLimit = minOf(MAX_BYTES_PER_DEX, remaining)
+                val readBytes = zip.getInputStream(entry).use { it.readNBytes(readLimit + 1) }
+                val bytes = if (readBytes.size > readLimit) readBytes.copyOf(readLimit) else readBytes
+                totalDexBytes += bytes.size
+                if (readBytes.size > readLimit) {
+                    truncated = true
+                    warnings += "${entry.name}: اقتُطع الفحص عند $readLimit بايت"
                 }
                 val text = bytes.toString(Charsets.ISO_8859_1)
                 urlPattern.findAll(text).take(500).forEach { urls.add(it.value.trimEnd('.', ',', ';', ')', ']')) }
@@ -52,6 +65,10 @@ internal object StaticIndicators {
             }
         }
         val findings = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+        var truncated = false
+        var dexEntriesScanned = 0
+        var totalDexBytes = 0
         var score = 0
         sensitivePermissions.forEach { (permission, label) ->
             if (permission in permissions) {
@@ -68,6 +85,6 @@ internal object StaticIndicators {
             score += 8
         }
         if (findings.isEmpty()) findings += "لم تُكتشف مؤشرات عالية الأولوية ضمن قواعد الفحص الحالية"
-        return Result(urls.take(100).toList(), domains.take(100).toList(), findings, score.coerceAtMost(100))
+        return Result(urls.take(100).toList(), domains.take(100).toList(), findings, score.coerceAtMost(100), truncated, warnings.distinct())
     }
 }

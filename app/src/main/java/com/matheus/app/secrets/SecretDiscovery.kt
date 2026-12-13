@@ -9,7 +9,8 @@ enum class SecretClass { PRIVATE_CREDENTIAL_CANDIDATE, TOKEN_CANDIDATE, PUBLIC_C
 data class SecretCandidate(
     val provider: String, val label: String, val classification: SecretClass,
     val source: String, val line: Int, val fingerprint: String,
-    val confidence: Confidence, val redactedValue: String = "[REDACTED]"
+    val confidence: Confidence, val rawValue: String,
+    val contextPreview: String = ""
 )
 data class SecretScanReport(
     val sourceName: String, val scannedFiles: Int, val scannedBytes: Long,
@@ -17,11 +18,11 @@ data class SecretScanReport(
     val findings: List<Finding>, val warnings: List<String>, val truncated: Boolean
 )
 data class SecretScanOptions(
-    val maxArchiveEntries: Int = 12_000, val maxEntryBytes: Int = 4 * 1024 * 1024,
-    val maxTotalBytes: Long = 64L * 1024 * 1024, val maxCandidates: Int = 2_000
+    val maxArchiveEntries: Int = 20_000, val maxEntryBytes: Int = 32 * 1024 * 1024,
+    val maxTotalBytes: Long = 512L * 1024 * 1024, val maxCandidates: Int = 5_000
 )
 
-/** Local source triage only. Raw credential values are never returned or persisted. */
+/** Local source triage only. Raw candidates are returned for local review; evidence retains only redacted metadata and fingerprints. */
 class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions()) {
     init {
         require(options.maxArchiveEntries > 0 && options.maxEntryBytes > 0)
@@ -94,8 +95,9 @@ class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions
                 val fingerprint = sha256(raw).take(20)
                 if (!state.seen.add("${detector.provider}|${fingerprint}")) continue
                 val line = 1 + text.take(match.range.first).count { it == '\n' }
+                val contextPreview = sourceLineContext(text, match.range.first)
                 val candidate = SecretCandidate(detector.provider, detector.label, detector.classification,
-                    source, line, fingerprint, detector.confidence)
+                    source, line, fingerprint, detector.confidence, rawValue = raw, contextPreview = contextPreview)
                 state.candidates += candidate
                 val evidence = Evidence(
                     engine = EngineId.SECRETS, kind = EvidenceKind.SECRET_CANDIDATE,
@@ -148,6 +150,14 @@ class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions
         val findings = mutableListOf<Finding>()
         val seen = mutableSetOf<String>()
     }
+    /** Full local source line, bounded to avoid rendering a pathological single-line file. */
+    private fun sourceLineContext(text: String, matchStart: Int): String {
+        val lineStart = text.lastIndexOf('\n', matchStart).let { if (it < 0) 0 else it + 1 }
+        val lineEnd = text.indexOf('\n', matchStart).let { if (it < 0) text.length else it }
+        val line = text.substring(lineStart, lineEnd).trim()
+        return if (line.length <= 1000) line else line.take(1000) + "… [السطر طويل؛ القيمة المكتشفة الكاملة معروضة منفصلة]"
+    }
+
     private fun sha256(value: String) = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 

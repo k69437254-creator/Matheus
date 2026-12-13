@@ -8,7 +8,35 @@ import java.net.HttpURLConnection
 import java.net.IDN
 import java.net.URI
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
+import java.util.Base64
 import java.util.Locale
+
+private fun decodeStrictUtf8(bytes: ByteArray): String? = runCatching {
+    StandardCharsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(bytes)).toString()
+}.getOrNull()
+
+private fun looksLikeBinary(text: String): Boolean = text.any {
+    it == '\u0000' || (it.code < 0x20 && it !in listOf('\t', '\n', '\r'))
+}
+
+private fun bytesAsHexPreview(bytes: ByteArray, maxChars: Int, label: String): Pair<String, Boolean> {
+    val prefix = "[$label: ${bytes.size} bytes; hex preview]\n"
+    val shownCount = minOf(bytes.size, ((maxChars - prefix.length).coerceAtLeast(0) / 3))
+    val hex = bytes.take(shownCount).joinToString(" ") { "%02x".format(it.toInt() and 0xff) }
+    val clipped = shownCount < bytes.size
+    val output = buildString {
+        append(prefix)
+        append(hex)
+        if (clipped) append("\n[عرض أول $shownCount من ${bytes.size} بايت]")
+    }
+    return output to clipped
+}
 
 data class HttpRequestSpec(
     val url: String,
@@ -78,15 +106,15 @@ class HttpWorkbench(
             HttpExchange(
                 source = "MATHEUS_HTTPS_REQUEST",
                 method = spec.method,
-                url = redactUrl(uri.toString()),
+                url = uri.toString(),
                 status = status,
-                requestHeaders = requestHeaders.mapValues { (name, value) -> redactHeader(name, value) },
+                requestHeaders = requestHeaders.toMap(),
                 responseHeaders = flattenHeaders(connection.headerFields),
-                requestBody = redactSensitiveText(spec.body),
-                responseBody = redactSensitiveText(body),
+                requestBody = spec.body,
+                responseBody = body,
                 elapsedMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0),
                 truncated = wasTruncated,
-                redirectLocation = connection.getHeaderField("Location")?.let(::redactUrl)
+                redirectLocation = connection.getHeaderField("Location")
             )
         } finally {
             connection.disconnect()
@@ -112,7 +140,7 @@ class HttpWorkbench(
         if (fields == null) return emptyMap()
         val result = linkedMapOf<String, String>()
         fields.forEach { (name, values) ->
-            if (name != null && values != null) result[name] = redactHeader(name, values.joinToString(", "))
+            if (name != null && values != null) result[name] = values.joinToString(", ")
         }
         return result
     }
@@ -135,7 +163,11 @@ class HttpWorkbench(
                 output.write(buffer, 0, count)
             }
         }
-        return output.toByteArray().toString(Charsets.UTF_8) to truncated
+        val raw = output.toByteArray()
+        val decoded = decodeStrictUtf8(raw)
+        if (decoded != null && !looksLikeBinary(decoded)) return decoded to truncated
+        val (hexPreview, previewTruncated) = bytesAsHexPreview(raw, maxBytes, "بيانات ثنائية أو مشفرة")
+        return hexPreview to (truncated || previewTruncated)
     }
 
     private fun normalizeHost(value: String): String {
@@ -156,12 +188,12 @@ class HttpWorkbench(
         }
 
         fun redactUrl(value: String): String = value.replace(
-            Regex("""(?i)([?&](?:access_token|refresh_token|api[_-]?key|token|secret|password|key)=)[^&#]*"""),
+            Regex("""(?i)([?&](?:access_token|refresh_token|api[_-]?key|client[_-]?secret|secret[_-]?key|private[_-]?key|token|secret|password|passwd|key)=)[^&#]*"""),
             "$1[REDACTED]"
         )
 
         fun redactSensitiveText(value: String): String = value
-            .replace(Regex("""(?i)("?(?:access[_-]?token|refresh[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret)"?\s*[:=]\s*"?)[^",\s&}]+"""), "$1[REDACTED]")
+            .replace(Regex("""(?i)("?(?:access[_-]?token|refresh[_-]?token|api[_-]?key|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|secret)"?\s*[:=]\s*"?)[^",\s&}]+"""), "$1[REDACTED]")
             .replace(Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*"""), "Bearer [REDACTED]")
     }
 }
@@ -193,30 +225,47 @@ object HarImporter {
             val requestBody = request.optJSONObject("postData")?.optString("text", "").orEmpty()
             val content = response.optJSONObject("content") ?: JSONObject()
             val responseText = content.optString("text", "")
+            val decodedResult = if (content.optString("encoding").equals("base64", ignoreCase = true)) {
+                decodeBase64Body(responseText, warnings, index)
+            } else responseText to false
+            val decodedResponse = decodedResult.first
+            val base64PreviewTruncated = decodedResult.second
             val clippedResponse = when {
-                content.optString("encoding") == "base64" -> "[Base64 body omitted from text preview]"
-                responseText.length > MAX_BODY_CHARS -> {
+                decodedResponse.length > MAX_BODY_CHARS -> {
                     warnings += "Entry $index: response body truncated"
-                    responseText.take(MAX_BODY_CHARS)
+                    decodedResponse.take(MAX_BODY_CHARS)
                 }
-                else -> responseText
+                else -> decodedResponse
             }
             if (requestBody.length > MAX_BODY_CHARS) warnings += "Entry $index: request body truncated"
             HttpExchange(
                 source = "IMPORTED_HAR",
                 method = request.optString("method", "UNKNOWN"),
-                url = HttpWorkbench.redactUrl(request.optString("url", "")),
+                url = request.optString("url", ""),
                 status = response.optInt("status", 0),
                 requestHeaders = requestHeaders,
                 responseHeaders = responseHeaders,
-                requestBody = HttpWorkbench.redactSensitiveText(requestBody.take(MAX_BODY_CHARS)),
-                responseBody = HttpWorkbench.redactSensitiveText(clippedResponse),
+                requestBody = requestBody.take(MAX_BODY_CHARS),
+                responseBody = clippedResponse,
                 elapsedMs = entry.optDouble("time", 0.0).toLong().coerceAtLeast(0),
-                truncated = requestBody.length > MAX_BODY_CHARS || responseText.length > MAX_BODY_CHARS,
+                truncated = requestBody.length > MAX_BODY_CHARS || decodedResponse.length > MAX_BODY_CHARS || base64PreviewTruncated,
                 redirectLocation = responseHeaders.entries.firstOrNull { it.key.equals("location", true) }?.value
             )
         }
         return HarImportReport(exchanges, warnings)
+    }
+
+    private fun decodeBase64Body(encoded: String, warnings: MutableList<String>, entryIndex: Int): Pair<String, Boolean> {
+        val bytes = runCatching { Base64.getDecoder().decode(encoded.filterNot { it.isWhitespace() }) }
+            .getOrElse {
+                warnings += "Entry $entryIndex: invalid Base64 response body; original encoded value shown"
+                return encoded to false
+            }
+        val decoded = decodeStrictUtf8(bytes)
+        if (decoded != null && !looksLikeBinary(decoded)) return decoded to false
+        val preview = bytesAsHexPreview(bytes, MAX_BODY_CHARS, "بيانات ثنائية بعد فك Base64؛ قد تكون مشفرة")
+        if (preview.second) warnings += "Entry $entryIndex: binary response is shown as a bounded hex preview"
+        return preview
     }
 
     private fun parseHeaders(array: JSONArray?, warnings: MutableList<String>): Map<String, String> {
@@ -231,7 +280,7 @@ object HarImporter {
                 warnings += "تم تجاهل Header غير صالح."
                 continue
             }
-            output[name] = HttpWorkbench.redactHeader(name, value)
+            output[name] = value
         }
         return output
     }

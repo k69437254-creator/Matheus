@@ -3,6 +3,9 @@ package com.matheus.app
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,7 +70,7 @@ fun WebApiDashboard(modifier: Modifier = Modifier) {
                                 while (true) {
                                     val count = input.read(buffer); if (count < 0) break
                                     total += count
-                                    require(total <= 128L * 1024 * 1024) { "الملف يتجاوز حد الاستيراد 128 MiB" }
+                                    require(total <= 768L * 1024 * 1024) { "الملف يتجاوز حد الاستيراد 768 MiB" }
                                     output.write(buffer, 0, count)
                                 }
                             }
@@ -158,7 +161,9 @@ fun WebApiDashboard(modifier: Modifier = Modifier) {
                                 Text(candidate.label, color = WebSilver, fontWeight = FontWeight.SemiBold)
                                 Text("${candidate.provider} • ${candidate.classification} • ${candidate.confidence}", color = WebMuted, fontSize = 11.sp)
                                 Text("${candidate.source} : ${candidate.line}", color = WebMuted, fontSize = 11.sp)
-                                Text("القيمة: ${candidate.redactedValue} • بصمة: ${candidate.fingerprint}", color = WebMuted, fontSize = 10.sp)
+                                if (candidate.contextPreview.isNotBlank()) Text("سطر المصدر: ${candidate.contextPreview}", color = WebMuted, fontSize = 10.sp)
+                                Text("القيمة المكتشفة كاملة: ${candidate.rawValue}", color = WebMuted, fontSize = 12.sp)
+                                Text("البصمة SHA-256: ${candidate.fingerprint}", color = WebMuted, fontSize = 10.sp)
                             }
                         }
                     }
@@ -170,6 +175,7 @@ fun WebApiDashboard(modifier: Modifier = Modifier) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("HTTPS Request / Response", color = WebSilver, fontWeight = FontWeight.Bold)
                             Text("هذا عميل اختبار يرسل الطلب من Matheus نفسه، وليس اعتراضاً شفافاً لحركة تطبيق آخر. استخدم مضيفاً تملكه أو لديك إذن لاختباره.", color = WebMuted, fontSize = 11.sp)
+                            Text("تنبيه: تُعرض عناوين URL وAuthorization وCookies والرموز كما التقطتها الأداة، دون إخفاء تلقائي. لا تشارك الشاشة أو ملفات HAR التي تحتوي بيانات جلسات.", color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
                             OutlinedTextField(scopeHost, { scopeHost = it }, label = { Text("مضيف النطاق المسموح (api.example.com)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                             OutlinedTextField(requestUrl, { requestUrl = it }, label = { Text("HTTPS URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                             Box {
@@ -213,7 +219,7 @@ fun WebApiDashboard(modifier: Modifier = Modifier) {
                     Surface(color = WebPanel, shape = RoundedCornerShape(16.dp)) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("استيراد جلسة HAR", color = WebSilver, fontWeight = FontWeight.Bold)
-                            Text("استورد HAR صادراً من Proxy أو أدوات المطور في بيئة اختبار. تُخفى قيم Authorization وCookies والرموز المعروفة افتراضياً.", color = WebMuted, fontSize = 11.sp)
+                            Text("استورد HAR صادراً من Proxy أو أدوات المطور في بيئة اختبار. تُعرض قيم Authorization وCookies والرموز كما هي داخل الملف؛ البيانات المشفرة على مستوى التطبيق ستظل ciphertext ما لم تتوفر مفاتيح فك التشفير الصحيحة.", color = WebMuted, fontSize = 11.sp)
                             Button(onClick = { harPicker.launch(arrayOf("application/json", "application/har+json", "*/*")) }, enabled = !harLoading) {
                                 Icon(Icons.Default.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("اختيار ملف HAR")
                             }
@@ -229,7 +235,7 @@ fun WebApiDashboard(modifier: Modifier = Modifier) {
                         Surface(color = WebPanel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp)) {
                                 Text("${record.method} • ${record.status}", color = WebSilver, fontWeight = FontWeight.Bold)
-                                Text(record.url, color = WebMuted, fontSize = 10.sp, maxLines = 2)
+                                Text(record.url, color = WebMuted, fontSize = 10.sp)
                                 Text("المدة: ${record.elapsedMs} ms", color = WebMuted, fontSize = 10.sp)
                                 TextButton(onClick = { selectedExchange = record }) { Text("عرض الطلب والاستجابة") }
                             }
@@ -238,6 +244,15 @@ fun WebApiDashboard(modifier: Modifier = Modifier) {
                 }
                 selectedExchange?.let { item { ExchangeCard(it) } }
             }
+        }
+    }
+}
+
+@Composable
+private fun ScrollableFullText(value: String) {
+    Box(Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+        SelectionContainer {
+            Text(value, color = WebMuted, fontSize = 10.sp)
         }
     }
 }
@@ -256,14 +271,14 @@ private fun ExchangeCard(exchange: HttpExchange) {
             }
             if (exchange.requestBody.isNotBlank()) {
                 Text("Request Body", color = WebSilver, fontWeight = FontWeight.SemiBold)
-                Text(exchange.requestBody.take(4000), color = WebMuted, fontSize = 10.sp)
+                ScrollableFullText(exchange.requestBody)
             }
             if (exchange.responseHeaders.isNotEmpty()) {
                 Text("Response Headers", color = WebSilver, fontWeight = FontWeight.SemiBold)
                 exchange.responseHeaders.forEach { (name, value) -> Text("$name: $value", color = WebMuted, fontSize = 10.sp) }
             }
             Text("Response Body", color = WebSilver, fontWeight = FontWeight.SemiBold)
-            Text(exchange.responseBody.take(12_000).ifBlank { "(فارغ)" }, color = WebMuted, fontSize = 10.sp)
+            ScrollableFullText(exchange.responseBody.ifBlank { "(فارغ)" })
             exchange.redirectLocation?.let { Text("Redirect: $it (لم تتم متابعته تلقائياً)", color = WebMuted, fontSize = 10.sp) }
         }
     }

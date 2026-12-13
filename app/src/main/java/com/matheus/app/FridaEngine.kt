@@ -21,8 +21,8 @@ class FridaEngine(private val context: android.content.Context) {
     private val root = File(context.filesDir, "frida").apply { mkdirs() }
     val scripts = ScriptManager(File(root, "scripts"))
     val sessions = SessionManager(File(root, "sessions"))
-    val targets = TargetManager(context.packageManager)
     private val runtime = RuntimeManager(root)
+    val targets = TargetManager(context.packageManager, runtime)
     private var active: FridaSession? = null
 
     fun inspect(): RuntimeStatus = runtime.inspect()
@@ -131,6 +131,14 @@ class FridaEngine(private val context: android.content.Context) {
         }
 
         fun stopServer() { serverProcess?.destroy(); serverProcess = null }
+
+        /** Exact identifiers reported by a verified Frida backend; an empty set means unknown/not verified. */
+        fun runningPackageNames(): Set<String> {
+            val status = inspect()
+            if (status.state != EngineState.BACKEND_VERIFIED) return emptySet()
+            return listProcesses(status.host ?: "127.0.0.1", status.port ?: serverPort).toSet()
+        }
+
         fun command(backend: BackendStatus, target: Target, script: File): List<String> {
             require(target.packageName.isNotBlank()) { "هدف Frida فارغ" }
             val client = findExecutable(clientCandidates, "frida") ?: error("Frida CLI غير متاح")
@@ -141,18 +149,39 @@ class FridaEngine(private val context: android.content.Context) {
             }
         }
 
-        private fun listProcesses(host: String, port: Int): List<String> {
+        fun listProcesses(host: String, port: Int): List<String> {
             val ps = findExecutable(psCandidates, "frida-ps") ?: return emptyList()
             val out = run(listOf(ps.absolutePath, "-H", "$host:$port", "-j"), 5) ?: return emptyList()
             return runCatching { val a = JSONArray(out); (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("identifier")?.takeIf(String::isNotBlank) } }.getOrDefault(emptyList())
         }
         private fun protocolProbe(clientVersion: String, host: String, port: Int): Probe = runCatching {
             val ps = findExecutable(psCandidates, "frida-ps") ?: return Probe(false, "frida-ps غير متوفر؛ لا يمكن إثبات بروتوكول Frida")
-            val p = ProcessBuilder(ps.absolutePath, "-H", "$host:$port", "-j").redirectErrorStream(false).start()
-            val out = p.inputStream.bufferedReader().readText().take(8192)
-            val err = p.errorStream.bufferedReader().readText().take(4096)
+            val p = ProcessBuilder(ps.absolutePath, "-H", "$host:$port", "-j").redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val reader = Thread {
+                p.inputStream.bufferedReader().use { input ->
+                    val buffer = CharArray(1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        synchronized(output) {
+                            val keep = minOf(count, (8192 - output.length).coerceAtLeast(0))
+                            if (keep > 0) output.append(buffer, 0, keep)
+                        }
+                    }
+                }
+            }.apply { isDaemon = true; name = "frida-probe-output"; start() }
             val done = p.waitFor(6, TimeUnit.SECONDS)
-            if (!done) { p.destroyForcibly(); Probe(false, "مهلة frida-ps") } else if (p.exitValue() == 0 && out.trim().startsWith("[")) Probe(true, "ok") else Probe(false, (err.ifBlank { out }).trim().ifBlank { "frida-ps exit ${p.exitValue()}" })
+            if (!done) {
+                p.destroyForcibly()
+                reader.join(250)
+                Probe(false, "مهلة frida-ps")
+            } else {
+                reader.join(250)
+                val out = synchronized(output) { output.toString() }
+                if (p.exitValue() == 0 && out.trim().startsWith("[")) Probe(true, "ok")
+                else Probe(false, out.trim().ifBlank { "frida-ps exit ${p.exitValue()}" })
+            }
         }.getOrElse { Probe(false, it.message ?: "فشل تشغيل frida-ps") }
         private data class Probe(val ok: Boolean, val reason: String)
         private fun checkRoot(): Boolean = run(listOf("su", "-c", "id"), 2)?.contains("uid=0") == true
@@ -161,14 +190,43 @@ class FridaEngine(private val context: android.content.Context) {
         private fun findExecutable(candidates: List<File>, name: String): File? = candidates.firstOrNull { it.isFile && it.canExecute() } ?: run { val p = run(listOf("sh", "-c", "command -v $name"), 2)?.trim(); p?.takeIf(String::isNotBlank)?.let(::File)?.takeIf { it.isFile && it.canExecute() } }
         private fun version(command: List<String>): String? = run(command, 4)?.trim()?.lineSequence()?.firstOrNull()?.takeIf { it.matches(Regex("\\d+\\.\\d+.*")) }
         private fun abiCompatible(file: File): Boolean = Build.SUPPORTED_ABIS.isNotEmpty() && file.canExecute()
-        private fun run(command: List<String>, timeout: Long): String? = try { val p = ProcessBuilder(command).redirectErrorStream(false).start(); if (!p.waitFor(timeout, TimeUnit.SECONDS)) { p.destroyForcibly(); null } else p.inputStream.bufferedReader().readText() } catch (_: Exception) { null }
+        private fun run(command: List<String>, timeout: Long): String? = try {
+            val p = ProcessBuilder(command).redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val reader = Thread {
+                p.inputStream.bufferedReader().use { input ->
+                    val buffer = CharArray(1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        synchronized(output) {
+                            val keep = minOf(count, (8192 - output.length).coerceAtLeast(0))
+                            if (keep > 0) output.append(buffer, 0, keep)
+                        }
+                    }
+                }
+            }.apply { isDaemon = true; name = "matheus-runtime-output"; start() }
+            if (!p.waitFor(timeout, TimeUnit.SECONDS)) {
+                p.destroyForcibly()
+                reader.join(250)
+                null
+            } else {
+                reader.join(250)
+                synchronized(output) { output.toString() }
+            }
+        } catch (_: Exception) { null }
     }
 
-    class TargetManager(private val packageManager: PackageManager) {
-        fun list(): List<Target> = packageManager.getInstalledApplications(PackageManager.GET_META_DATA).filter { it.packageName != "com.matheus.app" }.map { info ->
-            val gadgetInfo = inspectGadget(info)
-            Target(info.loadLabel(packageManager).toString(), info.packageName, false, gadgetInfo.libraryFound, (info.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0, gadgetInfo)
-        }.sortedBy { it.label.lowercase(Locale.ROOT) }
+    class TargetManager(private val packageManager: PackageManager, private val runtime: RuntimeManager? = null) {
+        fun list(): List<Target> {
+            val running = runtime?.runningPackageNames().orEmpty()
+            return packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+                .filter { it.packageName != "com.matheus.app" }.map { info ->
+                    val gadgetInfo = inspectGadget(info)
+                    Target(info.loadLabel(packageManager).toString(), info.packageName, info.packageName in running,
+                        gadgetInfo.libraryFound, (info.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0, gadgetInfo)
+                }.sortedBy { it.label.lowercase(Locale.ROOT) }
+        }
         fun checkConnection(target: Target, status: RuntimeStatus): Connection = if (target.packageName.isBlank()) Connection(false, "لم يتم اختيار هدف") else if (target.gadget && target.gadgetInfo.configurationValid) Connection(true, "سيتم استخدام Gadget بعد التحقق من endpoint") else if (status.state != EngineState.BACKEND_VERIFIED) Connection(false, status.message) else Connection(true, "Backend Frida متحقق؛ سيُستخدم Attach أو Spawn مرة واحدة")
 
         private fun inspectGadget(info: ApplicationInfo): GadgetInfo = try {
@@ -219,7 +277,8 @@ class FridaEngine(private val context: android.content.Context) {
         init { directory.mkdirs() }
         fun save(s: SessionSnapshot) { File(directory, "${s.id}.json").writeText(toJson(s).toString(2)) }
         fun list(): List<SessionSnapshot> = directory.listFiles { f -> f.extension == "json" }?.mapNotNull { runCatching { fromJson(JSONObject(it.readText())) }.getOrNull() }?.sortedByDescending { it.startedAt }.orEmpty()
-        fun exportHtml(s: SessionSnapshot): String = "<html dir=\"rtl\"><meta charset=\"utf-8\"><title>Matheus Frida ${s.id}</title><body><h1>جلسة Frida</h1><p>الهدف: ${s.targetLabel} (${s.packageName})</p><p>Backend: ${s.backend} | الحالة: ${s.state} | exit: ${s.exitCode}</p><pre>${s.events.joinToString("\n") { "[${Date(it.time)}] ${it.kind}: ${it.message}" }}</pre></body></html>"
+        fun exportHtml(s: SessionSnapshot): String = "<html dir=\"rtl\"><meta charset=\"utf-8\"><title>Matheus Frida ${escapeHtml(s.id)}</title><body><h1>جلسة Frida</h1><p>الهدف: ${escapeHtml(s.targetLabel)} (${escapeHtml(s.packageName)})</p><p>Backend: ${escapeHtml(s.backend)} | الحالة: ${escapeHtml(s.state)} | exit: ${s.exitCode}</p><pre>${s.events.joinToString("\n") { "[${Date(it.time)}] ${escapeHtml(it.kind)}: ${escapeHtml(it.message)}" }}</pre></body></html>"
+        private fun escapeHtml(value: String): String = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")"
         private fun toJson(s: SessionSnapshot) = JSONObject().apply { put("id", s.id); put("packageName", s.packageName); put("targetLabel", s.targetLabel); put("engineVersion", s.engineVersion); put("backend", s.backend); put("startedAt", s.startedAt); put("stoppedAt", s.stoppedAt ?: JSONObject.NULL); put("scriptName", s.scriptName); put("command", JSONArray(s.command)); put("state", s.state); put("exitCode", s.exitCode ?: JSONObject.NULL); put("events", JSONArray().apply { s.events.forEach { put(JSONObject().apply { put("time", it.time); put("kind", it.kind); put("message", it.message) }) } }) }
         private fun fromJson(o: JSONObject): SessionSnapshot { val ev = o.getJSONArray("events"); return SessionSnapshot(o.getString("id"), o.getString("packageName"), o.getString("targetLabel"), o.getString("engineVersion"), o.optString("backend", "unknown"), o.getLong("startedAt"), if (o.isNull("stoppedAt")) null else o.getLong("stoppedAt"), o.getString("scriptName"), o.getJSONArray("command").let { a -> (0 until a.length()).map(a::getString) }, o.optString("state", "STOPPED"), if (o.isNull("exitCode")) null else o.getInt("exitCode"), (0 until ev.length()).map { i -> ev.getJSONObject(i).let { Event(it.getLong("time"), it.getString("kind"), it.getString("message")) } }) }
     }

@@ -67,7 +67,11 @@ class MainActivity : ComponentActivity() {
                     copied += count; require(copied <= 512L * 1024 * 1024) { "حجم APK يتجاوز حد 512 MiB" }; output.write(buffer, 0, count)
                 }
             } } ?: error("تعذر قراءة ملف APK")
-            val entries = ZipFile(temp).use { zip -> val e = zip.entries(); buildList { while (e.hasMoreElements()) add(e.nextElement().name) } }
+            val entries = ZipFile(temp).use { zip ->
+                zip.entries().asSequence().take(20_001).map { it.name }.toList().also {
+                    require(it.size <= 20_000) { "عدد مدخلات APK يتجاوز الحد الآمن (20000)" }
+                }
+            }
             @Suppress("DEPRECATION") val info = packageManager.getPackageArchiveInfo(temp.absolutePath, PackageManager.GET_PERMISSIONS)
             val mainHandler = Handler(Looper.getMainLooper())
             val unified = AnalysisCoordinator(EvidenceRepository(java.io.File(filesDir, "evidence"))).analyze(temp, name, isCancelled) { value -> mainHandler.post { onProgress(value) } }
@@ -161,8 +165,8 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
 }
 
 @Composable private fun FridaDashboard(engine: FridaEngine, modifier: Modifier) {
-    var status by remember { mutableStateOf(engine.inspect()) }
-    var targets by remember { mutableStateOf(engine.listTargets()) }
+    var status by remember { mutableStateOf(FridaEngine.RuntimeStatus(FridaEngine.EngineState.CLIENT_MISSING, null, null, "جارٍ فحص Runtime…")) }
+    var targets by remember { mutableStateOf(emptyList<FridaEngine.Target>()) }
     var scripts by remember { mutableStateOf(engine.loadScripts()) }
     var selectedTarget by remember { mutableStateOf<FridaEngine.Target?>(null) }
     var selectedScript by remember { mutableStateOf<FridaEngine.Script?>(null) }
@@ -173,16 +177,33 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
     var sessionState by remember { mutableStateOf(FridaEngine.SessionState.IDLE) }
     var runtimeImportKind by remember { mutableStateOf("client") }
     var runtimeMessage by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(engine) {
+        runCatching { withContext(Dispatchers.IO) { engine.inspect() to engine.listTargets() } }
+            .onSuccess { status = it.first; targets = it.second }
+            .onFailure { runtimeMessage = it.message ?: "تعذر فحص Runtime" }
+    }
     val runtimePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            engine.importRuntime(uri, runtimeImportKind).onSuccess { runtimeMessage = "تم استيراد $it؛ أعد فحص Runtime." }
-                .onFailure { runtimeMessage = it.message ?: "فشل استيراد Runtime" }
-            status = engine.inspect()
+            scope.launch {
+                runCatching { withContext(Dispatchers.IO) { engine.importRuntime(uri, runtimeImportKind).getOrThrow() } }
+                    .onSuccess { runtimeMessage = "تم استيراد $it؛ أُعيد فحص Runtime." }
+                    .onFailure { runtimeMessage = it.message ?: "فشل استيراد Runtime" }
+                runCatching { withContext(Dispatchers.IO) { engine.inspect() to engine.listTargets() } }
+                    .onSuccess { status = it.first; targets = it.second }
+                    .onFailure { runtimeMessage = it.message ?: "تعذر إعادة فحص Runtime" }
+            }
         }
     }
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(top = 22.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Header() }
-        item { StatusCard(status, { status = engine.inspect(); targets = engine.listTargets() }) }
+        item { StatusCard(status, {
+            scope.launch {
+                runCatching { withContext(Dispatchers.IO) { engine.inspect() to engine.listTargets() } }
+                    .onSuccess { status = it.first; targets = it.second }
+                    .onFailure { error = it.message ?: "تعذر تحديث حالة Frida" }
+            }
+        }) }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("إدارة Runtime", color = Silver, fontWeight = FontWeight.Bold)
@@ -200,7 +221,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
         item { Text("سكربت JavaScript", color = Silver, fontWeight = FontWeight.Bold) }
         item { OutlinedTextField(scriptName, { scriptName = it }, label = { Text("اسم السكربت") }, modifier = Modifier.fillMaxWidth(), singleLine = true) }
         item { OutlinedTextField(source, { source = it }, label = { Text("المصدر") }, modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp), minLines = 7) }
-        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Button(onClick = { selectedScript = engine.saveScript(scriptName, source); scripts = engine.loadScripts(); error = null }) { Text("حفظ") }; OutlinedButton(onClick = { if (selectedTarget == null) error = "اختر هدفًا أولًا" else if (selectedScript == null) selectedScript = engine.saveScript(scriptName, source); val target = selectedTarget; val script = selectedScript; if (target != null && script != null) { val result = engine.start(target, script) { e -> log = (log + e).takeLast(200); sessionState = engine.activeSession()?.state ?: sessionState }; result.onSuccess { sessionState = it.state; error = null }.onFailure { sessionState = FridaEngine.SessionState.FAILED; error = it.message }; } }) { Text("تشغيل الجلسة") }; OutlinedButton(onClick = { engine.stop(); sessionState = FridaEngine.SessionState.STOPPED }) { Text("إيقاف") } } }
+        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Button(onClick = { selectedScript = engine.saveScript(scriptName, source); scripts = engine.loadScripts(); error = null }) { Text("حفظ") }; OutlinedButton(onClick = { if (selectedTarget == null) error = "اختر هدفًا أولًا" else if (selectedScript == null) selectedScript = engine.saveScript(scriptName, source); val target = selectedTarget; val script = selectedScript; if (target != null && script != null) { val result = engine.start(target, script) { e -> Handler(Looper.getMainLooper()).post { log = (log + e).takeLast(200); sessionState = engine.activeSession()?.state ?: sessionState } }; result.onSuccess { sessionState = it.state; error = null }.onFailure { sessionState = FridaEngine.SessionState.FAILED; error = it.message }; } }) { Text("تشغيل الجلسة") }; OutlinedButton(onClick = { engine.stop(); sessionState = FridaEngine.SessionState.STOPPED }) { Text("إيقاف") } } }
         item { Text("حالة الجلسة: ${sessionState.name}", color = if (sessionState == FridaEngine.SessionState.RUNNING) Color(0xFF8FE0A7) else Muted, fontSize = 12.sp) }
         error?.let { item { Text(it, color = Color(0xFFFFA0A0), fontSize = 12.sp) } }
         item { Text("السجل المباشر (${log.size})", color = Silver, fontWeight = FontWeight.Bold) }
@@ -222,6 +243,8 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
             Detail("DEX", r.dex.joinToString().ifBlank { "لا يوجد" }); Detail("المكتبات الأصلية", r.nativeLibs.size.toString())
             Detail("SHA-256", r.advanced?.sha256 ?: "غير متاح: حمولة APK غير متوفرة")
             Detail("مؤشر المخاطر", "${r.indicators.riskScore}/100 (ليس حكمًا على البرمجية الخبيثة)")
+            if (r.indicators.truncated) Text("تنبيه: فُحص جزء من ملفات DEX فقط؛ راجع التحذيرات أدناه.", color = Color(0xFFFFD08A), fontSize = 11.sp)
+            r.indicators.warnings.forEach { Text("تحذير الفحص الثابت: $it", color = Color(0xFFFFD08A), fontSize = 11.sp) }
             HorizontalDivider(color = Color(0xFF303744)); Text("APK Intelligence", color = Silver, fontWeight = FontWeight.SemiBold)
             Detail("ملفات الموارد", r.advanced?.resources?.size?.toString() ?: "غير متاح")
             Detail("أدلة Crypto", r.crypto?.evidence?.size?.toString() ?: "غير متاح")

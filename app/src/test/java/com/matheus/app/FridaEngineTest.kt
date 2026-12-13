@@ -26,6 +26,17 @@ class FridaEngineTest {
         assertTrue(manager.exportHtml(restored).contains("real event"))
     }
 
+    @Test fun exportedHtmlEscapesUntrustedEventContent() {
+        val manager = FridaEngine.SessionManager(Files.createTempDirectory("matheus-html").toFile())
+        val snapshot = FridaEngine.SessionSnapshot("session-test", "com.example.test", "<script>alert(1)</script>", "16.0.0", "root-server", 100L, 200L, "monitor", listOf("frida"), "STOPPED", 0,
+            listOf(FridaEngine.Event(150L, "message", "<img src=x onerror=alert(1)>&")))
+        val html = manager.exportHtml(snapshot)
+        assertFalse(html.contains("<script>alert(1)</script>"))
+        assertFalse(html.contains("<img src=x onerror=alert(1)>"))
+        assertTrue(html.contains("&lt;script&gt;"))
+        assertTrue(html.contains("&lt;img"))
+    }
+
     @Test fun noClientMeansClientMissingAndNeverReady() {
         val status = FridaEngine.RuntimeManager(Files.createTempDirectory("matheus-runtime").toFile()).inspect()
         assertEquals(FridaEngine.EngineState.CLIENT_MISSING, status.state)
