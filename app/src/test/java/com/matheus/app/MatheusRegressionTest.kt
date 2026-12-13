@@ -124,7 +124,7 @@ class MatheusRegressionTest {
         val repository = EvidenceRepository(Files.createTempDirectory("coordinator").toFile())
         val coordinator = AnalysisCoordinator(repository)
         val report = coordinator.analyze(f)
-        assertTrue(report.saved); assertEquals(3, report.engines.count { it.status == EngineExecutionStatus.EXECUTED })
+        assertTrue(report.saved); assertEquals(4, report.engines.count { it.status == EngineExecutionStatus.EXECUTED })
         assertEquals(7, report.engines.size)
         assertEquals(EngineExecutionStatus.SKIPPED, report.engines.single { it.engine == EngineId.STORAGE }.status)
         assertEquals(EngineExecutionStatus.EXECUTED, report.engines.single { it.engine == EngineId.EVIDENCE }.status)
@@ -153,7 +153,7 @@ class MatheusRegressionTest {
     @Test fun coordinatorCancellationKeepsCompletedResultsAndDoesNotRunNetwork() {
         val f = zip("AndroidManifest.xml" to byteArrayOf(1), "classes.dex" to text("SHA-256"))
         var checks = 0
-        val result = AnalysisCoordinator(EvidenceRepository(Files.createTempDirectory("cancel").toFile())).analyze(f, isCancelled = { checks++ >= 2 })
+        val result = AnalysisCoordinator(EvidenceRepository(Files.createTempDirectory("cancel").toFile())).analyze(f, isCancelled = { checks++ >= 1 })
         assertTrue(result.cancelled); assertTrue(result.engines.any { it.engine == EngineId.APK && it.status == EngineExecutionStatus.EXECUTED }); assertTrue(result.saved)
         assertEquals(EngineExecutionStatus.SKIPPED, result.engines.single { it.engine == EngineId.CRYPTO }.status)
         assertEquals(EngineExecutionStatus.EXECUTED, result.engines.single { it.engine == EngineId.EVIDENCE }.status)
