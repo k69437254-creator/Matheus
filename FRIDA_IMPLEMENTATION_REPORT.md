@@ -35,4 +35,4 @@ BUILD SUCCESSFUL
 ## APK
 
 - المسار: `app/build/outputs/apk/debug/app-debug.apk`
-- يلزم إعادة حساب SHA-256 بعد آخر بناء قبل التسليم النهائي.
+- SHA-256: `a8b0adc77e041daae6586f0419fe7561f5ef063b7a6a9034a10bd2899e0fb2ad`
