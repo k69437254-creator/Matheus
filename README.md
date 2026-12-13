@@ -2,6 +2,12 @@
 
 تطبيق Android لفحص APK وتحليل ديناميكي مصرح به.
 
+## MATHEUS 2.0 Intelligence Core
+
+تحتوي النسخة الحالية على نواة موحدة للأدلة والنتائج، ومحركات مستقلة لفحص APK وDEX وELF، مؤشرات Crypto، اكتشاف API الثابت، تحليل Network metadata، فحص JSON/XML والملفات، ومستودع تقارير JSON. ترتبط النتائج بالمصدر ودرجة الثقة؛ وجود اسم خوارزمية أو URL لا يُعامل وحده كإثبات لسلوك أمني.
+
+المحركات الجديدة التي تعمل offline قابلة لاختبارات JVM. أما VpnService الفعلي وSQLite/Keystore الخاص بـAndroid ومراقبة Crypto عبر Frida فتحتاج طبقات Android/instrumentation وجهاز اختبار؛ لا تُعرض كميزات مكتملة قبل اختبارها فعليًا. التفاصيل موجودة في `MATHEUS_2_IMPLEMENTATION_REPORT.md`.
+
 ## Frida Engine
 
 يفصل التطبيق بين Frida CLI Client و`frida-server` وFrida Gadget. لا تعني قراءة إصدار العميل أو العثور على ملف تنفيذي أو فتح TCP أن Backend جاهز. تظهر `BACKEND_VERIFIED` فقط بعد تشغيل أداة Frida الفعلية `frida-ps` بنجاح عبر endpoint؛ ولا يُستخدم Spawn للتحقق من جاهزية الخادم.
