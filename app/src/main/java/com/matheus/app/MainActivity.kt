@@ -113,7 +113,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
         }) { pad ->
             when (active) {
                 2 -> FridaDashboard(frida, Modifier.padding(pad))
-                1 -> ApkDashboard(picker, report, loading, message, Modifier.padding(pad))
+                1 -> ApkDashboard(picker, report, loading, message, analysisProgress, { cancellation.set(true); analysisJob?.cancel() }, Modifier.padding(pad))
                 else -> HomeDashboard({ active = 1 }, { active = 2 }, Modifier.padding(pad))
             }
         }
@@ -131,11 +131,11 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
     }
 }
 
-@Composable private fun ApkDashboard(picker: androidx.activity.compose.ManagedActivityResultLauncher<Array<String>, Uri?>, report: ApkReport?, loading: Boolean, message: String?, modifier: Modifier) {
+@Composable private fun ApkDashboard(picker: androidx.activity.compose.ManagedActivityResultLauncher<Array<String>, Uri?>, report: ApkReport?, loading: Boolean, message: String?, analysisProgress: AnalysisProgress?, cancelAnalysis: () -> Unit, modifier: Modifier) {
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp), contentPadding = PaddingValues(top = 26.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
         item { Header() }
         item { Button(enabled = !loading, onClick = { picker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Silver, contentColor = Ink)) { Icon(Icons.Default.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("اختيار ملف APK", fontWeight = FontWeight.Bold) } }
-        if (loading) item { Column { LinearProgressIndicator(progress = { (analysisProgress?.let { it.completed.toFloat() / it.total.coerceAtLeast(1) } ?: 0f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth()); Text(analysisProgress?.let { "${it.completed}/${it.total} • ${it.message}" } ?: "جارٍ التحليل…", color = Muted, fontSize = 11.sp); TextButton(onClick = { cancellation.set(true); analysisJob?.cancel() }) { Text("إلغاء التحليل") } } }
+        if (loading) item { Column { LinearProgressIndicator(progress = { (analysisProgress?.let { it.completed.toFloat() / it.total.coerceAtLeast(1) } ?: 0f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth()); Text(analysisProgress?.let { "${it.completed}/${it.total} • ${it.message}" } ?: "جارٍ التحليل…", color = Muted, fontSize = 11.sp); TextButton(onClick = cancelAnalysis) { Text("إلغاء التحليل") } } }
         message?.let { item { Text(it, color = Color(0xFFFFA0A0), fontSize = 12.sp) } }
         report?.let { r ->
             item {

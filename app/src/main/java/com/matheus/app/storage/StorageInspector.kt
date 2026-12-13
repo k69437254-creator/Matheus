@@ -6,7 +6,6 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.io.File
-import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import org.xml.sax.InputSource
 
@@ -48,8 +47,8 @@ class StorageInspector(private val maxBytes: Long = 8L * 1024 * 1024) : Analysis
                     factory.setFeature("http://xml.org/sax/features/external-general-entities", false)
                     factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false)
                     factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
-                    factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
-                    factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "")
+                    factory.setAttribute("http://javax.xml.XMLConstants/property/accessExternalDTD", "")
+                    factory.setAttribute("http://javax.xml.XMLConstants/property/accessExternalSchema", "")
                     val doc = factory.newDocumentBuilder().parse(InputSource(ByteArrayInputStream(bytes)))
                     "XML root=${doc.documentElement.nodeName}"
                 } catch (e: Exception) {
