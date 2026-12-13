@@ -39,7 +39,7 @@ class CryptoLab(
                     Rule("MD5", Regex("(?i)(?:\\bMD5\\b|MessageDigest\\s*\\.\\s*getInstance\\s*\\(\\s*[\\\"']MD5[\\\"'])"), Severity.MEDIUM),
                     Rule("SHA1", Regex("(?i)(?:\\bSHA-?1\\b|MessageDigest\\s*\\.\\s*getInstance\\s*\\(\\s*[\\\"']SHA-?1[\\\"'])"), Severity.MEDIUM),
                     Rule("SHA256", Regex("(?i)(?:\\bSHA-?256\\b|MessageDigest\\s*\\.\\s*getInstance\\s*\\(\\s*[\\\"']SHA-?256[\\\"'])"), Severity.INFO),
-                    Rule("AES_ECB", Regex("(?i)\\bAES\\s*/\\s*ECB(?:\\s*/|\\b)"), Severity.MEDIUM),
+                    Rule("ECB", Regex("(?i)\\bAES\\s*/\\s*ECB(?:\\s*/|\\b)"), Severity.MEDIUM),
                     Rule("AES_GCM", Regex("(?i)\\bAES\\s*/\\s*GCM(?:\\s*/|\\b)"), Severity.INFO),
                     Rule("DES", Regex("(?i)(?:\\bDESede\\b|\\b3DES\\b|\\bDES\\s*/\\s*(?:ECB|CBC|CFB|OFB|CTR)\\b|Cipher\\s*\\.\\s*getInstance\\s*\\(\\s*[\\\"']DES[\\\"'])"), Severity.MEDIUM),
                     Rule("KEYSTORE", Regex("(?i)\\b(?:AndroidKeyStore|KeyGenerator)\\b"), Severity.INFO)

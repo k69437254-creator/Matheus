@@ -31,7 +31,7 @@ class MatheusRegressionTest {
         val r = CryptoLab().analyze(f).getOrThrow()
         assertTrue(r.findings.any { it.ruleId == "CRYPTO_MD5" })
         assertTrue(r.findings.any { it.ruleId == "CRYPTO_AES_GCM" })
-        assertFalse(r.findings.any { it.ruleId == "CRYPTO_AES_ECB" })
+        assertFalse(r.findings.any { it.ruleId == "CRYPTO_ECB" })
         val keyStore = r.findings.single { it.ruleId == "CRYPTO_KEYSTORE" }
         assertEquals(Severity.INFO, keyStore.severity)
         assertNull(keyStore.remediation)
