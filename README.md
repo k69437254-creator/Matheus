@@ -1,14 +1,31 @@
 # Matheus
-Android security-inspection workspace for authorized APK analysis.
 
-## Included in 0.1.0
-- Android APK picker and local archive inspection.
-- Package name, version, SDK targets, declared permissions, DEX entries and native library inventory.
-- Dark Compose interface with Arabic navigation.
-- GitHub Actions debug APK build.
+تطبيق Android لفحص APK وتحليل ديناميكي مصرح به.
 
-## Scope and limits
-This initial build does not inject into arbitrary third-party apps and does not include Frida native binaries or VPN capture. Android's application sandbox prevents a normal non-root app from injecting into another app's process. Dynamic Frida testing requires an authorized Gadget-enabled APK or a rooted test device.
+## ما تم تنفيذه
 
-## Build
-The GitHub Actions workflow builds `app-debug.apk` and publishes it as an artifact.
+- فحص APK محلي: اسم الحزمة والإصدار وSDK والصلاحيات وملفات DEX والمكتبات الأصلية ومؤشرات ثابتة توضيحية.
+- لوحة Frida عربية مرتبطة بمحرك فعلي، لا تعرض `Ready` إلا بعد اكتشاف executable قابل للتنفيذ وقراءة إصدار Frida.
+- اكتشاف الأهداف المثبتة والقابلة للتشغيل، مع إظهار حالة التشغيل واكتشاف مكتبة Frida Gadget داخل APK عند توفرها.
+- حفظ سكربتات JavaScript محليًا، تعديلها من المحرر، وتشغيلها عبر أمر Frida الحقيقي عند توفر CLI وبيئة اتصال صالحة.
+- التقاط stdout/stderr للجلسة كأحداث زمنية، مع تصنيف رسائل runtime وmessage وerror.
+- إيقاف الجلسة وحفظ سجلها في JSON وتوفير HTML للتقرير من `SessionManager`.
+- اختبارات وحدة لحفظ/تحميل/حذف السكربتات وحفظ/استعادة الجلسات وتصدير HTML.
+
+## متطلبات التشغيل الديناميكي
+
+التطبيق لا يضمّن `frida-server` أو `frida-gadget` ولا يدّعي أنه يحقن عملية عشوائية. لتشغيل جلسة حقيقية يجب تجهيز بيئة اختبار مملوكة أو مصرح بها بأحد المسارات التالية:
+
+1. Frida CLI قابل للتنفيذ في PATH أو داخل مجلد التطبيق الخاص باسم `frida`، مع جهاز/هدف متاح عبر Frida.
+2. جهاز Root مصرح به مع `frida-server` متوافق مع ABI وإصدار Frida، إضافة إلى عميل Frida متاح للتطبيق.
+3. APK اختباري مدمج فيه Frida Gadget ومتوافق مع ABI ومعد للاتصال؛ اكتشاف وجود المكتبة وحده لا يعني أن الاتصال متاح.
+
+في Android العادي، غياب Root أو Gadget أو عميل Frida يؤدي إلى حالة `Missing` أو رفض اتصال واضح. لا توجد بيانات أو أحداث وهمية، ولا يعيد التطبيق توقيع أو تعديل APK للمستخدم تلقائيًا.
+
+## البناء والاختبار
+
+```bash
+./gradlew testDebugUnitTest assembleDebug
+```
+
+ينتج APK التصحيح في `app/build/outputs/apk/debug/app-debug.apk`. يستخدم GitHub Actions نفس مهام البناء.

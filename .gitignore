@@ -1,0 +1,5 @@
+# Local build and machine configuration
+.gradle/
+local.properties
+build/
+app/build/
