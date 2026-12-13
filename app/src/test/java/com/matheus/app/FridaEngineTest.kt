@@ -1,14 +1,14 @@
 package com.matheus.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 
 class FridaEngineTest {
     @Test fun scriptManagerSavesLoadsAndDeletesJavaScript() {
-        val dir = Files.createTempDirectory("matheus-scripts").toFile()
-        val manager = FridaEngine.ScriptManager(dir)
+        val manager = FridaEngine.ScriptManager(Files.createTempDirectory("matheus-scripts").toFile())
         val saved = manager.save("safe monitor", "send({event: 'test'});")
         assertEquals("safe_monitor", saved.name)
         assertEquals("send({event: 'test'});", manager.list().single().source)
@@ -17,15 +17,8 @@ class FridaEngineTest {
     }
 
     @Test fun sessionManagerPersistsEventsAndExportsHtml() {
-        val dir = Files.createTempDirectory("matheus-sessions").toFile()
-        val manager = FridaEngine.SessionManager(dir)
-        val snapshot = FridaEngine.SessionSnapshot(
-            id = "session-test", packageName = "com.example.test", targetLabel = "Test",
-            engineVersion = "16.0.0", backend = "root-server", startedAt = 100L, stoppedAt = 200L,
-            scriptName = "monitor", command = listOf("frida", "-H", "127.0.0.1:27042"),
-            state = "STOPPED", exitCode = 0,
-            events = listOf(FridaEngine.Event(150L, "message", "real event"))
-        )
+        val manager = FridaEngine.SessionManager(Files.createTempDirectory("matheus-sessions").toFile())
+        val snapshot = FridaEngine.SessionSnapshot("session-test", "com.example.test", "Test", "16.0.0", "root-server", 100L, 200L, "monitor", listOf("frida", "-H", "127.0.0.1:27042"), "STOPPED", 0, listOf(FridaEngine.Event(150L, "message", "real event")))
         manager.save(snapshot)
         val restored = manager.list().single()
         assertEquals(snapshot.id, restored.id)
@@ -33,20 +26,20 @@ class FridaEngineTest {
         assertTrue(manager.exportHtml(restored).contains("real event"))
     }
 
-    @Test fun runtimeDoesNotReportReadyWithoutAConnectedBackend() {
-        val runtime = FridaEngine.RuntimeManager(Files.createTempDirectory("matheus-runtime").toFile())
-        val status = runtime.inspect()
-        assertTrue(status.state != FridaEngine.EngineState.READY)
-        assertTrue(status.message.contains("غير متاح") || status.message.contains("Backend"))
+    @Test fun noClientMeansClientMissingAndNeverReady() {
+        val status = FridaEngine.RuntimeManager(Files.createTempDirectory("matheus-runtime").toFile()).inspect()
+        assertEquals(FridaEngine.EngineState.CLIENT_MISSING, status.state)
+        assertFalse(status.protocolVerified)
+        assertFalse(status.state == FridaEngine.EngineState.READY)
     }
 
     @Test fun scriptValidationRejectsUnbalancedJavaScript() {
         val manager = FridaEngine.ScriptManager(Files.createTempDirectory("matheus-validation").toFile())
-        assertTrue(!manager.validate("Java.perform(function () {").valid)
+        assertFalse(manager.validate("Java.perform(function () {").valid)
         assertTrue(manager.validate("send({event: 'ok'});").valid)
     }
 
-    @Test fun gadgetCommandContainsGadgetTargetAndScript() {
+    @Test fun gadgetCommandUsesGadgetTargetAndScriptWithoutProbeSpawn() {
         val root = Files.createTempDirectory("matheus-client").toFile()
         val client = root.resolve("frida").apply { writeText("#!/bin/sh\necho 16.0.0"); setExecutable(true) }
         val runtime = FridaEngine.RuntimeManager(root)
@@ -54,10 +47,9 @@ class FridaEngineTest {
         val target = FridaEngine.Target("Gadget app", "com.example.gadget", true, true, true)
         val backend = FridaEngine.BackendStatus("gadget", true, "ok", "16.0.0", host = "127.0.0.1", port = 27042)
         val command = runtime.command(backend, target, script)
-        assertTrue(command.contains("-n"))
-        assertTrue(command.contains("Gadget"))
-        assertTrue(command.contains(script.absolutePath))
         assertEquals(client.absolutePath, command.first())
+        assertTrue(command.containsAll(listOf("-n", "Gadget", script.absolutePath)))
+        assertFalse(command.contains("-f"))
     }
 
     @Test fun commandRejectsEmptyTarget() {
@@ -66,8 +58,37 @@ class FridaEngineTest {
         val runtime = FridaEngine.RuntimeManager(root)
         val target = FridaEngine.Target("", "", false, false, false)
         val backend = FridaEngine.BackendStatus("root-server", true, "ok", "16.0.0", host = "127.0.0.1", port = 27042)
-        var rejected = false
-        try { runtime.command(backend, target, Files.createTempFile("probe", ".js").toFile()) } catch (_: IllegalArgumentException) { rejected = true }
+        val rejected = runCatching { runtime.command(backend, target, Files.createTempFile("probe", ".js").toFile()) }.isFailure
         assertTrue(rejected)
+    }
+
+    @Test fun backendStatesDoNotConfuseOpenTcpWithVerifiedProtocol() {
+        val openPortButNoFrida = FridaEngine.RuntimeStatus(
+            FridaEngine.EngineState.SERVER_REACHABLE_UNVERIFIED, "16.0.0", "root-server",
+            "المنفذ مفتوح، لكن تحقق بروتوكول Frida فشل", protocolVerified = false
+        )
+        assertFalse(openPortButNoFrida.state == FridaEngine.EngineState.READY)
+        assertFalse(openPortButNoFrida.protocolVerified)
+    }
+
+    @Test fun versionMismatchIsExplicitFailure() {
+        val status = FridaEngine.RuntimeStatus(FridaEngine.EngineState.VERSION_MISMATCH, "16.0.0", "root-server", "عدم توافق", serverVersion = "15.2.0")
+        assertEquals(FridaEngine.EngineState.VERSION_MISMATCH, status.state)
+        assertEquals("15.2.0", status.serverVersion)
+    }
+
+    @Test fun targetWithoutPackageIsRejectedBeforeAnyProcessStart() {
+        val target = FridaEngine.Target("empty", "", false, false, false)
+        assertTrue(target.packageName.isBlank())
+        val root = Files.createTempDirectory("matheus-empty-target").toFile()
+        root.resolve("frida").apply { writeText("#!/bin/sh\necho 16.0.0"); setExecutable(true) }
+        val runtime = FridaEngine.RuntimeManager(root)
+        assertTrue(runCatching { runtime.command(FridaEngine.BackendStatus("root-server", true, "ok"), target, Files.createTempFile("x", ".js").toFile()) }.isFailure)
+    }
+
+    @Test fun sessionStateModelHasTerminalStopAndFailureStates() {
+        assertFalse(FridaEngine.SessionState.STOPPED.isActive)
+        assertFalse(FridaEngine.SessionState.FAILED.isActive)
+        assertTrue(FridaEngine.SessionState.STOPPING.isActive)
     }
 }

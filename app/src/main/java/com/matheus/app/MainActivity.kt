@@ -112,9 +112,29 @@ private fun MatheusScreen(inspect: (Uri) -> ApkReport, frida: FridaEngine) {
     var log by remember { mutableStateOf(listOf<FridaEngine.Event>()) }
     var error by remember { mutableStateOf<String?>(null) }
     var sessionState by remember { mutableStateOf(FridaEngine.SessionState.IDLE) }
+    var runtimeImportKind by remember { mutableStateOf("client") }
+    var runtimeMessage by remember { mutableStateOf<String?>(null) }
+    val runtimePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            engine.importRuntime(uri, runtimeImportKind).onSuccess { runtimeMessage = "تم استيراد $it؛ أعد فحص Runtime." }
+                .onFailure { runtimeMessage = it.message ?: "فشل استيراد Runtime" }
+            status = engine.inspect()
+        }
+    }
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(top = 22.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Header() }
         item { StatusCard(status, { status = engine.inspect(); targets = engine.listTargets() }) }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("إدارة Runtime", color = Silver, fontWeight = FontWeight.Bold)
+                Text("استورد ملفات Frida الرسمية التي تملك حق استخدامها. لا يكفي وجود Termux لأن عزل Android يمنع رؤيته تلقائيًا.", color = Muted, fontSize = 11.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { runtimeImportKind = "client"; runtimePicker.launch(arrayOf("application/octet-stream", "application/x-executable")) }) { Text("استيراد Client") }
+                    OutlinedButton(onClick = { runtimeImportKind = "server"; runtimePicker.launch(arrayOf("application/octet-stream", "application/x-executable")) }) { Text("استيراد Server") }
+                }
+                runtimeMessage?.let { Text(it, color = if (it.startsWith("تم")) Color(0xFF8FE0A7) else Color(0xFFFFA0A0), fontSize = 11.sp) }
+            }
+        }
         item { Text("الأهداف المتاحة", color = Silver, fontWeight = FontWeight.Bold) }
         if (targets.isEmpty()) item { Text("لا توجد تطبيقات قابلة للاختيار أو تعذر قراءتها.", color = Muted, fontSize = 12.sp) }
         items(targets) { target -> TargetRow(target, target == selectedTarget) { selectedTarget = target } }
@@ -130,7 +150,7 @@ private fun MatheusScreen(inspect: (Uri) -> ApkReport, frida: FridaEngine) {
     }
 }
 
-@Composable private fun StatusCard(status: FridaEngine.RuntimeStatus, refresh: () -> Unit) { Surface(color = Panel, shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("حالة Frida Engine", color = Silver, fontWeight = FontWeight.Bold); Text(status.state.name, color = if (status.state == FridaEngine.EngineState.READY) Color(0xFF8FE0A7) else Color(0xFFFFA0A0), fontWeight = FontWeight.Bold); Text(status.message, color = Muted, fontSize = 12.sp); status.version?.let { Text("الإصدار: $it", color = Muted, fontSize = 11.sp) }; TextButton(onClick = refresh) { Text("إعادة الفحص") } } } }
+@Composable private fun StatusCard(status: FridaEngine.RuntimeStatus, refresh: () -> Unit) { Surface(color = Panel, shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("حالة Frida Engine", color = Silver, fontWeight = FontWeight.Bold); Text(status.state.name, color = if (status.state == FridaEngine.EngineState.BACKEND_VERIFIED || status.state == FridaEngine.EngineState.READY) Color(0xFF8FE0A7) else Color(0xFFFFA0A0), fontWeight = FontWeight.Bold); Text(status.message, color = Muted, fontSize = 12.sp); status.version?.let { Text("الإصدار: $it", color = Muted, fontSize = 11.sp) }; status.serverVersion?.let { Text("إصدار Server: $it", color = Muted, fontSize = 11.sp) }; status.host?.let { Text("Endpoint: $it:${status.port}", color = Muted, fontSize = 11.sp) }; TextButton(onClick = refresh) { Text("إعادة الفحص") } } } }
 @Composable private fun TargetRow(target: FridaEngine.Target, selected: Boolean, click: () -> Unit) { Surface(color = if (selected) Color(0xFF253246) else Panel, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable { click() }) { Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Android, null, tint = BlueGrey); Spacer(Modifier.width(10.dp)); Column(Modifier.weight(1f)) { Text(target.label, color = Color.White); Text(target.packageName, color = Muted, fontSize = 11.sp) }; Text(if (target.gadget) "Gadget" else if (target.running) "قيد التشغيل" else "متوقف", color = if (target.gadget || target.running) Color(0xFF8FE0A7) else Muted, fontSize = 10.sp) } } }
 @Composable private fun Header() { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Column { Text("MATHEUS", color = Silver, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp); Text("مختبر التحليل", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold) }; Icon(Icons.Default.Visibility, null, tint = Silver, modifier = Modifier.size(30.dp)) } }
 @Composable private fun ToolRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) { Surface(color = Panel, shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth().clickable { onClick() }) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, tint = BlueGrey, modifier = Modifier.size(27.dp)); Spacer(Modifier.width(13.dp)); Column(Modifier.weight(1f)) { Text(title, color = Color.White, fontWeight = FontWeight.SemiBold); Text(subtitle, color = Muted, fontSize = 11.sp) }; Icon(Icons.Default.ChevronRight, null, tint = Muted) } } }
