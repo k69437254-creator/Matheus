@@ -3,7 +3,6 @@ package com.matheus.app.storage
 import com.matheus.app.core.*
 import org.json.JSONArray
 import org.json.JSONObject
-import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
@@ -34,7 +33,7 @@ class StorageInspector(private val maxBytes: Long = 8L * 1024 * 1024) : Analysis
             val trimmed = text.trimStart()
             val jsonCandidate = input.extension.equals("json", true) || trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("\"") || trimmed.firstOrNull()?.let { it == '-' || it.isDigit() } == true || trimmed.startsWith("true") || trimmed.startsWith("false") || trimmed.startsWith("null")
             if (jsonCandidate) {
-                val root = parseStrictJson(text)
+                val root = StrictJsonParser.parseBytes(bytes)
                 kind = StorageKind.JSON
                 summary = "JSON root=${when (root) { is JSONObject -> "object"; is JSONArray -> "array"; JSONObject.NULL -> "null"; else -> "scalar" }}"
             } else if (input.extension.equals("xml", true) || trimmed.startsWith("<")) {
@@ -65,18 +64,6 @@ class StorageInspector(private val maxBytes: Long = 8L * 1024 * 1024) : Analysis
         }
         val e = Evidence(engine = id, kind = EvidenceKind.STORAGE_ITEM, source = input.name, value = "kind=$kind;bytes=$size", confidence = if (kind == StorageKind.SQLITE_DETECTED) Confidence.CONFIRMED else Confidence.INFERRED, details = mapOf("parsed" to (kind == StorageKind.JSON || kind == StorageKind.XML).toString()))
         StorageReport(input.name, kind, size, summary, warnings, listOf(e), emptyList())
-    }
-
-    private fun parseStrictJson(text: String): Any {
-        val start = text.indexOfFirst { !it.isWhitespace() }
-        require(start >= 0) { "JSON فارغ" }
-        val first = text[start]
-        require(first == '{' || first == '[' || first == '"' || first == '-' || first.isDigit() || text.startsWith("true", start) || text.startsWith("false", start) || text.startsWith("null", start)) { "بداية JSON غير صالحة" }
-        val tokener = JSONTokener(text)
-        val value = tokener.nextValue()
-        require(tokener.nextClean() == '\u0000') { "بيانات زائدة بعد مستند JSON" }
-        if (value is String) require(first == '"') { "سلسلة JSON يجب أن تستخدم علامات اقتباس مزدوجة" }
-        return value
     }
 
     private fun ByteArray.startsWith(prefix: ByteArray): Boolean = size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }

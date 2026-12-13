@@ -41,8 +41,8 @@ class EvidenceRepository(private val directory: File, private val maxReportBytes
                 require(file.length() <= maxReportBytes) { "report exceeds size limit" }
                 val bytes = file.inputStream().use { it.readNBytes(maxReportBytes.toInt() + 1) }
                 require(bytes.size.toLong() == file.length() && bytes.size.toLong() <= maxReportBytes) { "report exceeds size limit or changed while reading" }
-                val text = bytes.toString(Charsets.UTF_8)
-                fromJson(JSONObject(text)).also { restored ->
+                val json = StrictJsonParser.parseBytes(bytes) as? JSONObject ?: error("report root must be a JSON object")
+                fromJson(json).also { restored ->
                     require(restored.findings.all { f -> f.evidenceIds.all { id -> restored.evidence.any { it.id == id } } }) { "broken evidence reference" }
                 }
             } catch (e: Exception) {

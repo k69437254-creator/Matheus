@@ -91,6 +91,10 @@ class MatheusRegressionTest {
         assertTrue(StorageInspector().analyze(inspect(".json", "{broken")).isFailure)
         assertTrue(StorageInspector().analyze(inspect(".json", "{} garbage")).isFailure)
         assertTrue(StorageInspector().analyze(inspect(".json", "'single quote'")).isFailure)
+        assertTrue(StorageInspector().analyze(inspect(".json", "{'single': true}")).isFailure)
+        assertTrue(StorageInspector().analyze(inspect(".json", "{unquoted: true}")).isFailure)
+        assertTrue(StorageInspector().analyze(inspect(".json", "[1,]")).isFailure)
+        assertTrue(StorageInspector().analyze(inspect(".json", "01")).isFailure)
     }
 
     @Test fun storageSecuresXmlDetectsSqliteByHeaderAndEnforcesSize() {
