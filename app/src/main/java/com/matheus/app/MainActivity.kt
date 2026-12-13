@@ -71,15 +71,16 @@ class MainActivity : ComponentActivity() {
             @Suppress("DEPRECATION") val info = packageManager.getPackageArchiveInfo(temp.absolutePath, PackageManager.GET_PERMISSIONS)
             val mainHandler = Handler(Looper.getMainLooper())
             val unified = AnalysisCoordinator(EvidenceRepository(java.io.File(filesDir, "evidence"))).analyze(temp, name, isCancelled) { value -> mainHandler.post { onProgress(value) } }
-            val advanced = unified.engines.firstOrNull { it.engine == EngineId.APK }?.payload as? ApkInventory ?: error("فشل محرك APK")
-            val crypto = unified.engines.firstOrNull { it.engine == EngineId.CRYPTO }?.payload as? CryptoReport ?: error("فشل Crypto Lab")
-            val api = unified.engines.firstOrNull { it.engine == EngineId.API }?.payload as? ApiReport ?: error("فشل API Discovery")
+            val engineResults = AnalysisPresentation.engines(unified).associateBy { it.engine }
+            val advanced = engineResults[EngineId.APK]?.payload as? ApkInventory
+            val crypto = engineResults[EngineId.CRYPTO]?.payload as? CryptoReport
+            val api = engineResults[EngineId.API]?.payload as? ApiReport
             ApkReport(name, temp.length(), info?.packageName ?: "غير متاح", info?.versionName ?: "غير معروف", info?.applicationInfo?.minSdkVersion?.toString() ?: "غير معروف", info?.applicationInfo?.targetSdkVersion?.toString() ?: "غير معروف", info?.requestedPermissions?.toList().orEmpty(), entries.filter { Regex("""classes(\d*)\.dex""").matches(it) }.sorted(), entries.filter { it.startsWith("lib/") && it.endsWith(".so") }.distinct().sorted(), StaticIndicators.inspect(temp, info?.requestedPermissions?.toList().orEmpty()), advanced, crypto, api, unified)
         } finally { temp.delete() }
     }
 }
 
-private data class ApkReport(val name: String, val bytes: Long, val packageName: String, val version: String, val minSdk: String, val targetSdk: String, val permissions: List<String>, val dex: List<String>, val nativeLibs: List<String>, val indicators: StaticIndicators.Result, val advanced: ApkInventory, val crypto: CryptoReport, val api: ApiReport, val analysis: UnifiedAnalysisReport)
+private data class ApkReport(val name: String, val bytes: Long, val packageName: String, val version: String, val minSdk: String, val targetSdk: String, val permissions: List<String>, val dex: List<String>, val nativeLibs: List<String>, val indicators: StaticIndicators.Result, val advanced: ApkInventory?, val crypto: CryptoReport?, val api: ApiReport?, val analysis: UnifiedAnalysisReport)
 
 @Composable
 private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Unit) -> ApkReport, frida: FridaEngine) {
@@ -139,11 +140,16 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
         message?.let { item { Text(it, color = Color(0xFFFFA0A0), fontSize = 12.sp) } }
         report?.let { r ->
             item {
+                val engineResults = AnalysisPresentation.engines(r.analysis)
                 Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("حالة التحليل الموحد", color = Silver, fontWeight = FontWeight.Bold)
-                        Detail("النتائج / الأدلة / التحذيرات", "${r.analysis.session.findings.size} / ${r.analysis.session.evidence.size} / ${r.analysis.warnings.size}")
-                        r.analysis.engines.forEach { engine -> Text("${engine.engine}: ${engine.status}${engine.error?.let { " — $it" } ?: ""}", color = if (engine.status == EngineExecutionStatus.FAILED) Color(0xFFFFA0A0) else Muted, fontSize = 11.sp) }
+                        val presentationWarnings = engineResults.count { it.warning != null }
+                        Detail("النتائج / الأدلة / التحذيرات", "${r.analysis.session.findings.size} / ${r.analysis.session.evidence.size} / ${r.analysis.warnings.size + presentationWarnings}")
+                        engineResults.forEach { engine ->
+                            Text("${engine.engine}: ${engine.status} — ${engine.message}", color = if (engine.status == EngineExecutionStatus.FAILED) Color(0xFFFFA0A0) else Muted, fontSize = 11.sp)
+                            engine.warning?.let { Text("تحذير: $it", color = Color(0xFFFFD08A), fontSize = 11.sp) }
+                        }
                     }
                 }
             }
@@ -205,5 +211,25 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
 @Composable private fun TargetRow(target: FridaEngine.Target, selected: Boolean, click: () -> Unit) { Surface(color = if (selected) Color(0xFF253246) else Panel, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable { click() }) { Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Android, null, tint = BlueGrey); Spacer(Modifier.width(10.dp)); Column(Modifier.weight(1f)) { Text(target.label, color = Color.White); Text(target.packageName, color = Muted, fontSize = 11.sp) }; Text(if (target.gadget) "Gadget" else if (target.running) "قيد التشغيل" else "متوقف", color = if (target.gadget || target.running) Color(0xFF8FE0A7) else Muted, fontSize = 10.sp) } } }
 @Composable private fun Header() { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Column { Text("MATHEUS", color = Silver, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp); Text("مختبر التحليل", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold) }; Icon(Icons.Default.Visibility, null, tint = Silver, modifier = Modifier.size(30.dp)) } }
 @Composable private fun ToolRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) { Surface(color = Panel, shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth().clickable { onClick() }) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, tint = BlueGrey, modifier = Modifier.size(27.dp)); Spacer(Modifier.width(13.dp)); Column(Modifier.weight(1f)) { Text(title, color = Color.White, fontWeight = FontWeight.SemiBold); Text(subtitle, color = Muted, fontSize = 11.sp) }; Icon(Icons.Default.ChevronRight, null, tint = Muted) } } }
-@Composable private fun ReportPanel(r: ApkReport) { Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text(r.name, color = Silver, fontWeight = FontWeight.Bold); Detail("الحزمة", r.packageName); Detail("الإصدار", r.version); Detail("الحجم", "%.2f MB".format(r.bytes / 1048576.0)); Detail("SDK", "${r.minSdk} / ${r.targetSdk}"); Detail("DEX", r.dex.joinToString().ifBlank { "لا يوجد" }); Detail("المكتبات الأصلية", r.nativeLibs.size.toString()); Detail("SHA-256", r.advanced.sha256); Detail("مؤشر المخاطر", "${r.indicators.riskScore}/100 (ليس حكمًا على البرمجية الخبيثة)"); HorizontalDivider(color = Color(0xFF303744)); Text("APK Intelligence", color = Silver, fontWeight = FontWeight.SemiBold); Detail("ملفات الموارد", r.advanced.resources.size.toString()); Detail("أدلة Crypto", r.crypto.evidence.size.toString()); Detail("مؤشرات Crypto", r.crypto.findings.size.toString()); Detail("واجهات API المحتملة", r.api.endpoints.size.toString()); r.api.hosts.take(10).forEach { Text("Host • $it", color = Muted, fontSize = 11.sp) }; HorizontalDivider(color = Color(0xFF303744)); Text("النتائج الثابتة", color = Silver, fontWeight = FontWeight.SemiBold); r.indicators.findings.forEach { Text("• $it", color = Muted, fontSize = 12.sp) }; r.crypto.findings.forEach { Text("• Crypto: ${it.title} — ${it.confidence}", color = Muted, fontSize = 12.sp) } } } }
+@Composable private fun ReportPanel(r: ApkReport) {
+    Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(r.name, color = Silver, fontWeight = FontWeight.Bold)
+            Detail("الحزمة", r.packageName); Detail("الإصدار", r.version)
+            Detail("الحجم", "%.2f MB".format(r.bytes / 1048576.0)); Detail("SDK", "${r.minSdk} / ${r.targetSdk}")
+            Detail("DEX", r.dex.joinToString().ifBlank { "لا يوجد" }); Detail("المكتبات الأصلية", r.nativeLibs.size.toString())
+            Detail("SHA-256", r.advanced?.sha256 ?: "غير متاح: حمولة APK غير متوفرة")
+            Detail("مؤشر المخاطر", "${r.indicators.riskScore}/100 (ليس حكمًا على البرمجية الخبيثة)")
+            HorizontalDivider(color = Color(0xFF303744)); Text("APK Intelligence", color = Silver, fontWeight = FontWeight.SemiBold)
+            Detail("ملفات الموارد", r.advanced?.resources?.size?.toString() ?: "غير متاح")
+            Detail("أدلة Crypto", r.crypto?.evidence?.size?.toString() ?: "غير متاح")
+            Detail("مؤشرات Crypto", r.crypto?.findings?.size?.toString() ?: "غير متاح")
+            Detail("واجهات API المحتملة", r.api?.endpoints?.size?.toString() ?: "غير متاح")
+            r.api?.hosts?.take(10)?.forEach { Text("Host • $it", color = Muted, fontSize = 11.sp) }
+            HorizontalDivider(color = Color(0xFF303744)); Text("النتائج الثابتة", color = Silver, fontWeight = FontWeight.SemiBold)
+            r.indicators.findings.forEach { Text("• $it", color = Muted, fontSize = 12.sp) }
+            r.crypto?.findings?.forEach { Text("• Crypto: ${it.title} — ${it.confidence}", color = Muted, fontSize = 12.sp) }
+        }
+    }
+}
 @Composable private fun Detail(label: String, value: String) { Column { Text(label, color = Muted, fontSize = 10.sp); Text(value, color = Color.White, fontSize = 13.sp) } }

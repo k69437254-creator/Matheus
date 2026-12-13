@@ -48,8 +48,7 @@ class NetworkPacketParser(private val maxPacketBytes: Int = 65_535) {
                 require(payloadBytes >= 20) { "Truncated TCP header" }
                 val dataOffset = (u(packet[ihl + 12]) ushr 4) * 4
                 require(dataOffset >= 20) { "Invalid TCP data offset" }
-                if (!moreFragments) require(dataOffset <= payloadBytes) { "Truncated TCP header or options" }
-                else require(dataOffset <= packet.size - ihl) { "Truncated first TCP fragment header" }
+                require(dataOffset <= payloadBytes) { "TCP header or options exceed IPv4 payload" }
             } else {
                 require(payloadBytes >= 8) { "Truncated UDP header" }
                 val udpLength = (u(packet[ihl + 4]) shl 8) or u(packet[ihl + 5])
@@ -63,12 +62,16 @@ class NetworkPacketParser(private val maxPacketBytes: Int = 65_535) {
     private fun u(value: Byte) = value.toInt() and 0xff
 }
 
-/** Bidirectional 5-tuple aggregation with bounded in-memory state and per-direction packet totals. */
-class FlowAggregator(private val maxFlows: Int = 1000) {
+/** Bidirectional 5-tuple aggregation with bounded state, per-direction totals and deterministic idle expiry. */
+class FlowAggregator(
+    private val maxFlows: Int = 1000,
+    private val idleTimeoutMs: Long = 5 * 60 * 1000L
+) {
     private val values = linkedMapOf<FlowKey, FlowSnapshot>()
-    init { require(maxFlows > 0) }
+    init { require(maxFlows > 0); require(idleTimeoutMs >= 0) }
 
     @Synchronized fun accept(packet: PacketObservation): FlowSnapshot {
+        cleanupExpired(packet.timestampMs)
         val forward = FlowKey(packet.source, packet.destination, packet.transport)
         val reverse = FlowKey(packet.destination, packet.source, packet.transport)
         val key = if (compare(forward, reverse) <= 0) forward else reverse
@@ -88,6 +91,21 @@ class FlowAggregator(private val maxFlows: Int = 1000) {
         if (old == null && values.size >= maxFlows) values.remove(values.keys.first())
         values[key] = next
         return next
+    }
+
+    /** Removes flows idle for at least [idleTimeoutMs] at [nowMs], returning the number removed. */
+    @Synchronized fun cleanupExpired(nowMs: Long): Int {
+        var removed = 0
+        val iterator = values.entries.iterator()
+        while (iterator.hasNext()) {
+            val flow = iterator.next().value
+            // Earlier/out-of-order timestamps cannot expire a flow. Unsigned comparison avoids
+            // overflow when a valid increasing timestamp pair spans the signed Long boundary.
+            val expired = nowMs > flow.lastSeenMs &&
+                java.lang.Long.compareUnsigned(nowMs - flow.lastSeenMs, idleTimeoutMs) >= 0
+            if (expired) { iterator.remove(); removed++ }
+        }
+        return removed
     }
 
     @Synchronized fun snapshot(): List<FlowSnapshot> = values.values.toList()

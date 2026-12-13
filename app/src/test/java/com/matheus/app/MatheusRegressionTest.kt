@@ -1,7 +1,10 @@
 package com.matheus.app
 
 import com.matheus.app.core.*
+import com.matheus.app.api.ApiReport
+import com.matheus.app.apk.ApkInventory
 import com.matheus.app.crypto.CryptoLab
+import com.matheus.app.crypto.CryptoReport
 import com.matheus.app.evidence.EvidenceRepository
 import com.matheus.app.network.*
 import com.matheus.app.storage.*
@@ -53,6 +56,8 @@ class MatheusRegressionTest {
     }
     private fun tcp(src: Int = 1234, dst: Int = 443): ByteArray = ByteArray(20).also { b -> b[0] = (src ushr 8).toByte(); b[1] = src.toByte(); b[2] = (dst ushr 8).toByte(); b[3] = dst.toByte(); b[12] = 0x50 }
     private fun udp(src: Int = 1200, dst: Int = 53, length: Int = 8): ByteArray = ByteArray(8).also { b -> b[0] = (src ushr 8).toByte(); b[1] = src.toByte(); b[2] = (dst ushr 8).toByte(); b[3] = dst.toByte(); b[4] = (length ushr 8).toByte(); b[5] = length.toByte() }
+    private fun observation(time: Long, source: String = "10.0.0.1", sourcePort: Int = 1000, destination: String = "10.0.0.2", destinationPort: Int = 443, direction: Direction = Direction.OUTBOUND) =
+        PacketObservation(time, direction, 4, Transport.TCP, Endpoint(source, sourcePort), Endpoint(destination, destinationPort), 60)
 
     @Test fun packetParserValidatesIpAndTransportHeaders() {
         val parser = NetworkPacketParser()
@@ -74,6 +79,30 @@ class MatheusRegressionTest {
         assertNull(later.source.port); assertNull(later.destination.port)
     }
 
+    @Test fun tcpFragmentHeaderBoundsUseDeclaredIpv4PayloadNotTrailingArrayBytes() {
+        val parser = NetworkPacketParser()
+        val ordinary = parser.parse(ipv4(payload = tcp()), 1, Direction.OUTBOUND).getOrThrow()
+        assertEquals(1234, ordinary.source.port)
+
+        val headerWithOptions = ByteArray(24).also { payload -> tcp().copyInto(payload); payload[12] = 0x60 }
+        val validFirstFragment = ipv4(payload = headerWithOptions, flagsOffset = 0x2000)
+        assertEquals(1234, parser.parse(validFirstFragment, 2, Direction.OUTBOUND).getOrThrow().source.port)
+
+        // The actual array carries four extra bytes, but IPv4 Total Length stops before the TCP options.
+        val trailingBytes = ByteArray(28).also { payload -> tcp().copyInto(payload); payload[12] = 0x60 }
+        val invalidFirstFragment = ipv4(payload = trailingBytes, flagsOffset = 0x2000)
+        invalidFirstFragment[2] = 0
+        invalidFirstFragment[3] = 43 // 20-byte IP header + 23-byte payload, but TCP Data Offset is 24.
+        val failure = parser.parse(invalidFirstFragment, 3, Direction.OUTBOUND)
+        assertTrue(failure.isFailure)
+        assertTrue(failure.exceptionOrNull()?.message.orEmpty().contains("IPv4 payload"))
+
+        val validUdpFragment = parser.parse(ipv4(protocol = 17, payload = udp(length = 80), flagsOffset = 0x2000), 4, Direction.OUTBOUND).getOrThrow()
+        assertEquals(1200, validUdpFragment.source.port)
+        assertTrue(parser.parse(ipv4(protocol = 17, payload = udp(length = 8)), 5, Direction.OUTBOUND).isSuccess)
+        assertTrue(parser.parse(ipv4(protocol = 17, payload = udp(length = 80)), 6, Direction.OUTBOUND).isFailure)
+    }
+
     @Test fun flowAggregationIsBidirectionalBoundedAndKeepsDirections() {
         val parser = NetworkPacketParser()
         val out = parser.parse(ipv4(payload = tcp()), 10, Direction.OUTBOUND).getOrThrow()
@@ -81,6 +110,36 @@ class MatheusRegressionTest {
         val ag = FlowAggregator(1); ag.accept(out); val merged = ag.accept(reverse)
         assertEquals(1, ag.snapshot().size); assertEquals(2, merged.packets); assertEquals(1, merged.inboundPackets); assertEquals(1, merged.outboundPackets)
         val next = parser.parse(ipv4(payload = tcp(55, 56)), 13, Direction.OUTBOUND).getOrThrow(); ag.accept(next); assertEquals(1, ag.snapshot().size)
+    }
+
+    @Test fun flowIdleTimeoutIsDeterministicAndPreservesActiveAndBidirectionalFlows() {
+        val aggregator = FlowAggregator(maxFlows = 2, idleTimeoutMs = 10)
+        val created = aggregator.accept(observation(100))
+        assertEquals(100L, created.firstSeenMs); assertEquals(100L, created.lastSeenMs)
+        assertEquals(1, aggregator.snapshot().size)
+        val refreshed = aggregator.accept(observation(109, direction = Direction.INBOUND, source = "10.0.0.2", sourcePort = 443, destination = "10.0.0.1", destinationPort = 1000))
+        assertEquals(100L, refreshed.firstSeenMs); assertEquals(109L, refreshed.lastSeenMs)
+        assertEquals(1, refreshed.inboundPackets); assertEquals(1, refreshed.outboundPackets)
+        assertEquals(0, aggregator.cleanupExpired(118)) // 9 ms idle; active flow is retained.
+        assertEquals(1, aggregator.snapshot().size)
+        assertEquals(1, aggregator.cleanupExpired(119)) // exactly 10 ms idle.
+        assertTrue(aggregator.snapshot().isEmpty())
+
+        aggregator.accept(observation(200))
+        aggregator.accept(observation(220, source = "10.0.0.3", sourcePort = 1001)) // New arrival expires the old flow.
+        assertEquals(1, aggregator.snapshot().size)
+        assertTrue(setOf(aggregator.snapshot().single().key.source.address, aggregator.snapshot().single().key.destination.address).contains("10.0.0.3"))
+
+        val reverse = FlowAggregator(maxFlows = 2, idleTimeoutMs = 10)
+        reverse.accept(observation(300))
+        val earlier = reverse.accept(observation(290, direction = Direction.INBOUND, source = "10.0.0.2", sourcePort = 443, destination = "10.0.0.1", destinationPort = 1000))
+        assertEquals(290L, earlier.firstSeenMs); assertEquals(300L, earlier.lastSeenMs)
+        assertEquals(0, reverse.cleanupExpired(309))
+        assertEquals(1, reverse.cleanupExpired(310))
+
+        val bounded = FlowAggregator(maxFlows = 2, idleTimeoutMs = 100)
+        bounded.accept(observation(400)); bounded.accept(observation(401, source = "10.0.0.3", sourcePort = 1001)); bounded.accept(observation(402, source = "10.0.0.4", sourcePort = 1002))
+        assertEquals(2, bounded.snapshot().size)
     }
 
     @Test fun storageValidatesJsonScalarsAndTrailingContent() {
@@ -172,5 +231,41 @@ class MatheusRegressionTest {
         assertTrue(report.session.evidence.any { it.engine == EngineId.API })
         assertTrue(report.saved)
         assertEquals(EngineExecutionStatus.EXECUTED, report.engines.single { it.engine == EngineId.EVIDENCE }.status)
+    }
+
+    @Test fun presentationKeepsApkAndApiResultsWhenCryptoFailsAndRepositorySaves() {
+        val source = zip("AndroidManifest.xml" to byteArrayOf(1), "classes.dex" to text("https://api.example.test/v2/resource"))
+        val failingCrypto = object : AnalysisEngine<File, CryptoReport> {
+            override val id = EngineId.CRYPTO
+            override fun analyze(input: File): Result<CryptoReport> = Result.failure(IllegalStateException("synthetic Crypto failure"))
+        }
+        val repository = EvidenceRepository(Files.createTempDirectory("partial-presentation").toFile())
+        val report = AnalysisCoordinator(repository, crypto = failingCrypto).analyze(source)
+        assertTrue(report.saved)
+        assertEquals(report.session, repository.list().single())
+
+        val display = AnalysisPresentation.engines(report).associateBy { it.engine }
+        val apk = display.getValue(EngineId.APK)
+        val crypto = display.getValue(EngineId.CRYPTO)
+        val api = display.getValue(EngineId.API)
+        assertEquals(EngineExecutionStatus.EXECUTED, apk.status); assertTrue(apk.payload is ApkInventory)
+        assertEquals(EngineExecutionStatus.FAILED, crypto.status); assertTrue(crypto.message.contains("synthetic Crypto failure")); assertNull(crypto.payload)
+        assertEquals(EngineExecutionStatus.EXECUTED, api.status); assertTrue(api.payload is ApiReport)
+        assertEquals(1, (api.payload as ApiReport).endpoints.size)
+        assertEquals(EngineExecutionStatus.EXECUTED, display.getValue(EngineId.EVIDENCE).status)
+        assertEquals("تم حفظ التقرير", display.getValue(EngineId.EVIDENCE).message)
+        assertTrue(apk.message.contains("1 DEX")); assertTrue(api.message.contains("واجهات API المحتملة: 1"))
+    }
+
+    @Test fun presentationWarnsInsteadOfCrashingWhenExecutedEngineHasNoPayload() {
+        val result = EngineExecutionResult(EngineId.CRYPTO, EngineExecutionStatus.EXECUTED)
+        val display = AnalysisPresentation.engine(result)
+        assertEquals(EngineExecutionStatus.EXECUTED, display.status)
+        assertNull(display.payload)
+        assertNotNull(display.warning)
+        assertTrue(display.message.contains("حمولة التقرير غير موجودة"))
+        val failedWithStalePayload = AnalysisPresentation.engine(EngineExecutionResult(EngineId.CRYPTO, EngineExecutionStatus.FAILED, error = "failed", payload = CryptoReport("hash", emptyList(), emptyList(), emptyList())))
+        assertNull(failedWithStalePayload.payload)
+        assertEquals("failed", failedWithStalePayload.message)
     }
 }
