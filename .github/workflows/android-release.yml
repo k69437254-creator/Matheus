@@ -1,0 +1,120 @@
+name: Matheus Signed Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_release:
+        description: Type BUILD_SIGNED_RELEASE to build a signed release APK
+        required: true
+        type: choice
+        options:
+          - BUILD_SIGNED_RELEASE
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Run unit tests
+        run: gradle --no-daemon testDebugUnitTest
+
+      - name: Summarize JUnit results
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          files = glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')
+          totals = {'tests': 0, 'failures': 0, 'errors': 0, 'skipped': 0}
+          for path in files:
+              root = ET.parse(path).getroot()
+              for key in totals:
+                  totals[key] += int(root.attrib.get(key, '0'))
+          if not files:
+              summary = 'JUnit XML not produced; test counts unavailable.'
+          else:
+              summary = (f"JUnit: {totals['tests']} tests, {totals['failures']} failures, "
+                         f"{totals['errors']} errors, {totals['skipped']} skipped.")
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
+              output.write('## Unit test results\n\n' + summary + '\n')
+          print(summary)
+          PY
+
+      - name: Validate signing secrets and decode keystore
+        env:
+          CONFIRM_RELEASE: ${{ inputs.confirm_release }}
+          MATHEUS_RELEASE_KEYSTORE_BASE64: ${{ secrets.MATHEUS_RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          test "$CONFIRM_RELEASE" = "BUILD_SIGNED_RELEASE"
+          if [ -z "$MATHEUS_RELEASE_KEYSTORE_BASE64" ]; then
+            echo "Missing Actions secret: MATHEUS_RELEASE_KEYSTORE_BASE64" >&2
+            exit 1
+          fi
+          printf '%s' "$MATHEUS_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/matheus-release.jks"
+          test -s "$RUNNER_TEMP/matheus-release.jks"
+          chmod 600 "$RUNNER_TEMP/matheus-release.jks"
+          echo "Keystore decoded into the runner temporary directory."
+
+      - name: Build signed release APK
+        env:
+          MATHEUS_RELEASE_STORE_FILE: ${{ runner.temp }}/matheus-release.jks
+          MATHEUS_RELEASE_STORE_PASSWORD: ${{ secrets.MATHEUS_RELEASE_STORE_PASSWORD }}
+          MATHEUS_RELEASE_KEY_ALIAS: ${{ secrets.MATHEUS_RELEASE_KEY_ALIAS }}
+          MATHEUS_RELEASE_KEY_PASSWORD: ${{ secrets.MATHEUS_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for secret_name in MATHEUS_RELEASE_STORE_PASSWORD MATHEUS_RELEASE_KEY_ALIAS MATHEUS_RELEASE_KEY_PASSWORD; do
+            if [ -z "${!secret_name:-}" ]; then
+              echo "Missing Actions secret: ${secret_name}" >&2
+              exit 1
+            fi
+          done
+          gradle --no-daemon assembleRelease
+
+      - name: Verify signature and create release provenance
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          test -x "$apksigner"
+          "$apksigner" verify --verbose --print-certs "$APK" > app/build/outputs/apk/release/SIGNING_CERT_INFO.txt
+          (cd "$(dirname "$APK")" && sha256sum "$(basename "$APK")" > app-release.apk.sha256)
+          git rev-parse HEAD > app/build/outputs/apk/release/SOURCE_COMMIT.txt
+          cat app/build/outputs/apk/release/SIGNING_CERT_INFO.txt
+          cat app/build/outputs/apk/release/app-release.apk.sha256
+          cat app/build/outputs/apk/release/SOURCE_COMMIT.txt
+
+      - name: Upload signed release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Matheus-signed-release
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/release/app-release.apk.sha256
+            app/build/outputs/apk/release/SOURCE_COMMIT.txt
+            app/build/outputs/apk/release/SIGNING_CERT_INFO.txt
+            app/build/test-results/testDebugUnitTest/*.xml
+          if-no-files-found: error
+          retention-days: 30
