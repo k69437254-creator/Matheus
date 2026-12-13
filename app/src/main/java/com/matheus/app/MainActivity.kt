@@ -63,7 +63,8 @@ class MainActivity : ComponentActivity() {
             targetSdk = info?.applicationInfo?.targetSdkVersion?.toString() ?: "غير معروف",
             permissions = info?.requestedPermissions?.toList().orEmpty(),
             dex = entries.filter { Regex("""classes(\d*)\.dex""").matches(it) }.sorted(),
-            nativeLibs = entries.filter { it.startsWith("lib/") && it.endsWith(".so") }.distinct().sorted()
+            nativeLibs = entries.filter { it.startsWith("lib/") && it.endsWith(".so") }.distinct().sorted(),
+            indicators = StaticIndicators.inspect(temp, info?.requestedPermissions?.toList().orEmpty())
         )
         temp.delete()
         return result
@@ -73,7 +74,8 @@ class MainActivity : ComponentActivity() {
 private data class ApkReport(
     val name: String, val bytes: Long, val packageName: String, val version: String,
     val minSdk: String, val targetSdk: String, val permissions: List<String>,
-    val dex: List<String>, val nativeLibs: List<String>
+    val dex: List<String>, val nativeLibs: List<String>,
+    val indicators: StaticIndicators.Result
 )
 
 @Composable
@@ -193,6 +195,14 @@ private fun ReportPanel(r: ApkReport) {
             Detail("Min SDK / Target SDK", "${r.minSdk} / ${r.targetSdk}")
             Detail("DEX files", r.dex.joinToString().ifBlank { "None" })
             Detail("Native libraries", r.nativeLibs.size.toString())
+            Detail("Heuristic risk score", "${r.indicators.riskScore}/100 (not a malware verdict)")
+            HorizontalDivider(color = Color(0xFF303744))
+            Text("Static findings", color = Silver, fontWeight = FontWeight.SemiBold)
+            r.indicators.findings.forEach { Text("• $it", color = Muted, fontSize = 12.sp) }
+            Text("URLs (${r.indicators.urls.size})", color = Silver, fontWeight = FontWeight.SemiBold)
+            r.indicators.urls.take(20).forEach { Text(it, color = Muted, fontSize = 10.sp) }
+            Text("Domains (${r.indicators.domains.size})", color = Silver, fontWeight = FontWeight.SemiBold)
+            Text(r.indicators.domains.take(30).joinToString(), color = Muted, fontSize = 10.sp)
             HorizontalDivider(color = Color(0xFF303744))
             Text("Permissions (${r.permissions.size})", color = Silver, fontWeight = FontWeight.SemiBold)
             r.permissions.take(35).forEach { Text("• ${it.substringAfterLast('.')}", color = Muted, fontSize = 12.sp) }
