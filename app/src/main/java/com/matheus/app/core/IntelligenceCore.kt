@@ -86,7 +86,7 @@ class AnalysisCoordinator(
         val plan = if (isApk) listOf(EngineId.APK, EngineId.CRYPTO, EngineId.API) else listOf(EngineId.STORAGE)
         val results = mutableListOf<EngineExecutionResult>()
         val warnings = mutableListOf<AnalysisWarning>()
-        val total = plan.size + 2 // network and frida are explicitly reported unavailable without real backends
+        val total = 7 // APK, CRYPTO, API, STORAGE, NETWORK, FRIDA and EVIDENCE
         var completed = 0
         fun progress(engine: EngineId?, message: String) { onProgress(AnalysisProgress(completed, total, engine, message)) }
         progress(null, "بدء التحليل")
@@ -110,6 +110,12 @@ class AnalysisCoordinator(
         }
         val cancelled = isCancelled()
         if (cancelled) warnings += AnalysisWarning("أُلغي التحليل؛ تم الاحتفاظ بنتائج المحركات المكتملة")
+        val applicable = listOf(EngineId.APK, EngineId.CRYPTO, EngineId.API, EngineId.STORAGE)
+        applicable.filter { candidate -> results.none { it.engine == candidate } }.forEach { skipped ->
+            val reason = if (cancelled && skipped in plan) "أُلغي قبل تشغيل المحرك" else "غير ملائم لنوع المصدر"
+            results += EngineExecutionResult(skipped, EngineExecutionStatus.SKIPPED, error = reason)
+            completed++; progress(skipped, "${skipped.name} تم تخطيه")
+        }
         val unavailableReason = "لا يوجد backend حي موصول ومتحقق في هذا التطبيق"
         results += EngineExecutionResult(EngineId.NETWORK, EngineExecutionStatus.UNAVAILABLE, error = unavailableReason)
         completed++; progress(EngineId.NETWORK, "Network غير متاح")
@@ -125,6 +131,8 @@ class AnalysisCoordinator(
         val session = AnalysisSession(sourceName = sourceName, sourceSha256 = sourceHash, startedAt = started, findings = findings, evidence = evidence, warnings = warnings.map { it.message })
         val saved = runCatching { repository.save(session) }.getOrElse { warnings += AnalysisWarning("تعذر حفظ التقرير: ${it.message}", EngineId.EVIDENCE); false }
         if (!saved && warnings.none { it.engine == EngineId.EVIDENCE }) warnings += AnalysisWarning("تعذر تأكيد حفظ التقرير", EngineId.EVIDENCE)
+        results += EngineExecutionResult(EngineId.EVIDENCE, if (saved) EngineExecutionStatus.EXECUTED else EngineExecutionStatus.FAILED, error = if (saved) null else "EvidenceRepository save failed")
+        completed++; progress(EngineId.EVIDENCE, if (saved) "تم حفظ التقرير" else "فشل حفظ التقرير")
         onProgress(AnalysisProgress(completed, total, null, if (cancelled) "أُلغي التحليل" else "اكتمل التحليل"))
         return UnifiedAnalysisReport(session.copy(warnings = warnings.map { it.message }), results, warnings, cancelled, saved)
     }

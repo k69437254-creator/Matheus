@@ -125,6 +125,9 @@ class MatheusRegressionTest {
         val coordinator = AnalysisCoordinator(repository)
         val report = coordinator.analyze(f)
         assertTrue(report.saved); assertEquals(3, report.engines.count { it.status == EngineExecutionStatus.EXECUTED })
+        assertEquals(7, report.engines.size)
+        assertEquals(EngineExecutionStatus.SKIPPED, report.engines.single { it.engine == EngineId.STORAGE }.status)
+        assertEquals(EngineExecutionStatus.EXECUTED, report.engines.single { it.engine == EngineId.EVIDENCE }.status)
         assertEquals(EngineExecutionStatus.UNAVAILABLE, report.engines.single { it.engine == EngineId.FRIDA }.status)
         assertEquals(EngineExecutionStatus.UNAVAILABLE, report.engines.single { it.engine == EngineId.NETWORK }.status)
         val inventory = report.engines.single { it.engine == EngineId.APK }.payload as com.matheus.app.apk.ApkInventory
@@ -135,11 +138,25 @@ class MatheusRegressionTest {
         assertEquals(report.session, repository.list().single())
     }
 
+    @Test fun coordinatorReportsSkippedEnginesForNonApkSources() {
+        val source = Files.createTempFile("coordinator-storage", ".json").toFile().apply { writeText("{\"ok\":true}") }
+        val report = AnalysisCoordinator(EvidenceRepository(Files.createTempDirectory("storage-coordinator").toFile())).analyze(source)
+        assertTrue(report.saved)
+        assertEquals(EngineExecutionStatus.EXECUTED, report.engines.single { it.engine == EngineId.STORAGE }.status)
+        for (engine in listOf(EngineId.APK, EngineId.CRYPTO, EngineId.API)) {
+            assertEquals(EngineExecutionStatus.SKIPPED, report.engines.single { it.engine == engine }.status)
+        }
+        assertEquals(EngineExecutionStatus.EXECUTED, report.engines.single { it.engine == EngineId.EVIDENCE }.status)
+        assertEquals(7, report.engines.size)
+    }
+
     @Test fun coordinatorCancellationKeepsCompletedResultsAndDoesNotRunNetwork() {
         val f = zip("AndroidManifest.xml" to byteArrayOf(1), "classes.dex" to text("SHA-256"))
         var checks = 0
         val result = AnalysisCoordinator(EvidenceRepository(Files.createTempDirectory("cancel").toFile())).analyze(f, isCancelled = { checks++ >= 2 })
         assertTrue(result.cancelled); assertTrue(result.engines.any { it.engine == EngineId.APK && it.status == EngineExecutionStatus.EXECUTED }); assertTrue(result.saved)
+        assertEquals(EngineExecutionStatus.SKIPPED, result.engines.single { it.engine == EngineId.CRYPTO }.status)
+        assertEquals(EngineExecutionStatus.EXECUTED, result.engines.single { it.engine == EngineId.EVIDENCE }.status)
     }
 
     @Test fun failedEngineDoesNotDiscardSuccessfulSiblingResults() {
@@ -154,5 +171,6 @@ class MatheusRegressionTest {
         assertEquals(EngineExecutionStatus.EXECUTED, report.engines.single { it.engine == EngineId.API }.status)
         assertTrue(report.session.evidence.any { it.engine == EngineId.API })
         assertTrue(report.saved)
+        assertEquals(EngineExecutionStatus.EXECUTED, report.engines.single { it.engine == EngineId.EVIDENCE }.status)
     }
 }
