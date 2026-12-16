@@ -9,12 +9,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Loads the official Frida Gadget into Matheus itself; it does not inject other apps. */
 class LocalGadgetRuntime(context: Context) {
+    enum class State { NOT_DOWNLOADED, DOWNLOADING, DOWNLOAD_FAILED, DOWNLOADED, VALIDATING, INVALID_PACKAGE, ABI_MISMATCH, EXTRACTION_FAILED, READY, LOADING, LOADED, SCRIPT_RUNNING, SCRIPT_FAILED, STOPPING, STOPPED }
+
     data class Status(
         val abi: String?,
         val gadgetVersion: String,
         val loaded: Boolean,
         val message: String,
-        val eventCount: Int
+        val eventCount: Int,
+        val state: State = if (loaded) State.LOADED else State.NOT_DOWNLOADED
     )
 
     private val app = context.applicationContext
@@ -24,30 +27,43 @@ class LocalGadgetRuntime(context: Context) {
     private val configFile = File(root, "libfrida-gadget.config.so")
     private val engineScripts = File(app.filesDir, "frida/scripts")
     private val scriptManager = com.matheus.app.FridaEngine.ScriptManager(engineScripts)
+    @Volatile private var state = State.NOT_DOWNLOADED
 
-    init { FridaEventStore.configure(app) }
+    init {
+        FridaEventStore.configure(app)
+        state = when { gadgetLoaded.get() -> State.LOADED; libraryFile.isFile -> State.DOWNLOADED; else -> State.NOT_DOWNLOADED }
+        diagnostic("runtime", "تهيئة LocalGadgetRuntime: state=$state abi=${runCatching { NativeGadgetBridge.nativeAbi() }.getOrNull()}")
+    }
 
     @Synchronized
     fun start(scriptName: String, source: String): Result<Status> = runCatching {
+        check(state != State.DOWNLOADING && state != State.LOADING && state != State.STOPPING) { "عملية Frida أخرى قيد التنفيذ: $state" }
+        state = State.VALIDATING
+        diagnostic("lifecycle", "بدء تحقق Gadget: script=$scriptName")
         require(source.isNotBlank()) { "السكربت فارغ" }
         require(source.length <= MAX_SCRIPT_CHARS) { "تجاوز السكربت الحد المسموح (${MAX_SCRIPT_CHARS} حرف)" }
         val validation = scriptManager.validate(source)
         require(validation.valid) { validation.reason }
-        val abi = supportedAbi() ?: error("لا تتوفر حزمة Frida Gadget متوافقة مع ABI هذا الجهاز: ${Build.SUPPORTED_ABIS.joinToString()}")
+        val abi = supportedAbi() ?: run { state = State.ABI_MISMATCH; error("لا تتوفر حزمة Frida Gadget متوافقة مع ABI هذا الجهاز: ${Build.SUPPORTED_ABIS.joinToString()}") }
         val expected = EXPECTED_SHA256[abi] ?: error("لا توجد بصمة منشورة لـ ABI: $abi")
         val packaged = File(app.applicationInfo.nativeLibraryDir, GADGET_NAME)
-        check(packaged.isFile) { "Gadget غير موجود ضمن APK لهذا ABI ($abi)" }
-        check(sha256(packaged) == expected) { "فشل تحقق SHA-256 لملف Gadget المضمّن؛ رفض التحميل" }
+        check(packaged.isFile) { state = State.INVALID_PACKAGE; error("Gadget غير موجود ضمن APK لهذا ABI ($abi)") }
+        check(sha256(packaged) == expected) { state = State.INVALID_PACKAGE; error("فشل تحقق SHA-256 لملف Gadget المضمّن؛ رفض التحميل") }
+        state = State.DOWNLOADED
 
         if (!libraryFile.exists() || sha256(libraryFile) != expected) {
+            state = State.DOWNLOADING
             val temp = File(root, "$GADGET_NAME.tmp")
-            packaged.inputStream().use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
-            check(sha256(temp) == expected) { "فشل تحقق SHA-256 بعد نسخ Gadget" }
+            runCatching { packaged.inputStream().use { input -> temp.outputStream().use { output -> input.copyTo(output) } } }
+                .onFailure { state = State.DOWNLOAD_FAILED; throw it }
+            check(sha256(temp) == expected) { state = State.INVALID_PACKAGE; error("فشل تحقق SHA-256 بعد نسخ Gadget") }
             check(temp.renameTo(libraryFile) || runCatching { temp.copyTo(libraryFile, overwrite = true); temp.delete(); true }.getOrDefault(false)) {
+                state = State.EXTRACTION_FAILED
                 "تعذر تثبيت Gadget في مساحة التطبيق الخاصة"
             }
             libraryFile.setReadable(true, true)
         }
+        state = State.READY
 
         val saved = scriptManager.save(scriptName, source)
         writeAtomically(scriptFile, wrapScript(saved.source))
@@ -59,18 +75,31 @@ class LocalGadgetRuntime(context: Context) {
             .put("teardown", "minimal")
         writeAtomically(configFile, configuration.toString(2))
         val wasLoaded = gadgetLoaded.get()
+        state = State.LOADING
+        diagnostic("native", "استدعاء JNI loadGadget: path=${libraryFile.absolutePath} alreadyLoaded=$wasLoaded")
         val error = NativeGadgetBridge.loadGadget(libraryFile.absolutePath, root.absolutePath)
-        check(error == null) { "تعذر تحميل Frida Gadget الأصلي: $error" }
+        check(error == null) {
+            state = State.SCRIPT_FAILED
+            diagnostic("native_error", "فشل JNI loadGadget: $error")
+            "تعذر تحميل Frida Gadget الأصلي: $error"
+        }
         gadgetLoaded.set(true)
+        state = State.SCRIPT_RUNNING
         FridaEventStore.record("runtime", if (wasLoaded) "طلب إعادة تحميل السكربت المحفوظ: ${saved.name}" else "تم تحميل مكتبة Gadget الأصلية في عملية Matheus؛ انتظار حدث تهيئة السكربت")
-        Status(abi, VERSION, true, if (wasLoaded) "تم حفظ السكربت وطلب إعادة تحميله بواسطة Gadget؛ تحقق من سجل الأحداث لتأكيد التنفيذ." else "تم تحميل Gadget الأصلي داخل عملية Matheus. تحقق من سجل الأحداث لتأكيد بدء السكربت.", FridaEventStore.list().size)
+        Status(abi, VERSION, true, if (wasLoaded) "تم حفظ السكربت وطلب إعادة تحميله بواسطة Gadget؛ تحقق من سجل الأحداث لتأكيد التنفيذ." else "تم تحميل Gadget الأصلي داخل عملية Matheus. تحقق من سجل الأحداث لتأكيد بدء السكربت.", FridaEventStore.list().size, state)
+    }.onFailure {
+        if (state != State.ABI_MISMATCH && state != State.INVALID_PACKAGE && state != State.DOWNLOAD_FAILED && state != State.EXTRACTION_FAILED && state != State.SCRIPT_FAILED) state = State.SCRIPT_FAILED
+        diagnostic("failure", "فشل Frida state=$state: ${it.message ?: it.javaClass.simpleName}")
     }
 
     @Synchronized
     fun stop(): Result<Status> = runCatching {
         check(gadgetLoaded.get()) { "لا توجد جلسة Gadget داخلية محملة" }
+        state = State.STOPPING
+        diagnostic("lifecycle", "طلب إيقاف آمن: لن يتم dlclose للمكتبة الأصلية")
         writeAtomically(scriptFile, wrapScript("Matheus.emit('session', 'تم إيقاف instrumentation وإعادة تحميل سكربت خامل');"))
-        Status(supportedAbi(), VERSION, true, "أُرسل طلب الانتقال إلى سكربت خامل. تبقى مكتبة Gadget محملة حتى إغلاق عملية Matheus؛ لا يتم dlclose لتجنب عدم استقرار العملية.", FridaEventStore.list().size)
+        state = State.STOPPED
+        Status(supportedAbi(), VERSION, true, "أُرسل طلب الانتقال إلى سكربت خامل. تبقى مكتبة Gadget محملة حتى إغلاق عملية Matheus؛ لا يتم dlclose لتجنب عدم استقرار العملية.", FridaEventStore.list().size, state)
     }
 
     fun status(): Status {
@@ -81,7 +110,7 @@ class LocalGadgetRuntime(context: Context) {
             !File(app.applicationInfo.nativeLibraryDir, GADGET_NAME).isFile -> "مكتبة Gadget غير متاحة داخل APK لهذا ABI"
             else -> "Gadget مضمّن؛ لم يُحمّل بعد. لا يوجد حقن لتطبيقات أخرى"
         }
-        return Status(abi, VERSION, gadgetLoaded.get(), message, FridaEventStore.list().size)
+        return Status(abi, VERSION, gadgetLoaded.get(), message, FridaEventStore.list().size, state)
     }
 
     fun scripts(): List<com.matheus.app.FridaEngine.Script> = scriptManager.list()
@@ -89,6 +118,21 @@ class LocalGadgetRuntime(context: Context) {
     fun deleteScript(name: String) = scriptManager.delete(name)
     fun events(): List<FridaEventStore.Entry> = FridaEventStore.list()
     fun clearEvents() = FridaEventStore.clear()
+
+    /** Export the local lifecycle/native trail; it never uploads file contents or discovered URLs. */
+    fun exportDiagnostics(): String = buildString {
+        appendLine("Matheus Frida local diagnostics")
+        appendLine("version=$VERSION")
+        appendLine("state=$state")
+        appendLine("abi=${runCatching { NativeGadgetBridge.nativeAbi() }.getOrNull()}")
+        appendLine("supportedAbis=${Build.SUPPORTED_ABIS.joinToString()}")
+        appendLine("library=${libraryFile.absolutePath} exists=${libraryFile.isFile} size=${libraryFile.length()}")
+        appendLine("loaded=${gadgetLoaded.get()}")
+        appendLine("events:")
+        FridaEventStore.list().forEach { appendLine("${it.time}\t${it.kind}\t${it.message}") }
+    }
+
+    private fun diagnostic(kind: String, message: String) = FridaEventStore.record(kind, message)
 
     /** Use the process ABI, not the device's preference order (which may include 64-bit first for a 32-bit app). */
     private fun supportedAbi(): String? = runCatching { NativeGadgetBridge.nativeAbi() }
