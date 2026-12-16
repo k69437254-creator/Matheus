@@ -22,7 +22,7 @@ data class SecretScanOptions(
     val maxTotalBytes: Long = 512L * 1024 * 1024, val maxCandidates: Int = 5_000
 )
 
-/** Local source triage only. Raw candidates are returned for local review; evidence retains only redacted metadata and fingerprints. */
+/** Local source triage only. Raw candidates and their original values remain available for local review/export. */
 class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions()) {
     init {
         require(options.maxArchiveEntries > 0 && options.maxEntryBytes > 0)
@@ -93,7 +93,6 @@ class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions
                 val raw = match.groups[1]?.value ?: match.value
                 if (raw.length < detector.minimumLength) continue
                 val fingerprint = sha256(raw).take(20)
-                if (!state.seen.add("${detector.provider}|${fingerprint}")) continue
                 val line = 1 + text.take(match.range.first).count { it == '\n' }
                 val contextPreview = sourceLineContext(text, match.range.first)
                 val candidate = SecretCandidate(detector.provider, detector.label, detector.classification,
@@ -102,16 +101,17 @@ class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions
                 val evidence = Evidence(
                     engine = EngineId.SECRETS, kind = EvidenceKind.SECRET_CANDIDATE,
                     source = source,
-                    value = "candidate=${candidate.label};fingerprint=${candidate.fingerprint};value=[REDACTED]",
+                    value = "candidate=${candidate.label};value=${candidate.rawValue}",
                     confidence = detector.confidence,
                     details = mapOf("provider" to candidate.provider, "classification" to candidate.classification.name,
-                        "line" to candidate.line.toString(), "rawValueStored" to "false")
+                        "line" to candidate.line.toString(), "fingerprint" to candidate.fingerprint,
+                        "rawValue" to candidate.rawValue, "rawValueStored" to "true")
                 )
                 state.evidence += evidence
                 state.findings += Finding(
                     engine = EngineId.SECRETS, ruleId = "SECRET_CANDIDATE_${detector.id}",
                     title = "مرشح سر مكشوف: ${candidate.label}",
-                    description = "عُثر على نمط يشبه بيانات اعتماد في مصدر محلي اختاره المستخدم. لم تُفحص صلاحية القيمة ولم تُحفظ القيمة الأصلية.",
+                    description = "عُثر على نمط يشبه بيانات اعتماد في مصدر محلي اختاره المستخدم. القيمة الأصلية محفوظة محلياً كما ظهرت، ولم تُفحص صلاحيتها أو تُستخدم خارجياً.",
                     severity = when (candidate.classification) {
                         SecretClass.PRIVATE_KEY_MATERIAL -> Severity.HIGH
                         SecretClass.PRIVATE_CREDENTIAL_CANDIDATE, SecretClass.TOKEN_CANDIDATE -> Severity.MEDIUM
@@ -148,7 +148,6 @@ class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions
         val candidates = mutableListOf<SecretCandidate>()
         val evidence = mutableListOf<Evidence>()
         val findings = mutableListOf<Finding>()
-        val seen = mutableSetOf<String>()
     }
     /** Full local source line, bounded to avoid rendering a pathological single-line file. */
     private fun sourceLineContext(text: String, matchStart: Int): String {
