@@ -339,7 +339,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
             Detail("أدلة Crypto", r.crypto?.evidence?.size?.toString() ?: "غير متاح")
             Detail("مؤشرات Crypto", r.crypto?.findings?.size?.toString() ?: "غير متاح")
             Detail("واجهات API المحتملة", r.api?.endpoints?.size?.toString() ?: "غير متاح")
-            r.api?.hosts?.take(10)?.forEach { Text("Host • $it", color = Muted, fontSize = 11.sp) }
+            r.api?.hosts?.forEach { Text("Host • $it", color = Muted, fontSize = 11.sp) }
             HorizontalDivider(color = Color(0xFF303744)); Text("النتائج الثابتة", color = Silver, fontWeight = FontWeight.SemiBold)
             r.indicators.findings.forEach { Text("• $it", color = Muted, fontSize = 12.sp) }
             r.crypto?.findings?.forEach { Text("• Crypto: ${it.title} — ${it.confidence}", color = Muted, fontSize = 12.sp) }
@@ -350,7 +350,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
             val indexedClasses = dexIndexes.asSequence().flatMap { dex -> dex.classes.asSequence().map { dex to it } }
             Text("ملفات مفكوكة: ${dexIndexes.size}/${r.dex.size} • صفوف: ${dexIndexes.sumOf { it.classes.size }} • سلاسل DEX: ${dexIndexes.sumOf { it.strings.size }}", color = Muted, fontSize = 10.sp)
             indexedClasses.filter { (dex, cls) -> explorerQuery.isBlank() || dex.source.contains(explorerQuery, true) || cls.descriptor.contains(explorerQuery, true) || cls.methods.any { method -> method.signature.contains(explorerQuery, true) || method.methodReferences.any { it.contains(explorerQuery, true) } || method.fieldReferences.any { it.contains(explorerQuery, true) } || method.stringReferences.any { it.contains(explorerQuery, true) } } || cls.fields.any { it.signature.contains(explorerQuery, true) } || cls.dependencies.any { it.contains(explorerQuery, true) } }
-                .take(if (explorerQuery.isBlank()) 20 else 60).forEach { (dex, cls) ->
+                .forEach { (dex, cls) ->
                     TextButton(onClick = { selectedClass = dex.source to cls.descriptor; smaliText = ""; smaliQuery = ""; smaliMessage = "" }, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.fillMaxWidth()) {
                             Text("${cls.descriptor} • ${dex.source}", color = BlueGrey, fontSize = 10.sp)
@@ -359,20 +359,20 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                     }
                 }
             if (explorerQuery.isNotBlank()) {
-                dexIndexes.asSequence().flatMap { it.strings.asSequence() }.filter { it.contains(explorerQuery, true) }.distinct().take(30).forEach { Text("String • $it", color = Muted, fontSize = 10.sp) }
+                dexIndexes.asSequence().flatMap { it.strings.asSequence() }.filter { it.contains(explorerQuery, true) }.forEach { Text("String • $it", color = Muted, fontSize = 10.sp) }
             }
             val selected = dexIndexes.asSequence().flatMap { dex -> dex.classes.asSequence().map { dex to it } }.firstOrNull { it.first.source == selectedClass?.first && it.second.descriptor == selectedClass?.second }
             if (selected != null) {
                 val (dex, cls) = selected
                 Text("المحدد: ${cls.descriptor}", color = Color.White, fontWeight = FontWeight.Medium, fontSize = 11.sp)
                 Text("Methods & signatures (${cls.methods.size})", color = BlueGrey, fontSize = 11.sp)
-                cls.methods.take(60).forEach { method ->
+                cls.methods.forEach { method ->
                     Text(method.signature, color = Muted, fontSize = 9.sp)
-                    if (method.methodReferences.isNotEmpty()) Text("calls: ${method.methodReferences.take(8).joinToString()}", color = Color(0xFFB3C4D8), fontSize = 9.sp)
+                    if (method.methodReferences.isNotEmpty()) Text("calls: ${method.methodReferences.joinToString()}", color = Color(0xFFB3C4D8), fontSize = 9.sp)
                 }
                 Text("Fields (${cls.fields.size})", color = BlueGrey, fontSize = 11.sp)
-                cls.fields.take(40).forEach { Text(it.signature, color = Muted, fontSize = 9.sp) }
-                Text("Dependencies: ${cls.dependencies.take(30).joinToString().ifBlank { "—" }}", color = Muted, fontSize = 9.sp)
+                cls.fields.forEach { Text(it.signature, color = Muted, fontSize = 9.sp) }
+                Text("Dependencies: ${cls.dependencies.joinToString().ifBlank { "—" }}", color = Muted, fontSize = 9.sp)
                 Button(enabled = !smaliBusy, onClick = {
                     smaliBusy = true; smaliText = ""; smaliMessage = "جاري تفكيك DEX باستخدام Baksmali…"
                     scope.launch {
@@ -394,12 +394,12 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                 if (smaliText.isNotBlank()) {
                     OutlinedTextField(value = smaliQuery, onValueChange = { smaliQuery = it.take(120) }, label = { Text("بحث داخل Smali المفكوك") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     if (smaliQuery.isNotBlank()) {
-                        val matches = smaliText.lineSequence().withIndex().filter { it.value.contains(smaliQuery, true) }.take(100).toList()
-                        Text("مطابقات Smali: ${matches.size}${if (matches.size == 100) "+" else ""}", color = BlueGrey, fontSize = 10.sp)
+                        val matches = smaliText.lineSequence().withIndex().filter { it.value.contains(smaliQuery, true) }.toList()
+                        Text("مطابقات Smali: ${matches.size}", color = BlueGrey, fontSize = 10.sp)
                         matches.forEach { (line, value) -> Text("${line + 1}: $value", color = if (value.contains('"')) Color(0xFF8FE0A7) else Color(0xFFFFD08A), fontSize = 9.sp) }
                     }
                     Surface(color = Color(0xFF0B0E13), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Text(smaliText.take(24_000) + if (smaliText.length > 24_000) "\n… مقتطع للعرض؛ الملف الأصلي فُك بالكامل." else "", color = Color(0xFFD5DFEA), fontSize = 9.sp, lineHeight = 13.sp, modifier = Modifier.padding(10.dp))
+                        Text(smaliText, color = Color(0xFFD5DFEA), fontSize = 9.sp, lineHeight = 13.sp, modifier = Modifier.padding(10.dp))
                     }
                 }
             }
@@ -440,8 +440,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                 val matches = paths.filter { explorerQuery.isBlank() || it.contains(explorerQuery, true) }
                 if (matches.isNotEmpty()) {
                     Text("$category (${paths.size})", color = BlueGrey, fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                    matches.take(120).forEach { Text(it, color = Muted, fontSize = 10.sp) }
-                    if (matches.size > 120) Text("تم إظهار 120 من ${matches.size} نتيجة ضمن هذه الفئة", color = Muted, fontSize = 10.sp)
+                    matches.forEach { Text(it, color = Muted, fontSize = 10.sp) }
                 }
             }
             Text("ملاحظة: الموارد هنا أسماء ومسارات داخل ZIP فقط؛ لا يعني ذلك فك resources.arsc أو XML ثنائي للموارد.", color = Muted, fontSize = 10.sp)

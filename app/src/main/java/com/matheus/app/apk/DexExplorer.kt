@@ -5,7 +5,6 @@ import com.android.tools.smali.baksmali.BaksmaliOptions
 import com.android.tools.smali.dexlib2.Opcodes
 import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile
 import com.android.tools.smali.dexlib2.iface.ClassDef
-import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
@@ -14,7 +13,7 @@ import com.android.tools.smali.dexlib2.iface.reference.TypeReference
 import java.io.ByteArrayInputStream
 import java.io.File
 
-/** Real DEX parser and Baksmali-backed disassembler. All limits apply before presenting untrusted APK data. */
+/** Real DEX parser and Baksmali-backed disassembler. Limits are explicit resource guards, never display filters. */
 object DexExplorer {
     const val DEFAULT_MAX_DEX_BYTES = 32 * 1024 * 1024
     private const val MAX_STRINGS = 100_000
@@ -41,15 +40,18 @@ object DexExplorer {
         require(bytes.size <= maxDexBytes) { "DEX $source يتجاوز حد التحليل ($maxDexBytes بايت)" }
         val dex = DexBackedDexFile.fromInputStream(Opcodes.getDefault(), ByteArrayInputStream(bytes))
         val stringSection = dex.stringSection
-        val strings = ArrayList<String>(minOf(stringSection.size(), MAX_STRINGS))
-        val stringCount = minOf(stringSection.size(), MAX_STRINGS)
+        // StringSection exposes size as a Kotlin property; classes are exposed as an Iterable.
+        val stringCountInDex = stringSection.size
+        val classDefinitions = dex.classes.toList()
+        val strings = ArrayList<String>(minOf(stringCountInDex, MAX_STRINGS))
+        val stringCount = minOf(stringCountInDex, MAX_STRINGS)
         repeat(stringCount) { strings += stringSection.get(it) }
-        var truncated = stringSection.size() > MAX_STRINGS || dex.classes.size > MAX_CLASSES
-        val classes = ArrayList<DexClass>(minOf(dex.classes.size, MAX_CLASSES))
+        var truncated = stringCountInDex > MAX_STRINGS || classDefinitions.size > MAX_CLASSES
+        val classes = ArrayList<DexClass>(minOf(classDefinitions.size, MAX_CLASSES))
         var methodsSeen = 0
         var fieldsSeen = 0
         var instructionsSeen = 0
-        for (classDef in dex.classes.take(MAX_CLASSES)) {
+        for (classDef in classDefinitions.take(MAX_CLASSES)) {
             if (methodsSeen >= MAX_METHODS) { truncated = true; break }
             val fieldLimit = minOf(classDef.fields.size, MAX_FIELDS - fieldsSeen)
             if (fieldLimit < classDef.fields.size) truncated = true
@@ -60,7 +62,7 @@ object DexExplorer {
             val methods = ArrayList<DexMethod>()
             val dependencies = linkedSetOf<String>()
             classDef.superclass?.let(dependencies::add)
-            dependencies += classDef.interfaces
+            classDef.interfaces.forEach { dependencies.add(it) }
             for (method in classDef.methods) {
                 if (methodsSeen >= MAX_METHODS) { truncated = true; break }
                 methodsSeen++
