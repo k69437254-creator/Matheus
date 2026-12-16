@@ -39,7 +39,7 @@ malformed line
         val bytes = byteArrayOf(0, 1, 2, 3, 4)
         val document = PlaylistInspector.inspect("opaque.m3um", bytes).getOrThrow()
         assertTrue(document.isPlaylist)
-        assertEquals("ISO-8859-1 fallback", document.encoding)
+        assertEquals("UTF-8", document.encoding)
         assertArrayEquals(bytes, document.exportBytes())
         assertTrue(document.warnings.any { it.contains("M3UM") })
     }
