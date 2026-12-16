@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
         val advanced = engineResults[EngineId.APK]?.payload as? ApkInventory
         val crypto = engineResults[EngineId.CRYPTO]?.payload as? CryptoReport
         val api = engineResults[EngineId.API]?.payload as? ApiReport
-        ApkReport(project.id, project.sha256, name, project.bytes, info?.packageName ?: "غير متاح", info?.versionName ?: "غير معروف", info?.applicationInfo?.minSdkVersion?.toString() ?: "غير معروف", info?.applicationInfo?.targetSdkVersion?.toString() ?: "غير معروف", info?.requestedPermissions?.toList().orEmpty(), entries.filter { Regex("""classes(\d*)\.dex""").matches(it) }.sorted(), entries.filter { it.startsWith("lib/") && it.endsWith(".so") }.distinct().sorted(), StaticIndicators.inspect(apk, info?.requestedPermissions?.toList().orEmpty()), advanced, crypto, api, unified)
+        return ApkReport(project.id, project.sha256, name, project.bytes, info?.packageName ?: "غير متاح", info?.versionName ?: "غير معروف", info?.applicationInfo?.minSdkVersion?.toString() ?: "غير معروف", info?.applicationInfo?.targetSdkVersion?.toString() ?: "غير معروف", info?.requestedPermissions?.toList().orEmpty(), entries.filter { Regex("""classes(\d*)\.dex""").matches(it) }.sorted(), entries.filter { it.startsWith("lib/") && it.endsWith(".so") }.distinct().sorted(), StaticIndicators.inspect(apk, info?.requestedPermissions?.toList().orEmpty()), advanced, crypto, api, unified)
     }
 }
 

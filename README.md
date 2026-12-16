@@ -8,6 +8,10 @@
 
 المحركات الجديدة التي تعمل offline قابلة لاختبارات JVM. أما VpnService الفعلي وSQLite/Keystore الخاص بـAndroid ومراقبة Crypto عبر Frida فتحتاج طبقات Android/instrumentation وجهاز اختبار؛ لا تُعرض كميزات مكتملة قبل اختبارها فعليًا. التفاصيل موجودة في `MATHEUS_2_IMPLEMENTATION_REPORT.md`.
 
+### مساحة APK المحلية
+
+استيراد APK من منتقي ملفات Android يحفظ نسخة أصلية في مساحة Matheus الخاصة قبل التحليل. تتحقق طبقة Workspace من ZIP ووجود `AndroidManifest.xml`، وتدعم البصمة SHA-256 وإزالة التكرار وقائمة المشاريع والتصدير والحذف من داخل التطبيق. الحدود الافتراضية 512 MiB للملف و2 GiB للمخزن، ولا تُطلب صلاحية تخزين عامة.
+
 ## Frida Engine — embedded self-instrumentation phase
 
 شاشة Frida الأساسية تعمل الآن دون Termux: تحتوي الحزمة على Frida Gadget 16.7.19 لأربع ABI، ويستخدم `LocalGadgetRuntime` التحقق من SHA-256 وABI، ثم يهيّئ Gadget لتحميل JavaScript داخل **عملية Matheus نفسها**. يربط `NativeGadgetBridge` عبر JNI/C++ محمّل Gadget في مساحة التطبيق، وتُحفظ السكربتات والأحداث في مخزن خاص محدود الحجم. يدعم السكربت `Matheus.emit(kind, message)` و`Matheus.track(handle)`؛ ويحوّل زر الإيقاف المحرك إلى سكربت خامل، بينما تبقى المكتبة محمّلة حتى إنهاء عملية Matheus لتجنب `dlclose` غير الآمن.

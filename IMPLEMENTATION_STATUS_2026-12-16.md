@@ -20,8 +20,8 @@
 
 ## حالة الاختبار — لا تُعامل كاختبار حي ناجح
 
-- **JVM/البناء:** سبق أن نجح بناء NDK وJVM في المرحلة الأولى عند commit `55d138c`. تشغيل CI للمرحلة اللاحقة `cc016854` (run `49729003590`) فشل في `compileDebugKotlin` بسبب `Unresolved reference: Build` في `LocalGadgetRuntime.kt`; أضيف استيراد `android.os.Build` لإصلاح السبب. تقرير JUnit الأثري أكد عدم إنتاج XML لأن compilation توقفت قبل تنفيذ الاختبارات. تغييرات Workspace المضافة حالياً لم تُنفذ بعد.
-- **Android Emulator:** وظيفة `emulator-instrumentation` في run نفسه بقيت في خطوة تشغيل الاختبار لمدة تتجاوز 15 دقيقة عند آخر فحص، ولم تصل إلى نتيجة مكتملة. لا تُسجل كنجاح أو فشل اختبار Gadget. الاختبار المعدّ يتحقق من تحميل Gadget، وصول حدث JavaScript، إعادة التحميل، والانتقال لسكربت خامل. بناء APK أو قبول تحميل المكتبة وحده لا يثبت تنفيذ السكربت.
+- **JVM/البناء:** سبق أن نجح بناء NDK وJVM في المرحلة الأولى عند commit `55d138c`. تشغيل CI للمرحلة اللاحقة `cc016854` (run `49729003590`) فشل في `compileDebugKotlin` بسبب `Unresolved reference: Build` في `LocalGadgetRuntime.kt`; أضيف استيراد `android.os.Build`. تشغيل Workspace `25b90fd8` (run `49731341685`) أكد إصلاح ذلك المرجع، لكنه كشف `Missing return statement` في `MainActivity.inspectApk`; أضيف `return` صريحاً. كلا الفشلين سبقا تنفيذ اختبارات JVM، لذا لم تُثبت اختبارات Workspace بعد.
+- **Android Emulator:** في run `49729003590` أقلعت صورة Android فعلاً، لكن compilation فشل قبل الوصول إلى `connectedDebugAndroidTest`. وفي run `49731341685` بقيت وظيفة Emulator جارية عند فحص السجل؛ لم تُثبت نتيجة instrumentation بعد. الاختبار المعدّ يتحقق من تحميل Gadget، وصول حدث JavaScript، إعادة التحميل، والانتقال لسكربت خامل. بناء APK أو قبول تحميل المكتبة وحده لا يثبت تنفيذ السكربت.
 - **جهاز Android فعلي:** لم يُختبر على جهاز حقيقي في هذه البيئة.
 - **التطوير المحلي:** المشروع لا يحتوي `gradlew`، ولا تتوفر أداة Gradle محلية في البيئة؛ لذا تعذر تشغيل الاختبارات أو APK build محلياً. مصدر التحقق المطلوب هو CI بعد إصلاح فشل JUnit.
 
