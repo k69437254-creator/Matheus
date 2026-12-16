@@ -20,6 +20,7 @@ class MatheusRegressionTest {
         ZipOutputStream(file.outputStream()).use { out -> entries.forEach { (name, bytes) -> out.putNextEntry(ZipEntry(name)); out.write(bytes); out.closeEntry() } }
     }
     private fun text(value: String) = value.toByteArray(Charsets.ISO_8859_1)
+    private fun dexFixture(): ByteArray = requireNotNull(javaClass.classLoader?.getResourceAsStream("fixtures/matheus-network-classes.dex")).use { it.readBytes() }
 
     /** Project-owned binary AXML fixture: string pool, start/end-element and typed string attributes. */
     private fun binaryManifestFixture(): ByteArray {
@@ -79,14 +80,31 @@ class MatheusRegressionTest {
         assertEquals("enabled", manifest.metadata["com.example.flag"])
     }
 
+    @Test fun dexlib2ReadsRealDexClassesMethodsFieldsStringsAndBaksmaliOutput() {
+        val bytes = dexFixture()
+        val dex = com.matheus.app.apk.DexExplorer.analyze("classes3.dex", bytes).getOrThrow()
+        assertEquals("classes3.dex", dex.source)
+        assertTrue(dex.classes.any { it.descriptor == "Lcom/matheus/app/network/Direction;" })
+        assertTrue(dex.classes.any { it.methods.isNotEmpty() })
+        assertTrue(dex.classes.any { it.fields.isNotEmpty() })
+        assertTrue(dex.classes.flatMap { it.methods }.any { it.methodReferences.isNotEmpty() })
+        assertTrue(dex.strings.isNotEmpty())
+        val withCode = dex.classes.first { cls -> cls.methods.any { it.instructionCount > 0 } }
+        val smali = com.matheus.app.apk.DexExplorer.disassemble(bytes, withCode.descriptor).getOrThrow()
+        assertTrue(smali.contains(".class")); assertTrue(smali.contains(".method")); assertTrue(smali.contains("#@"))
+    }
+
     @Test fun apkInspectorIntegratesBinaryManifestAndCategorizedArchiveResources() {
         val apk = zip(
-            "AndroidManifest.xml" to binaryManifestFixture(), "classes.dex" to text("dex fixture"),
+            "AndroidManifest.xml" to binaryManifestFixture(), "classes.dex" to dexFixture(), "classes2.dex" to dexFixture(),
             "res/layout/main.xml" to text("compiled xml path"), "res/values/strings.xml" to text("strings path"),
             "res/drawable/logo.png" to byteArrayOf(1, 2, 3), "assets/config.json" to text("{}")
         )
         val inventory = com.matheus.app.apk.AdvancedApkInspector().analyze(apk).getOrThrow()
         assertEquals("com.example.fixture", inventory.manifest?.packageName)
+        assertEquals(listOf("classes.dex", "classes2.dex"), inventory.dexIndexes.map { it.source }.sorted())
+        assertTrue(inventory.evidence.any { it.kind == EvidenceKind.DEX_CLASS })
+        assertTrue(inventory.evidence.any { it.kind == EvidenceKind.DEX_FIELD })
         assertTrue(inventory.evidence.any { it.kind == EvidenceKind.PERMISSION && it.value == "android.permission.INTERNET" })
         assertEquals(listOf("res/layout/main.xml"), inventory.resourceGroups["Layouts"])
         assertEquals(listOf("res/values/strings.xml"), inventory.resourceGroups["Strings"])

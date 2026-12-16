@@ -83,11 +83,11 @@ class MainActivity : ComponentActivity() {
             info?.applicationInfo?.targetSdkVersion?.toString() ?: decodedManifest?.targetSdk ?: "غير معروف",
             permissions, entries.filter { Regex("""classes(\d*)\.dex""").matches(it) }.sorted(),
             entries.filter { it.startsWith("lib/") && it.endsWith(".so") }.distinct().sorted(),
-            StaticIndicators.inspect(apk, permissions), advanced, crypto, api, unified)
+            StaticIndicators.inspect(apk, permissions), advanced, crypto, api, unified, apk)
     }
 }
 
-private data class ApkReport(val projectId: String, val sha256: String, val name: String, val bytes: Long, val packageName: String, val version: String, val minSdk: String, val targetSdk: String, val permissions: List<String>, val dex: List<String>, val nativeLibs: List<String>, val indicators: StaticIndicators.Result, val advanced: ApkInventory?, val crypto: CryptoReport?, val api: ApiReport?, val analysis: UnifiedAnalysisReport)
+private data class ApkReport(val projectId: String, val sha256: String, val name: String, val bytes: Long, val packageName: String, val version: String, val minSdk: String, val targetSdk: String, val permissions: List<String>, val dex: List<String>, val nativeLibs: List<String>, val indicators: StaticIndicators.Result, val advanced: ApkInventory?, val crypto: CryptoReport?, val api: ApiReport?, val analysis: UnifiedAnalysisReport, val apkFile: java.io.File)
 
 @Composable
 private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Unit) -> ApkReport, frida: FridaEngine) {
@@ -317,6 +317,12 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
 @Composable private fun ToolRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) { Surface(color = Panel, shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth().clickable { onClick() }) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, tint = BlueGrey, modifier = Modifier.size(27.dp)); Spacer(Modifier.width(13.dp)); Column(Modifier.weight(1f)) { Text(title, color = Color.White, fontWeight = FontWeight.SemiBold); Text(subtitle, color = Muted, fontSize = 11.sp) }; Icon(Icons.Default.ChevronRight, null, tint = Muted) } } }
 @Composable private fun ReportPanel(r: ApkReport) {
     var explorerQuery by remember(r.projectId) { mutableStateOf("") }
+    var selectedClass by remember(r.projectId) { mutableStateOf<Pair<String, String>?>(null) }
+    var smaliText by remember(r.projectId) { mutableStateOf("") }
+    var smaliQuery by remember(r.projectId) { mutableStateOf("") }
+    var smaliMessage by remember(r.projectId) { mutableStateOf("") }
+    var smaliBusy by remember(r.projectId) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(r.name, color = Silver, fontWeight = FontWeight.Bold)
@@ -337,6 +343,66 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
             HorizontalDivider(color = Color(0xFF303744)); Text("النتائج الثابتة", color = Silver, fontWeight = FontWeight.SemiBold)
             r.indicators.findings.forEach { Text("• $it", color = Muted, fontSize = 12.sp) }
             r.crypto?.findings?.forEach { Text("• Crypto: ${it.title} — ${it.confidence}", color = Muted, fontSize = 12.sp) }
+
+            OutlinedTextField(value = explorerQuery, onValueChange = { explorerQuery = it.take(120) }, label = { Text("بحث في DEX / Manifest / الموارد / المكتبات") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            HorizontalDivider(color = Color(0xFF303744)); Text("DEX Explorer • dexlib2 / multidex", color = Silver, fontWeight = FontWeight.SemiBold)
+            val dexIndexes = r.advanced?.dexIndexes.orEmpty()
+            val indexedClasses = dexIndexes.asSequence().flatMap { dex -> dex.classes.asSequence().map { dex to it } }
+            Text("ملفات مفكوكة: ${dexIndexes.size}/${r.dex.size} • صفوف: ${dexIndexes.sumOf { it.classes.size }} • سلاسل DEX: ${dexIndexes.sumOf { it.strings.size }}", color = Muted, fontSize = 10.sp)
+            indexedClasses.filter { (dex, cls) -> explorerQuery.isBlank() || dex.source.contains(explorerQuery, true) || cls.descriptor.contains(explorerQuery, true) || cls.methods.any { method -> method.signature.contains(explorerQuery, true) || method.methodReferences.any { it.contains(explorerQuery, true) } || method.fieldReferences.any { it.contains(explorerQuery, true) } || method.stringReferences.any { it.contains(explorerQuery, true) } } || cls.fields.any { it.signature.contains(explorerQuery, true) } || cls.dependencies.any { it.contains(explorerQuery, true) } }
+                .take(if (explorerQuery.isBlank()) 20 else 60).forEach { (dex, cls) ->
+                    TextButton(onClick = { selectedClass = dex.source to cls.descriptor; smaliText = ""; smaliQuery = ""; smaliMessage = "" }, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Text("${cls.descriptor} • ${dex.source}", color = BlueGrey, fontSize = 10.sp)
+                            Text("${cls.methods.size} methods • ${cls.fields.size} fields • ${cls.dependencies.size} dependencies", color = Muted, fontSize = 9.sp)
+                        }
+                    }
+                }
+            if (explorerQuery.isNotBlank()) {
+                dexIndexes.asSequence().flatMap { it.strings.asSequence() }.filter { it.contains(explorerQuery, true) }.distinct().take(30).forEach { Text("String • $it", color = Muted, fontSize = 10.sp) }
+            }
+            val selected = dexIndexes.asSequence().flatMap { dex -> dex.classes.asSequence().map { dex to it } }.firstOrNull { it.first.source == selectedClass?.first && it.second.descriptor == selectedClass?.second }
+            if (selected != null) {
+                val (dex, cls) = selected
+                Text("المحدد: ${cls.descriptor}", color = Color.White, fontWeight = FontWeight.Medium, fontSize = 11.sp)
+                Text("Methods & signatures (${cls.methods.size})", color = BlueGrey, fontSize = 11.sp)
+                cls.methods.take(60).forEach { method ->
+                    Text(method.signature, color = Muted, fontSize = 9.sp)
+                    if (method.methodReferences.isNotEmpty()) Text("calls: ${method.methodReferences.take(8).joinToString()}", color = Color(0xFFB3C4D8), fontSize = 9.sp)
+                }
+                Text("Fields (${cls.fields.size})", color = BlueGrey, fontSize = 11.sp)
+                cls.fields.take(40).forEach { Text(it.signature, color = Muted, fontSize = 9.sp) }
+                Text("Dependencies: ${cls.dependencies.take(30).joinToString().ifBlank { "—" }}", color = Muted, fontSize = 9.sp)
+                Button(enabled = !smaliBusy, onClick = {
+                    smaliBusy = true; smaliText = ""; smaliMessage = "جاري تفكيك DEX باستخدام Baksmali…"
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val bytes = ZipFile(r.apkFile).use { zip ->
+                                    val entry = zip.getEntry(dex.source) ?: error("ملف DEX غير موجود في APK المحفوظ")
+                                    zip.getInputStream(entry).use { it.readNBytes(com.matheus.app.apk.DexExplorer.DEFAULT_MAX_DEX_BYTES + 1) }
+                                }
+                                com.matheus.app.apk.DexExplorer.disassemble(bytes, cls.descriptor).getOrThrow()
+                            }
+                        }
+                        result.onSuccess { smaliText = it; smaliMessage = "تم تفكيك ${cls.descriptor}؛ عُرضت تعليمات Smali الحقيقية مع offsets المتاحة." }
+                            .onFailure { smaliMessage = it.message ?: "تعذر التفكيك" }
+                        smaliBusy = false
+                    }
+                }) { Text(if (smaliBusy) "جارٍ التفكيك…" else "عرض Smali لهذا الـClass") }
+                if (smaliMessage.isNotBlank()) Text(smaliMessage, color = Muted, fontSize = 10.sp)
+                if (smaliText.isNotBlank()) {
+                    OutlinedTextField(value = smaliQuery, onValueChange = { smaliQuery = it.take(120) }, label = { Text("بحث داخل Smali المفكوك") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (smaliQuery.isNotBlank()) {
+                        val matches = smaliText.lineSequence().withIndex().filter { it.value.contains(smaliQuery, true) }.take(100).toList()
+                        Text("مطابقات Smali: ${matches.size}${if (matches.size == 100) "+" else ""}", color = BlueGrey, fontSize = 10.sp)
+                        matches.forEach { (line, value) -> Text("${line + 1}: $value", color = if (value.contains('"')) Color(0xFF8FE0A7) else Color(0xFFFFD08A), fontSize = 9.sp) }
+                    }
+                    Surface(color = Color(0xFF0B0E13), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(smaliText.take(24_000) + if (smaliText.length > 24_000) "\n… مقتطع للعرض؛ الملف الأصلي فُك بالكامل." else "", color = Color(0xFFD5DFEA), fontSize = 9.sp, lineHeight = 13.sp, modifier = Modifier.padding(10.dp))
+                    }
+                }
+            }
 
             HorizontalDivider(color = Color(0xFF303744)); Text("Manifest Explorer • AXML ثنائي", color = Silver, fontWeight = FontWeight.SemiBold)
             val manifest = r.advanced?.manifest
@@ -370,7 +436,6 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                 Text("${lib.path} • ABI ${lib.abi ?: "غير معروف"} • ${if (lib.validElf) "ELF${if (lib.elfClass == 2) "64" else "32"}, machine=${lib.machine}" else "ترويسة ELF غير صالحة"}", color = if (lib.validElf) Muted else Color(0xFFFFA0A0), fontSize = 10.sp)
             }
             HorizontalDivider(color = Color(0xFF303744)); Text("Resources & Assets • جرد الأرشيف", color = Silver, fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(value = explorerQuery, onValueChange = { explorerQuery = it.take(120) }, label = { Text("بحث في Manifest / الموارد / المكتبات") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             r.advanced?.resourceGroups.orEmpty().forEach { (category, paths) ->
                 val matches = paths.filter { explorerQuery.isBlank() || it.contains(explorerQuery, true) }
                 if (matches.isNotEmpty()) {
