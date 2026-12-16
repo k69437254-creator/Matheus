@@ -1,5 +1,7 @@
 package com.matheus.app
 
+import com.matheus.app.io.StreamCompat
+
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -422,7 +424,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                             runCatching {
                                 val bytes = ZipFile(r.apkFile).use { zip ->
                                     val entry = zip.getEntry(dex.source) ?: error("ملف DEX غير موجود في APK المحفوظ")
-                                    zip.getInputStream(entry).use { it.readNBytes(com.matheus.app.apk.DexExplorer.DEFAULT_MAX_DEX_BYTES + 1) }
+                                    zip.getInputStream(entry).use { StreamCompat.readUpTo(it, com.matheus.app.apk.DexExplorer.DEFAULT_MAX_DEX_BYTES + 1) }
                                 }
                                 com.matheus.app.apk.DexExplorer.disassemble(bytes, cls.descriptor).getOrThrow()
                             }

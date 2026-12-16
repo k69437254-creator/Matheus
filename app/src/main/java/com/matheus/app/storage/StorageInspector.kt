@@ -1,5 +1,7 @@
 package com.matheus.app.storage
 
+import com.matheus.app.io.StreamCompat
+
 import com.matheus.app.core.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,7 +21,7 @@ class StorageInspector(private val maxBytes: Long = 8L * 1024 * 1024) : Analysis
         require(input.isFile && input.canRead()) { "الملف غير موجود أو غير قابل للقراءة" }
         val size = input.length()
         require(size <= maxBytes) { "الملف يتجاوز الحد الآمن" }
-        val bytes = input.inputStream().use { it.readNBytes(maxBytes.toInt() + 1) }
+        val bytes = input.inputStream().use { StreamCompat.readUpTo(it, maxBytes.toInt() + 1) }
         require(bytes.size.toLong() == size && bytes.size.toLong() <= maxBytes) { "تغير حجم الملف أثناء قراءته أو تجاوز الحد" }
         val text = bytes.toString(Charsets.UTF_8)
         val warnings = mutableListOf<String>()

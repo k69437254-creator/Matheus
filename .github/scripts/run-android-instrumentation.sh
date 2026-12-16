@@ -140,6 +140,7 @@ dependency_failure = any(marker in gradle_log for marker in ('Could not resolve 
 api_level_one = 'API level=1' in all_text or 'API level = 1' in all_text
 split_install_failure = any(marker in all_text for marker in ('Cannot install split APKs', 'Failed to install split APK(s)', 'Failed to install split APKs'))
 emulator_console_failure = 'Failed to start Emulator console' in all_text
+android_api_compatibility_failure = any(marker in all_text for marker in ('No virtual method readNBytes', 'NoSuchMethodError'))
 shell_unresponsive = any(marker in all_text for marker in ('ShellCommandUnresponsiveException', 'Unknown API Level', 'No compatible devices connected'))
 adb_unstable = any(marker in all_text for marker in ('device offline', 'device unauthorized', 'transport error', 'cannot connect to daemon'))
 preflight_failure = any(os.path.isfile(os.path.join(diag, name)) for name in ('preflight-failure.txt', 'adb-refresh-failure.txt'))
@@ -149,10 +150,12 @@ elif system_watchdog:
     category, detail = 'EMULATOR_SYSTEM_SERVER_WATCHDOG_FAILURE', 'Android system_server was killed by its watchdog before the Gadget test method started.'
 elif system_server_crash:
     category, detail = 'EMULATOR_SYSTEM_SERVER_CRASH', 'The logs contain a system_server crash before the Gadget test method started.'
+elif android_api_compatibility_failure:
+    category, detail = 'ANDROID_RUNTIME_API_INCOMPATIBILITY', 'Instrumentation reached app code but called a Java API unavailable on the emulator Android version.'
 elif api_level_one or split_install_failure:
     category, detail = 'DDMLIB_DEVICE_API_MISMATCH_INSTALL_FAILURE', 'ddmlib reported API level=1 or failed split APK installation while ADB preflight reported API 30.'
-elif emulator_console_failure:
-    category, detail = 'EMULATOR_CONSOLE_START_FAILURE', 'The emulator console failed to start; instrumentation did not reach the test method.'
+elif emulator_console_failure and not started:
+    category, detail = 'EMULATOR_CONSOLE_START_FAILURE', 'The emulator console failed before instrumentation reached the test method.'
 elif shell_unresponsive:
     category, detail = 'ADB_OR_EMULATOR_READINESS_FAILURE', 'The emulator became unresponsive to ddmlib shell/property queries before the test method started.'
 elif adb_unstable:
@@ -165,7 +168,7 @@ elif not started:
     category, detail = 'EMULATOR_OR_INSTRUMENTATION_STARTUP_FAILURE', 'TEST_METHOD_STARTED was not observed.'
 else:
     category, detail = 'INSTRUMENTATION_OR_GADGET_CODE_FAILURE', 'The test method started; inspect JUnit and logcat to locate the code or Gadget failure.'
-out = [f'category={category}', f'exit_code={status}', f'test_method_started={started}', f'gadget_start_invoked={gadget_started}', f'gadget_start_returned={gadget_returned}', f'system_server_watchdog={system_watchdog}', f'system_server_crash={system_server_crash}', f'api_level_one={api_level_one}', f'split_install_failure={split_install_failure}', f'emulator_console_failure={emulator_console_failure}', f'shell_unresponsive={shell_unresponsive}', f'adb_unstable={adb_unstable}', f'gradle_dependency_failure={dependency_failure}', detail + '\n']
+out = [f'category={category}', f'exit_code={status}', f'test_method_started={started}', f'gadget_start_invoked={gadget_started}', f'gadget_start_returned={gadget_returned}', f'system_server_watchdog={system_watchdog}', f'system_server_crash={system_server_crash}', f'api_level_one={api_level_one}', f'split_install_failure={split_install_failure}', f'emulator_console_failure={emulator_console_failure}', f'android_api_compatibility_failure={android_api_compatibility_failure}', f'shell_unresponsive={shell_unresponsive}', f'adb_unstable={adb_unstable}', f'gradle_dependency_failure={dependency_failure}', detail + '\n']
 with open(os.path.join(diag, 'classification.txt'), 'w') as f: f.write('\n'.join(out))
 summary = os.environ.get('GITHUB_STEP_SUMMARY')
 if summary:

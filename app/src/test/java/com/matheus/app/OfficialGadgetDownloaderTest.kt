@@ -45,6 +45,17 @@ class OfficialGadgetDownloaderTest {
     }
 
     @Test(expected = IllegalArgumentException::class)
+    fun rejectsTruncatedElfHeader() {
+        val file = Files.createTempFile("gadget-short", ".so").toFile()
+        try {
+            file.writeBytes(byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
+            OfficialGadgetDownloader.validateElf(file, "arm64-v8a")
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
     fun rejectsElfWithWrongMachineForAbi() {
         val bytes = ByteArray(32)
         bytes[0] = 0x7f; bytes[1] = 'E'.code.toByte(); bytes[2] = 'L'.code.toByte(); bytes[3] = 'F'.code.toByte()

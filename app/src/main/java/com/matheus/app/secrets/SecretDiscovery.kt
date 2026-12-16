@@ -1,5 +1,7 @@
 package com.matheus.app.secrets
 
+import com.matheus.app.io.StreamCompat
+
 import com.matheus.app.core.*
 import java.io.File
 import java.security.MessageDigest
@@ -53,7 +55,7 @@ class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions
                 if (!isScannable(entry.name)) continue
                 val remaining = (options.maxTotalBytes - state.bytes).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 val limit = minOf(options.maxEntryBytes, remaining)
-                val bytes = zip.getInputStream(entry).use { it.readNBytes(limit + 1) }
+                val bytes = zip.getInputStream(entry).use { StreamCompat.readUpTo(it, limit + 1) }
                 val truncated = bytes.size > limit || (entry.size > limit && entry.size >= 0)
                 val content = if (bytes.size > limit) bytes.copyOf(limit) else bytes
                 state.bytes += content.size
@@ -68,7 +70,7 @@ class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions
 
     private fun scanFile(file: File, state: State) {
         val limit = minOf(options.maxEntryBytes.toLong(), options.maxTotalBytes).toInt()
-        val bytes = file.inputStream().use { it.readNBytes(limit + 1) }
+        val bytes = file.inputStream().use { StreamCompat.readUpTo(it, limit + 1) }
         val content = if (bytes.size > limit) bytes.copyOf(limit) else bytes
         state.bytes += content.size
         if (bytes.size > limit) {

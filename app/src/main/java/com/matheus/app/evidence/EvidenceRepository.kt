@@ -1,5 +1,7 @@
 package com.matheus.app.evidence
 
+import com.matheus.app.io.StreamCompat
+
 import com.matheus.app.core.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -39,7 +41,7 @@ class EvidenceRepository(private val directory: File, private val maxReportBytes
         val sessions = files.mapNotNull { file ->
             try {
                 require(file.length() <= maxReportBytes) { "report exceeds size limit" }
-                val bytes = file.inputStream().use { it.readNBytes(maxReportBytes.toInt() + 1) }
+                val bytes = file.inputStream().use { StreamCompat.readUpTo(it, maxReportBytes.toInt() + 1) }
                 require(bytes.size.toLong() == file.length() && bytes.size.toLong() <= maxReportBytes) { "report exceeds size limit or changed while reading" }
                 val json = StrictJsonParser.parseBytes(bytes) as? JSONObject ?: error("report root must be a JSON object")
                 fromJson(json).also { restored ->

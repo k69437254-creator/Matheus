@@ -1,5 +1,7 @@
 package com.matheus.app
 
+import com.matheus.app.io.StreamCompat
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -94,7 +96,7 @@ fun WebApiDashboard(modifier: Modifier = Modifier) {
                 try {
                     harReport = withContext(Dispatchers.IO) {
                         val text = context.contentResolver.openInputStream(uri)?.use { input ->
-                            val bytes = input.readNBytes(5 * 1024 * 1024 + 1)
+                            val bytes = StreamCompat.readUpTo(input, 5 * 1024 * 1024 + 1)
                             require(bytes.size <= 5 * 1024 * 1024) { "ملف HAR يتجاوز حد 5 MiB" }
                             bytes.toString(Charsets.UTF_8)
                         } ?: error("تعذر فتح ملف HAR")

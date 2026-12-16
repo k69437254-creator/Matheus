@@ -148,8 +148,30 @@ object OfficialGadgetDownloader {
         )
     }.getOrDefault(false)
 
+    /** Reads a bounded prefix without Java 9 InputStream APIs unavailable on older Android releases. */
+    private fun readPrefix(file: File, length: Int): ByteArray {
+        require(length >= 0) { "Read length must not be negative" }
+        val buffer = ByteArray(length)
+        var offset = 0
+        file.inputStream().use { input ->
+            while (offset < buffer.size) {
+                val count = input.read(buffer, offset, buffer.size - offset)
+                when {
+                    count < 0 -> break
+                    count == 0 -> {
+                        val single = input.read()
+                        if (single < 0) break
+                        buffer[offset++] = single.toByte()
+                    }
+                    else -> offset += count
+                }
+            }
+        }
+        return if (offset == buffer.size) buffer else buffer.copyOf(offset)
+    }
+
     fun validateElf(file: File, abi: String): ElfHeader {
-        val bytes = file.inputStream().use { it.readNBytes(32) }
+        val bytes = readPrefix(file, 32)
         require(bytes.size >= 20 && bytes[0] == 0x7f.toByte() && bytes[1] == 'E'.code.toByte() && bytes[2] == 'L'.code.toByte() && bytes[3] == 'F'.code.toByte()) { "Extracted Gadget is not ELF" }
         val elfClass = bytes[4].toInt() and 0xff
         val data = bytes[5].toInt() and 0xff

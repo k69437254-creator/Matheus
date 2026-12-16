@@ -1,5 +1,7 @@
 package com.matheus.app.apk
 
+import com.matheus.app.io.StreamCompat
+
 import com.matheus.app.core.*
 import com.matheus.app.playlist.PlaylistInspector
 import java.io.File
@@ -44,7 +46,7 @@ class AdvancedApkInspector(private val options: ApkInspectOptions = ApkInspectOp
                     dex += name
                     if (entry.size > options.maxDexBytes) warnings += "تجاوز $name حد DEX (${options.maxDexBytes} بايت)؛ لم يُحلل هذا الملف"
                     else {
-                        val dexBytes = zip.getInputStream(entry).use { it.readNBytes(options.maxDexBytes + 1) }
+                        val dexBytes = zip.getInputStream(entry).use { StreamCompat.readUpTo(it, options.maxDexBytes + 1) }
                         if (dexBytes.size > options.maxDexBytes) warnings += "تجاوز $name حد القراءة؛ لم يُحلل هذا الملف"
                         else DexExplorer.analyze(name, dexBytes, options.maxDexBytes)
                             .onSuccess { index ->
@@ -60,7 +62,7 @@ class AdvancedApkInspector(private val options: ApkInspectOptions = ApkInspectOp
                     }
                 }
                 if (name == "AndroidManifest.xml") {
-                    val bytes = zip.getInputStream(entry).use { it.readNBytes(options.maxManifestBytes + 1) }
+                    val bytes = zip.getInputStream(entry).use { StreamCompat.readUpTo(it, options.maxManifestBytes + 1) }
                     if (bytes.size > options.maxManifestBytes) warnings += "تجاوز AndroidManifest.xml حد القراءة (${options.maxManifestBytes} بايت)"
                     else runCatching { BinaryAndroidManifestParser.parse(bytes) }
                         .onSuccess { parsed ->
@@ -71,7 +73,7 @@ class AdvancedApkInspector(private val options: ApkInspectOptions = ApkInspectOp
                         .onFailure { warnings += "تعذر فك AndroidManifest.xml: ${it.message ?: it.javaClass.simpleName}" }
                 }
                 if (name.startsWith("lib/") && name.endsWith(".so")) {
-                    val bytes = zip.getInputStream(entry).use { it.readNBytes(64) }
+                    val bytes = zip.getInputStream(entry).use { StreamCompat.readUpTo(it, 64) }
                     val elf = ElfHeader.parse(bytes)
                     val abi = name.split('/').getOrNull(1)
                     libs += NativeLibrary(name, abi, elf?.elfClass, elf?.machine, elf != null)
@@ -86,7 +88,7 @@ class AdvancedApkInspector(private val options: ApkInspectOptions = ApkInspectOp
                     if (entry.size > options.maxPlaylistBytes) {
                         warnings += "تجاوزت قائمة التشغيل $name حد القراءة (${options.maxPlaylistBytes} بايت)؛ لم تُعرض كاملة"
                     } else {
-                        val bytes = zip.getInputStream(entry).use { it.readNBytes(options.maxPlaylistBytes + 1) }
+                        val bytes = zip.getInputStream(entry).use { StreamCompat.readUpTo(it, options.maxPlaylistBytes + 1) }
                         if (bytes.size > options.maxPlaylistBytes) {
                             warnings += "تجاوزت قائمة التشغيل $name حد القراءة؛ لم تُعرض كاملة"
                         } else PlaylistInspector.inspect(name, bytes)

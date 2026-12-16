@@ -1,5 +1,7 @@
 package com.matheus.app
 
+import com.matheus.app.io.StreamCompat
+
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -56,7 +58,7 @@ internal object StaticIndicators {
                 }
                 dexEntriesScanned++
                 val readLimit = minOf(MAX_BYTES_PER_DEX, remaining)
-                val readBytes = zip.getInputStream(entry).use { it.readNBytes(readLimit + 1) }
+                val readBytes = zip.getInputStream(entry).use { StreamCompat.readUpTo(it, readLimit + 1) }
                 val bytes = if (readBytes.size > readLimit) readBytes.copyOf(readLimit) else readBytes
                 totalDexBytes += bytes.size
                 if (readBytes.size > readLimit) {

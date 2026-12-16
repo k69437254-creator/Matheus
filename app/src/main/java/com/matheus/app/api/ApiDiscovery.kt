@@ -1,5 +1,7 @@
 package com.matheus.app.api
 
+import com.matheus.app.io.StreamCompat
+
 import com.matheus.app.core.*
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -37,7 +39,7 @@ class ApiDiscovery(
                     break
                 }
                 val readLimit = minOf(maxBytesPerDex, maxTotalDexBytes - totalRead)
-                val bytes = zip.getInputStream(entry).use { it.readNBytes(readLimit + 1) }
+                val bytes = zip.getInputStream(entry).use { StreamCompat.readUpTo(it, readLimit + 1) }
                 val scannedBytes = minOf(bytes.size, readLimit)
                 totalRead += scannedBytes
                 if (bytes.size > readLimit) {
