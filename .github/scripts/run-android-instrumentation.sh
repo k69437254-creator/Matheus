@@ -66,25 +66,54 @@ else
         echo 'ADB preflight failed: Package Manager could not install the built APKs.' | tee "$diag/preflight-failure.txt"
         test_status=43
     else
-        adb -s "$device" shell getprop sys.boot_completed > "$diag/post-install-boot-completed.txt" 2>&1
-        adb -s "$device" shell cmd package list packages > "$diag/post-install-packages.txt" 2>&1
-        adb -s "$device" get-state > "$diag/post-install-adb-state.txt" 2>&1
-        adb -s "$device" logcat -c
-        adb -s "$device" logcat -b main -b system -b crash -v threadtime > "$diag/logcat-stream.txt" 2>&1 &
-        logcat_pid=$!
-        sleep 2
-        gradle --no-daemon --max-workers=1 connectedDebugAndroidTest > "$diag/gradle-instrumentation.log" 2>&1
-        test_status=$?
-        cat "$diag/gradle-instrumentation.log"
-        adb -s "$device" shell cat /proc/meminfo > "$diag/meminfo-after.txt" 2>&1
-        adb -s "$device" shell dumpsys activity processes > "$diag/activity-processes.txt" 2>&1
-        adb -s "$device" shell dumpsys cpuinfo > "$diag/cpuinfo-after.txt" 2>&1
-        adb -s "$device" logcat -b main -b system -b crash -d -t 12000 -v threadtime > "$diag/logcat-final.txt" 2>&1
-        adb -s "$device" shell ls -l /data/anr > "$diag/anr-files.txt" 2>&1
-        adb -s "$device" pull /data/anr "$diag/anr" > "$diag/anr-pull.txt" 2>&1
-        adb -s "$device" bugreport "$diag/bugreport" > "$diag/bugreport.txt" 2>&1
-        kill "$logcat_pid" 2>/dev/null
-        wait "$logcat_pid" 2>/dev/null
+        # Refresh the host ADB server before Gradle/ddmlib performs its own device discovery.
+        # The previous CI failure had an offline transport and "Unknown API Level" after boot preflight.
+        {
+            echo "Refreshing ADB server before instrumentation"
+            adb kill-server
+            sleep 1
+            adb start-server
+        } > "$diag/adb-server-refresh.txt" 2>&1
+        timeout 90 adb -s "$device" wait-for-device > "$diag/adb-wait-for-device.txt" 2>&1
+        refreshed_sdk=$(adb -s "$device" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' | tr -d '\n')
+        refreshed_boot=$(adb -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' | tr -d '\n')
+        refreshed_state=$(adb -s "$device" get-state 2>/dev/null | tr -d '\r' | tr -d '\n')
+        refreshed_android=$(adb -s "$device" shell pm path android 2>/dev/null)
+        if [ "$refreshed_sdk" != "30" ] || [ "$refreshed_boot" != "1" ] || [ "$refreshed_state" != "device" ] || [ -z "$refreshed_android" ]; then
+            printf 'sdk=%s\nboot_completed=%s\nstate=%s\nandroid_package=%s\n' "$refreshed_sdk" "$refreshed_boot" "$refreshed_state" "$refreshed_android" > "$diag/adb-refresh-failure.txt"
+            echo "ADB transport did not recover after server refresh; instrumentation was not started."
+            test_status=44
+        else
+            # Reinstall after the refresh so Gradle and adb agree on the exact package state.
+            adb -s "$device" install -r -g "$app_apk" > "$diag/post-refresh-install-app.txt" 2>&1
+            app_refresh_status=$?
+            adb -s "$device" install -r -g "$test_apk" > "$diag/post-refresh-install-test.txt" 2>&1
+            test_refresh_status=$?
+            if [ "$app_refresh_status" -ne 0 ] || [ "$test_refresh_status" -ne 0 ]; then
+                echo "Post-refresh APK install failed; instrumentation was not started." | tee "$diag/adb-refresh-failure.txt"
+                test_status=45
+            else
+                adb -s "$device" shell getprop sys.boot_completed > "$diag/post-install-boot-completed.txt" 2>&1
+                adb -s "$device" shell cmd package list packages > "$diag/post-install-packages.txt" 2>&1
+                adb -s "$device" get-state > "$diag/post-install-adb-state.txt" 2>&1
+                adb -s "$device" logcat -c
+                adb -s "$device" logcat -b main -b system -b crash -v threadtime > "$diag/logcat-stream.txt" 2>&1 &
+                logcat_pid=$!
+                sleep 2
+                gradle --no-daemon --max-workers=1 connectedDebugAndroidTest > "$diag/gradle-instrumentation.log" 2>&1
+                test_status=$?
+                cat "$diag/gradle-instrumentation.log"
+                adb -s "$device" shell cat /proc/meminfo > "$diag/meminfo-after.txt" 2>&1
+                adb -s "$device" shell dumpsys activity processes > "$diag/activity-processes.txt" 2>&1
+                adb -s "$device" shell dumpsys cpuinfo > "$diag/cpuinfo-after.txt" 2>&1
+                adb -s "$device" logcat -b main -b system -b crash -d -t 12000 -v threadtime > "$diag/logcat-final.txt" 2>&1
+                adb -s "$device" shell ls -l /data/anr > "$diag/anr-files.txt" 2>&1
+                adb -s "$device" pull /data/anr "$diag/anr" > "$diag/anr-pull.txt" 2>&1
+                adb -s "$device" bugreport "$diag/bugreport" > "$diag/bugreport.txt" 2>&1
+                kill "$logcat_pid" 2>/dev/null
+                wait "$logcat_pid" 2>/dev/null
+            fi
+        fi
     fi
 fi
 
@@ -113,7 +142,7 @@ split_install_failure = any(marker in all_text for marker in ('Cannot install sp
 emulator_console_failure = 'Failed to start Emulator console' in all_text
 shell_unresponsive = any(marker in all_text for marker in ('ShellCommandUnresponsiveException', 'Unknown API Level', 'No compatible devices connected'))
 adb_unstable = any(marker in all_text for marker in ('device offline', 'device unauthorized', 'transport error', 'cannot connect to daemon'))
-preflight_failure = os.path.isfile(os.path.join(diag, 'preflight-failure.txt'))
+preflight_failure = any(os.path.isfile(os.path.join(diag, name)) for name in ('preflight-failure.txt', 'adb-refresh-failure.txt'))
 if status == 0 and started and gadget_started and gadget_returned:
     category, detail = 'LIVE_GADGET_TEST_PASSED', 'Test method started; native Gadget start was invoked and returned. Inspect JUnit for JavaScript, reload, and stop assertions.'
 elif system_watchdog:

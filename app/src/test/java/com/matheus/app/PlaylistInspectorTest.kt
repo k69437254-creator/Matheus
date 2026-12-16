@@ -59,6 +59,22 @@ malformed line
     }
 
     @Test
+    fun reportsOriginalByteOffsetsForBomAndUtf16Playlists() {
+        val source = "#EXTM3U\n#EXTINF:-1,قناة\nhttps://stream.example/live.m3u8\n"
+        val prefix = source.substringBefore("https://")
+        val fixtures = listOf(
+            Triple("utf8-bom", byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + source.toByteArray(Charsets.UTF_8), 3L + prefix.toByteArray(Charsets.UTF_8).size),
+            Triple("utf16le", byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + source.toByteArray(Charsets.UTF_16LE), 2L + prefix.toByteArray(Charsets.UTF_16LE).size),
+            Triple("utf16be", byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + source.toByteArray(Charsets.UTF_16BE), 2L + prefix.toByteArray(Charsets.UTF_16BE).size),
+        )
+        fixtures.forEach { (name, bytes, expectedOffset) ->
+            val document = PlaylistInspector.inspect("$name.m3u8", bytes).getOrThrow()
+            assertEquals(name, expectedOffset, document.entries.single().byteOffset)
+            assertArrayEquals(bytes, document.exportBytes())
+        }
+    }
+
+    @Test
     fun secretEvidenceRetainsRawValueAndDoesNotDeduplicateOccurrences() {
         val file = Files.createTempFile("secret-fixture", ".txt").toFile()
         val raw = "api_key=local-test-secret-12345\napi_key=local-test-secret-12345\n"

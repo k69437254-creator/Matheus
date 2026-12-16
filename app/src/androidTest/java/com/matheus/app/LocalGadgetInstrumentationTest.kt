@@ -3,6 +3,8 @@ package com.matheus.app
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.matheus.app.frida.LocalGadgetRuntime
+import com.matheus.app.frida.FridaEventStore
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,6 +56,13 @@ class LocalGadgetInstrumentationTest {
             awaitEvent(runtime) { it.kind == "session" && it.message.contains("سكربت خامل") }
         )
         assertTrue("STOPPED was not observed after idle script event", runtime.status().state == LocalGadgetRuntime.State.STOPPED)
+
+        val fullMessage = "FULL_EVENT_MESSAGE_" + "x".repeat(8_192)
+        FridaEventStore.record("retention-long-message", fullMessage)
+        assertTrue("Frida event message was clipped", runtime.events().any { it.kind == "retention-long-message" && it.message == fullMessage })
+
+        repeat(1_005) { index -> FridaEventStore.record("retention-count", "event-$index") }
+        assertEquals("The event store dropped earlier events", 1_005, runtime.events().count { it.kind == "retention-count" })
     }
 
     private fun awaitEvent(runtime: LocalGadgetRuntime, predicate: (com.matheus.app.frida.FridaEventStore.Entry) -> Boolean): Boolean {

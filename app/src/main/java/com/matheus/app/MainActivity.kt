@@ -291,7 +291,8 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
             Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("محرر Frida Script", color = Silver, fontWeight = FontWeight.Bold)
                 OutlinedTextField(scriptName, { scriptName = it.take(80) }, label = { Text("اسم السكربت") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(script, { script = it.take(80_000) }, label = { Text("JavaScript") }, modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp), minLines = 6)
+                OutlinedTextField(script, { script = it }, label = { Text("JavaScript") }, modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp), minLines = 6)
+                Text("حجم السكربت: ${script.length} / 80,000 حرف. لا يُقصّ النص؛ يُعطّل التشغيل فقط عند تجاوز حد المحرك.", color = if (script.length > 80_000) MaterialTheme.colorScheme.error else Muted, fontSize = 10.sp)
                 Text("تصل أحداث السكربت إلى Matheus.emit('نوع', 'رسالة')، وسجّل handles عبر Matheus.track(handle) كي تُفصل عند إعادة التحميل.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(enabled = !busy && scriptName.isNotBlank() && script.isNotBlank(), onClick = {
@@ -299,7 +300,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                             .onSuccess { savedScripts = engine.loadScripts(); output = "حُفظ السكربت محلياً: ${it.name}" }
                             .onFailure { output = it.message ?: "تعذر حفظ السكربت" }
                     }, modifier = Modifier.weight(1f)) { Text("حفظ") }
-                    Button(enabled = !busy && scriptName.isNotBlank() && script.isNotBlank(), onClick = {
+                    Button(enabled = !busy && scriptName.isNotBlank() && script.isNotBlank() && script.length <= 80_000, onClick = {
                         scope.launch {
                             busy = true
                             val result = withContext(Dispatchers.IO) { engine.startLocalGadget(scriptName, script) }
@@ -320,13 +321,13 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                 }, modifier = Modifier.fillMaxWidth()) { Text("إيقاف instrumentation (الانتقال لسكربت خامل)") }
                 if (savedScripts.isNotEmpty()) {
                     Text("المكتبة المحلية", color = Silver, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    savedScripts.take(8).forEach { saved ->
+                    savedScripts.forEach { saved ->
                         TextButton(onClick = { scriptName = saved.name; script = saved.source }, modifier = Modifier.fillMaxWidth()) { Text(saved.name, color = BlueGrey) }
                     }
                 }
                 if (output.isNotBlank()) {
                     Surface(color = Color(0xFF0B0E13), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Text(output.takeLast(3000), color = Muted, fontSize = 11.sp, modifier = Modifier.padding(10.dp))
+                        Text(output, color = Muted, fontSize = 11.sp, modifier = Modifier.padding(10.dp))
                     }
                 }
             }
@@ -338,9 +339,9 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                     Text("أحداث Frida المحلية", color = Silver, fontWeight = FontWeight.Bold)
                     TextButton(onClick = { engine.clearLocalGadgetEvents(); events = emptyList() }) { Text("مسح") }
                 }
-                Text("هذه الأحداث من ملف JSONL محدود الحجم في مساحة Matheus الخاصة؛ تحميل المكتبة وحده لا يُعد إثباتاً لعمل السكربت.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+                Text("سجل JSONL محلي؛ عند بلوغ حد التخزين يتوقف التسجيل ويظهر حدث تحذير، ولا تُحذف الأحداث الأقدم بصمت. تحميل المكتبة وحده لا يُعد إثباتاً لعمل السكربت.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
                 if (events.isEmpty()) Text("لا توجد أحداث بعد. شغّل اختبار الذات ثم انتظر event من Gadget.", color = Color(0xFFFFD08A), fontSize = 11.sp)
-                events.takeLast(40).asReversed().forEach { event ->
+                events.asReversed().forEach { event ->
                     Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                         Text("${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date(event.time))} • ${event.kind}", color = BlueGrey, fontSize = 10.sp)
                         Text(event.message, color = Muted, fontSize = 11.sp)

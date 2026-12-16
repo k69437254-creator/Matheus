@@ -34,8 +34,10 @@ object PlaylistInspector {
     fun inspect(source: String, bytes: ByteArray): Result<Document> = runCatching {
         require(source.isNotBlank()) { "مصدر قائمة التشغيل فارغ" }
         require(bytes.isNotEmpty()) { "ملف قائمة التشغيل فارغ" }
-        val (text, encoding) = decode(bytes)
-        val lines = text.split('\n').map { it.removeSuffix("\r") }
+        val decoded = decode(bytes)
+        val text = decoded.text
+        val rawLines = text.split('\n')
+        val lines = rawLines.map { it.removeSuffix("\r") }
         val extension = source.substringAfterLast('.', "").lowercase()
         val hasPlaylistTag = lines.any { it.trimStart().startsWith("#EXTM3U", ignoreCase = true) }
         val hasPlaylistMarkers = lines.any { it.trimStart().startsWith("#EXTINF", ignoreCase = true) } &&
@@ -46,9 +48,11 @@ object PlaylistInspector {
         if (extension == "m3um") warnings += "M3UM عُرض بصيغته المكتشفة دون افتراض تنسيق أو تحويل."
 
         val entries = mutableListOf<StreamEntry>()
-        var charOffset = 0
+        var byteOffset = decoded.bomBytes.toLong()
+        val newlineBytes = "\n".toByteArray(decoded.charset).size.toLong()
         var pendingMetadata = mutableListOf<String>()
-        lines.forEachIndexed { index, line ->
+        rawLines.forEachIndexed { index, rawLine ->
+            val line = rawLine.removeSuffix("\r")
             val trimmed = line.trim()
             if (trimmed.startsWith("#")) {
                 pendingMetadata += line
@@ -57,7 +61,7 @@ object PlaylistInspector {
             if (url != null) {
                 entries += StreamEntry(
                     lineNumber = index + 1,
-                    byteOffset = text.substring(0, charOffset).toByteArray(Charsets.UTF_8).size.toLong(),
+                    byteOffset = byteOffset,
                     rawLine = line,
                     url = url,
                     metadataLines = pendingMetadata.toList()
@@ -68,9 +72,10 @@ object PlaylistInspector {
                 if (isPlaylist) warnings += "السطر ${index + 1} لا يحتوي رابطًا صالحًا: $line"
                 pendingMetadata = mutableListOf()
             }
-            charOffset += line.length + 1
+            byteOffset += rawLine.toByteArray(decoded.charset).size.toLong()
+            if (index < rawLines.lastIndex) byteOffset += newlineBytes
         }
-        Document(source, bytes.copyOf(), text, encoding, isPlaylist, lines, entries, warnings.distinct())
+        Document(source, bytes.copyOf(), text, decoded.encoding, isPlaylist, lines, entries, warnings.distinct())
     }
 
     fun inspectFile(file: File): Result<Document> = runCatching {
@@ -93,19 +98,21 @@ object PlaylistInspector {
         }
     }
 
-    private fun decode(bytes: ByteArray): Pair<String, String> = when {
+    private data class DecodedText(val text: String, val encoding: String, val charset: Charset, val bomBytes: Int)
+
+    private fun decode(bytes: ByteArray): DecodedText = when {
         bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() ->
-            String(bytes, 3, bytes.size - 3, Charsets.UTF_8) to "UTF-8 BOM"
-        bytes.take(3).toByteArray().contentEquals(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00)) ->
-            String(bytes, Charsets.UTF_16LE) to "UTF-16LE"
+            DecodedText(String(bytes, 3, bytes.size - 3, Charsets.UTF_8), "UTF-8 BOM", Charsets.UTF_8, 3)
         bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() ->
-            String(bytes, Charsets.UTF_16LE) to "UTF-16LE"
+            DecodedText(String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE), "UTF-16LE", Charsets.UTF_16LE, 2)
         bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() ->
-            String(bytes, Charsets.UTF_16BE) to "UTF-16BE"
+            DecodedText(String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE), "UTF-16BE", Charsets.UTF_16BE, 2)
         else -> {
             val utf8 = String(bytes, Charsets.UTF_8)
-            val encoding = if (utf8.contains('\uFFFD')) "ISO-8859-1 fallback" else "UTF-8"
-            (if (encoding == "UTF-8") utf8 else String(bytes, Charset.forName("ISO-8859-1"))) to encoding
+            if (utf8.contains('\uFFFD')) {
+                val latin = Charset.forName("ISO-8859-1")
+                DecodedText(String(bytes, latin), "ISO-8859-1 fallback", latin, 0)
+            } else DecodedText(utf8, "UTF-8", Charsets.UTF_8, 0)
         }
     }
 }

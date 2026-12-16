@@ -129,7 +129,7 @@ object DexExplorer {
             val relative = classDescriptor.removePrefix("L").removeSuffix(";") + ".smali"
             val output = File(directory, relative).canonicalFile
             require(output.toPath().startsWith(directory.canonicalFile.toPath())) { "مسار Smali خارج مساحة العمل المؤقتة" }
-            require(output.isFile && output.length() <= 4L * 1024 * 1024) { "ملف Smali غير موجود أو يتجاوز حد العرض" }
+            require(output.isFile && output.length() <= 32L * 1024 * 1024) { "ملف Smali غير موجود أو يتجاوز حد العرض 32 MiB؛ لم تُرجع نتيجة مبتورة" }
             output.readText(Charsets.UTF_8)
         } finally {
             directory.deleteRecursively()
