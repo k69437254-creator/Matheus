@@ -11,7 +11,7 @@ adb logcat -c
 adb logcat -b main -b system -b crash -v threadtime > "$diag/logcat-stream.txt" 2>&1 &
 logcat_pid=$!
 sleep 2
-gradle --no-daemon --max-workers=2 connectedDebugAndroidTest
+gradle --no-daemon --offline --max-workers=1 connectedDebugAndroidTest
 test_status=$?
 adb shell cat /proc/meminfo > "$diag/meminfo-after.txt" 2>&1
 adb shell dumpsys activity processes > "$diag/activity-processes.txt" 2>&1

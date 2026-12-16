@@ -110,6 +110,9 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Prebuild APK and instrumentation APK before emulator boot
+        run: gradle --no-daemon --max-workers=2 assembleDebug assembleDebugAndroidTest
+
       - name: Run live Gadget instrumentation on AOSP emulator
         uses: reactivecircus/android-emulator-runner@v2
         env:
