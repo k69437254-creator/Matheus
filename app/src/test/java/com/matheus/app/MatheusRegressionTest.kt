@@ -109,7 +109,7 @@ class MatheusRegressionTest {
         assertTrue(inventory.evidence.any { it.kind == EvidenceKind.PERMISSION && it.value == "android.permission.INTERNET" })
         assertEquals(listOf("res/layout/main.xml"), inventory.resourceGroups["Layouts"])
         assertEquals(listOf("res/values/strings.xml"), inventory.resourceGroups["Strings"])
-        assertEquals(listOf("assets/config.json"), inventory.resourceGroups["Assets"])
+        assertEquals(listOf("assets/channels.m3u8", "assets/config.json"), inventory.resourceGroups["Assets"])
         assertEquals(1, inventory.playlistDocuments.size)
         assertEquals(2, inventory.playlistDocuments.single().entries.size)
         assertTrue(inventory.playlistDocuments.single().originalText.contains("token=full-value"))
