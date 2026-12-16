@@ -119,15 +119,14 @@ jobs:
           arch: x86_64
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
           disable-animations: true
-          script: gradle --no-daemon connectedDebugAndroidTest
-
-      - name: Capture emulator logcat for instrumentation diagnostics
-        if: always()
-        timeout-minutes: 2
-        run: |
-          mkdir -p app/build/outputs/androidTest-results/diagnostics
-          adb devices -l > app/build/outputs/androidTest-results/diagnostics/adb-devices.txt || true
-          timeout 60s adb logcat -b main -b system -b crash -d -t 5000 -v threadtime > app/build/outputs/androidTest-results/diagnostics/logcat.txt || true
+          script: |
+            set +e
+            gradle --no-daemon connectedDebugAndroidTest
+            test_status=$?
+            mkdir -p app/build/outputs/androidTest-results/diagnostics
+            adb devices -l > app/build/outputs/androidTest-results/diagnostics/adb-devices.txt 2>&1 || true
+            timeout 60s adb logcat -b main -b system -b crash -d -t 5000 -v threadtime > app/build/outputs/androidTest-results/diagnostics/logcat.txt 2>&1 || true
+            exit "$test_status"
 
       - name: Upload Android instrumentation results
         if: always()
