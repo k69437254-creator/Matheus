@@ -2,14 +2,18 @@ package com.matheus.app.apk
 
 import com.matheus.app.core.*
 import java.io.File
-import java.io.InputStream
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
- data class ApkInventory(val sourceName: String, val sizeBytes: Long, val sha256: String, val dexEntries: List<String>, val nativeLibraries: List<NativeLibrary>, val resources: List<String>, val evidence: List<Evidence>, val findings: List<Finding>, val warnings: List<String>)
+data class ApkInventory(
+    val sourceName: String, val sizeBytes: Long, val sha256: String,
+    val dexEntries: List<String>, val nativeLibraries: List<NativeLibrary>, val resources: List<String>,
+    val evidence: List<Evidence>, val findings: List<Finding>, val warnings: List<String>,
+    val manifest: BinaryAndroidManifestParser.ManifestInfo? = null,
+    val resourceGroups: Map<String, List<String>> = emptyMap()
+)
 data class NativeLibrary(val path: String, val abi: String?, val elfClass: Int?, val machine: Int?, val validElf: Boolean)
-
-data class ApkInspectOptions(val maxDexBytes: Int = 16 * 1024 * 1024, val maxEntries: Int = 20_000)
+data class ApkInspectOptions(val maxDexBytes: Int = 16 * 1024 * 1024, val maxEntries: Int = 20_000, val maxManifestBytes: Int = 8 * 1024 * 1024)
 
 class AdvancedApkInspector(private val options: ApkInspectOptions = ApkInspectOptions()) : AnalysisEngine<File, ApkInventory> {
     override val id = EngineId.APK
@@ -18,12 +22,26 @@ class AdvancedApkInspector(private val options: ApkInspectOptions = ApkInspectOp
         val hash = sha256(input)
         val ev = mutableListOf(Evidence(engine = id, kind = EvidenceKind.FILE_HASH, source = input.name, value = hash, confidence = Confidence.CONFIRMED))
         val dex = mutableListOf<String>(); val libs = mutableListOf<NativeLibrary>(); val resources = mutableListOf<String>(); val warnings = mutableListOf<String>()
+        var manifest: BinaryAndroidManifestParser.ManifestInfo? = null
+        val groups = linkedMapOf("XML" to mutableListOf<String>(), "Images" to mutableListOf<String>(), "Assets" to mutableListOf<String>(), "Strings" to mutableListOf<String>(), "Layouts" to mutableListOf<String>(), "Other resources" to mutableListOf<String>())
         ZipFile(input).use { zip ->
             val entries = zip.entries().asSequence().take(options.maxEntries + 1).toList()
             require(entries.size <= options.maxEntries) { "عدد ملفات APK يتجاوز الحد" }
             entries.forEach { entry ->
+                if (entry.isDirectory) return@forEach
                 val name = entry.name
                 if (name.matches(Regex("classes(\\d*)\\.dex"))) dex += name
+                if (name == "AndroidManifest.xml") {
+                    val bytes = zip.getInputStream(entry).use { it.readNBytes(options.maxManifestBytes + 1) }
+                    if (bytes.size > options.maxManifestBytes) warnings += "تجاوز AndroidManifest.xml حد القراءة (${options.maxManifestBytes} بايت)"
+                    else runCatching { BinaryAndroidManifestParser.parse(bytes) }
+                        .onSuccess { parsed ->
+                            manifest = parsed
+                            parsed.permissions.forEach { perm -> ev += Evidence(engine = id, kind = EvidenceKind.PERMISSION, source = "AndroidManifest.xml", value = perm, confidence = Confidence.CONFIRMED) }
+                            parsed.components.forEach { component -> ev += Evidence(engine = id, kind = EvidenceKind.MANIFEST, source = "AndroidManifest.xml", value = "${component.type}:${component.name};exported=${component.exported ?: "unspecified"}", confidence = Confidence.CONFIRMED) }
+                        }
+                        .onFailure { warnings += "تعذر فك AndroidManifest.xml: ${it.message ?: it.javaClass.simpleName}" }
+                }
                 if (name.startsWith("lib/") && name.endsWith(".so")) {
                     val bytes = zip.getInputStream(entry).use { it.readNBytes(64) }
                     val elf = ElfHeader.parse(bytes)
@@ -31,15 +49,36 @@ class AdvancedApkInspector(private val options: ApkInspectOptions = ApkInspectOp
                     libs += NativeLibrary(name, abi, elf?.elfClass, elf?.machine, elf != null)
                     ev += Evidence(engine = id, kind = EvidenceKind.NATIVE_LIBRARY, source = name, value = "abi=${abi ?: "unknown"};elf=${elf != null}", confidence = if (elf != null) Confidence.CONFIRMED else Confidence.UNKNOWN)
                 }
-                if (name.startsWith("res/") || name == "resources.arsc") resources += name
+                if (name.startsWith("res/") || name == "resources.arsc" || name.startsWith("assets/")) {
+                    resources += name
+                    groups.getValue(resourceCategory(name)) += name
+                }
             }
             dex.sorted().forEach { ev += Evidence(engine = id, kind = EvidenceKind.DEX_STRING, source = it, value = it, confidence = Confidence.CONFIRMED) }
         }
+        if (manifest == null && warnings.none { it.startsWith("تعذر فك") || it.startsWith("تجاوز AndroidManifest") }) warnings += "لم يُعثر على AndroidManifest.xml في APK"
         val findings = mutableListOf<Finding>()
         if (dex.isEmpty()) findings += Finding(engine = id, ruleId = "APK_NO_DEX", title = "لا توجد ملفات DEX", description = "لم يُعثر على classes.dex في الأرشيف.", confidence = Confidence.CONFIRMED)
         if (libs.any { !it.validElf }) findings += Finding(engine = id, ruleId = "APK_INVALID_ELF", title = "مكتبة Native غير ELF", description = "توجد مكتبة .so لا يبدأ محتواها بترويسة ELF.", severity = Severity.MEDIUM, confidence = Confidence.CONFIRMED)
-        ApkInventory(input.name, input.length(), hash, dex.sorted(), libs.sortedBy { it.path }, resources.sorted(), ev, findings, warnings)
+        ApkInventory(input.name, input.length(), hash, dex.sorted(), libs.sortedBy { it.path }, resources.sorted(), ev, findings, warnings, manifest, groups.mapValues { it.value.sorted() }.filterValues { it.isNotEmpty() })
+    }
+    private fun resourceCategory(path: String): String = when {
+        path.startsWith("assets/") -> "Assets"
+        path == "resources.arsc" -> "Other resources"
+        path.startsWith("res/layout") -> "Layouts"
+        path.startsWith("res/values") -> "Strings"
+        path.startsWith("res/") && path.substringAfterLast('.', "").lowercase() == "xml" -> "XML"
+        path.startsWith("res/") && path.substringAfterLast('.', "").lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp") -> "Images"
+        else -> "Other resources"
     }
     private fun sha256(file: File): String { val d = MessageDigest.getInstance("SHA-256"); file.inputStream().use { input -> val b = ByteArray(8192); while (true) { val n = input.read(b); if (n < 0) break; d.update(b, 0, n) } }; return d.digest().joinToString("") { "%02x".format(it) } }
-    data class ElfHeader(val elfClass: Int, val machine: Int) { companion object { fun parse(b: ByteArray): ElfHeader? { if (b.size < 20 || b[0].toInt() != 0x7f || b[1].toInt() != 'E'.code || b[2].toInt() != 'L'.code || b[3].toInt() != 'F'.code) return null; val cls = b[4].toInt() and 0xff; val machine = (b[18].toInt() and 0xff) or ((b[19].toInt() and 0xff) shl 8); return ElfHeader(cls, machine) } } }
+    data class ElfHeader(val elfClass: Int, val machine: Int) { companion object {
+        fun parse(b: ByteArray): ElfHeader? {
+            if (b.size < 20 || b[0].toInt() and 0xff != 0x7f || b[1].toInt() != 'E'.code || b[2].toInt() != 'L'.code || b[3].toInt() != 'F'.code) return null
+            val cls = b[4].toInt() and 0xff
+            if (cls !in 1..2 || (b[5].toInt() and 0xff) !in 1..2 || (b[6].toInt() and 0xff) != 1) return null
+            val machine = if (b[5].toInt() and 0xff == 1) (b[18].toInt() and 0xff) or ((b[19].toInt() and 0xff) shl 8) else ((b[18].toInt() and 0xff) shl 8) or (b[19].toInt() and 0xff)
+            return ElfHeader(cls, machine)
+        }
+    } }
 }

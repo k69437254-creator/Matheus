@@ -74,7 +74,16 @@ class MainActivity : ComponentActivity() {
         val advanced = engineResults[EngineId.APK]?.payload as? ApkInventory
         val crypto = engineResults[EngineId.CRYPTO]?.payload as? CryptoReport
         val api = engineResults[EngineId.API]?.payload as? ApiReport
-        return ApkReport(project.id, project.sha256, name, project.bytes, info?.packageName ?: "غير متاح", info?.versionName ?: "غير معروف", info?.applicationInfo?.minSdkVersion?.toString() ?: "غير معروف", info?.applicationInfo?.targetSdkVersion?.toString() ?: "غير معروف", info?.requestedPermissions?.toList().orEmpty(), entries.filter { Regex("""classes(\d*)\.dex""").matches(it) }.sorted(), entries.filter { it.startsWith("lib/") && it.endsWith(".so") }.distinct().sorted(), StaticIndicators.inspect(apk, info?.requestedPermissions?.toList().orEmpty()), advanced, crypto, api, unified)
+        val decodedManifest = advanced?.manifest
+        val permissions = info?.requestedPermissions?.toList().orEmpty().ifEmpty { decodedManifest?.permissions.orEmpty() }
+        return ApkReport(project.id, project.sha256, name, project.bytes,
+            info?.packageName ?: decodedManifest?.packageName ?: "غير متاح",
+            info?.versionName ?: decodedManifest?.versionName ?: "غير معروف",
+            info?.applicationInfo?.minSdkVersion?.toString() ?: decodedManifest?.minSdk ?: "غير معروف",
+            info?.applicationInfo?.targetSdkVersion?.toString() ?: decodedManifest?.targetSdk ?: "غير معروف",
+            permissions, entries.filter { Regex("""classes(\d*)\.dex""").matches(it) }.sorted(),
+            entries.filter { it.startsWith("lib/") && it.endsWith(".so") }.distinct().sorted(),
+            StaticIndicators.inspect(apk, permissions), advanced, crypto, api, unified)
     }
 }
 
@@ -307,6 +316,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
 @Composable private fun Header() { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Column { Text("MATHEUS", color = Silver, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp); Text("مختبر التحليل", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold) }; Icon(Icons.Default.Visibility, null, tint = Silver, modifier = Modifier.size(30.dp)) } }
 @Composable private fun ToolRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) { Surface(color = Panel, shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth().clickable { onClick() }) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, tint = BlueGrey, modifier = Modifier.size(27.dp)); Spacer(Modifier.width(13.dp)); Column(Modifier.weight(1f)) { Text(title, color = Color.White, fontWeight = FontWeight.SemiBold); Text(subtitle, color = Muted, fontSize = 11.sp) }; Icon(Icons.Default.ChevronRight, null, tint = Muted) } } }
 @Composable private fun ReportPanel(r: ApkReport) {
+    var explorerQuery by remember(r.projectId) { mutableStateOf("") }
     Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(r.name, color = Silver, fontWeight = FontWeight.Bold)
@@ -327,6 +337,49 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
             HorizontalDivider(color = Color(0xFF303744)); Text("النتائج الثابتة", color = Silver, fontWeight = FontWeight.SemiBold)
             r.indicators.findings.forEach { Text("• $it", color = Muted, fontSize = 12.sp) }
             r.crypto?.findings?.forEach { Text("• Crypto: ${it.title} — ${it.confidence}", color = Muted, fontSize = 12.sp) }
+
+            HorizontalDivider(color = Color(0xFF303744)); Text("Manifest Explorer • AXML ثنائي", color = Silver, fontWeight = FontWeight.SemiBold)
+            val manifest = r.advanced?.manifest
+            r.advanced?.warnings.orEmpty().forEach { Text("تحذير APK: $it", color = Color(0xFFFFD08A), fontSize = 10.sp) }
+            if (manifest == null) Text("لم يُفك Manifest. راجع تحذيرات المحلل؛ قد يكون الملف غير صالح أو خارج حد القراءة.", color = Color(0xFFFFD08A), fontSize = 11.sp)
+            else {
+                Detail("Package", manifest.packageName ?: "غير متاح")
+                Detail("Version", "${manifest.versionName ?: "غير محدد"} (${manifest.versionCode ?: "غير محدد"})")
+                Detail("Min SDK / Target SDK", "${manifest.minSdk ?: "غير محدد"} / ${manifest.targetSdk ?: "غير محدد"}")
+                Text("Permissions (${manifest.permissions.size})", color = BlueGrey, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                manifest.permissions.filter { explorerQuery.isBlank() || it.contains(explorerQuery, true) }.forEach { Text(it, color = Muted, fontSize = 11.sp) }
+                Text("Components (${manifest.components.size})", color = BlueGrey, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                manifest.components.filter { c -> explorerQuery.isBlank() || c.name.contains(explorerQuery, true) || c.type.contains(explorerQuery, true) || c.intentFilters.any { f -> (f.actions + f.categories + f.deepLinks).any { it.contains(explorerQuery, true) } } }.forEach { component ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Text("${component.type} • ${component.name}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Text("exported=${component.exported?.toString() ?: "غير محدد في الملف"} • permission=${component.permission ?: "لا يوجد"}", color = Muted, fontSize = 10.sp)
+                        component.intentFilters.forEachIndexed { index, filter ->
+                            Text("Intent Filter ${index + 1} • actions: ${filter.actions.joinToString().ifBlank { "—" }} • categories: ${filter.categories.joinToString().ifBlank { "—" }}", color = BlueGrey, fontSize = 10.sp)
+                            filter.deepLinks.filter { explorerQuery.isBlank() || it.contains(explorerQuery, true) }.forEach { Text("Deep link • $it", color = Color(0xFF8FE0A7), fontSize = 10.sp) }
+                        }
+                    }
+                }
+                if (manifest.metadata.isNotEmpty()) {
+                    Text("Application Metadata", color = BlueGrey, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                    manifest.metadata.filter { explorerQuery.isBlank() || it.key.contains(explorerQuery, true) || it.value.contains(explorerQuery, true) }.forEach { (key, value) -> Text("$key = $value", color = Muted, fontSize = 10.sp) }
+                }
+            }
+
+            HorizontalDivider(color = Color(0xFF303744)); Text("Native Libraries • ELF inventory", color = Silver, fontWeight = FontWeight.SemiBold)
+            r.advanced?.nativeLibraries.orEmpty().filter { explorerQuery.isBlank() || it.path.contains(explorerQuery, true) || it.abi.orEmpty().contains(explorerQuery, true) }.forEach { lib ->
+                Text("${lib.path} • ABI ${lib.abi ?: "غير معروف"} • ${if (lib.validElf) "ELF${if (lib.elfClass == 2) "64" else "32"}, machine=${lib.machine}" else "ترويسة ELF غير صالحة"}", color = if (lib.validElf) Muted else Color(0xFFFFA0A0), fontSize = 10.sp)
+            }
+            HorizontalDivider(color = Color(0xFF303744)); Text("Resources & Assets • جرد الأرشيف", color = Silver, fontWeight = FontWeight.SemiBold)
+            OutlinedTextField(value = explorerQuery, onValueChange = { explorerQuery = it.take(120) }, label = { Text("بحث في Manifest / الموارد / المكتبات") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            r.advanced?.resourceGroups.orEmpty().forEach { (category, paths) ->
+                val matches = paths.filter { explorerQuery.isBlank() || it.contains(explorerQuery, true) }
+                if (matches.isNotEmpty()) {
+                    Text("$category (${paths.size})", color = BlueGrey, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                    matches.take(120).forEach { Text(it, color = Muted, fontSize = 10.sp) }
+                    if (matches.size > 120) Text("تم إظهار 120 من ${matches.size} نتيجة ضمن هذه الفئة", color = Muted, fontSize = 10.sp)
+                }
+            }
+            Text("ملاحظة: الموارد هنا أسماء ومسارات داخل ZIP فقط؛ لا يعني ذلك فك resources.arsc أو XML ثنائي للموارد.", color = Muted, fontSize = 10.sp)
         }
     }
 }

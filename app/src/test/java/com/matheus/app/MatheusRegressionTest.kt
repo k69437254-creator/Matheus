@@ -21,6 +21,78 @@ class MatheusRegressionTest {
     }
     private fun text(value: String) = value.toByteArray(Charsets.ISO_8859_1)
 
+    /** Project-owned binary AXML fixture: string pool, start/end-element and typed string attributes. */
+    private fun binaryManifestFixture(): ByteArray {
+        val values = listOf("http://schemas.android.com/apk/res/android", "manifest", "package", "com.example.fixture", "versionCode", "7", "versionName", "Demo", "uses-sdk", "minSdkVersion", "26", "targetSdkVersion", "35", "uses-permission", "name", "android.permission.INTERNET", "application", "activity", ".MainActivity", "exported", "true", "intent-filter", "action", "android.intent.action.VIEW", "category", "android.intent.category.BROWSABLE", "data", "scheme", "https", "host", "example.test", "path", "/open", "meta-data", "com.example.flag", "value", "enabled")
+        val ids = values.withIndex().associate { it.value to it.index }
+        val data = java.io.ByteArrayOutputStream(); val offsets = mutableListOf<Int>()
+        values.forEach { value -> val bytes = value.toByteArray(Charsets.UTF_8); offsets += data.size(); data.write(value.length); data.write(bytes.size); data.write(bytes); data.write(0) }
+        val poolBytes = data.toByteArray()
+        val pool = java.nio.ByteBuffer.allocate(28 + values.size * 4 + poolBytes.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        pool.putShort(1.toShort()); pool.putShort(28.toShort()); pool.putInt(pool.capacity()); pool.putInt(values.size); pool.putInt(0); pool.putInt(0x100); pool.putInt(28 + values.size * 4); pool.putInt(0)
+        offsets.forEach { pool.putInt(it) }; pool.put(poolBytes)
+        val androidNs = values[0]
+        fun start(tag: String, attrs: List<Triple<String?, String, String>> = emptyList()): ByteArray {
+            val size = 36 + attrs.size * 20
+            return java.nio.ByteBuffer.allocate(size).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+                putShort(0x0102.toShort()); putShort(16.toShort()); putInt(size); putInt(1); putInt(-1); putInt(-1); putInt(ids.getValue(tag))
+                putShort(20); putShort(20); putShort(attrs.size.toShort()); putShort(0); putShort(0); putShort(0)
+                attrs.forEach { (ns, name, value) ->
+                    putInt(ns?.let(ids::getValue) ?: -1); putInt(ids.getValue(name)); putInt(ids.getValue(value))
+                    putShort(8.toShort()); put(0.toByte()); put(0x03.toByte()); putInt(ids.getValue(value))
+                }
+            }.array()
+        }
+        fun end(tag: String): ByteArray = java.nio.ByteBuffer.allocate(24).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(0x0103.toShort()); putShort(16.toShort()); putInt(24); putInt(1); putInt(-1); putInt(-1); putInt(ids.getValue(tag))
+        }.array()
+        val body = listOf(
+            start("manifest", listOf(Triple(null, "package", "com.example.fixture"), Triple(androidNs, "versionCode", "7"), Triple(androidNs, "versionName", "Demo"))),
+            start("uses-sdk", listOf(Triple(androidNs, "minSdkVersion", "26"), Triple(androidNs, "targetSdkVersion", "35"))), end("uses-sdk"),
+            start("uses-permission", listOf(Triple(androidNs, "name", "android.permission.INTERNET"))), end("uses-permission"),
+            start("application"),
+            start("activity", listOf(Triple(androidNs, "name", ".MainActivity"), Triple(androidNs, "exported", "true"))),
+            start("intent-filter"), start("action", listOf(Triple(androidNs, "name", "android.intent.action.VIEW"))), end("action"),
+            start("category", listOf(Triple(androidNs, "name", "android.intent.category.BROWSABLE"))), end("category"),
+            start("data", listOf(Triple(androidNs, "scheme", "https"), Triple(androidNs, "host", "example.test"), Triple(androidNs, "path", "/open"))), end("data"),
+            end("intent-filter"), end("activity"),
+            start("meta-data", listOf(Triple(androidNs, "name", "com.example.flag"), Triple(androidNs, "value", "enabled"))), end("meta-data"),
+            end("application"), end("manifest")
+        ).fold(java.io.ByteArrayOutputStream()) { out, chunk -> out.apply { write(chunk) } }.toByteArray()
+        val total = 8 + pool.capacity() + body.size
+        return java.nio.ByteBuffer.allocate(total).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(3.toShort()); putShort(8.toShort()); putInt(total); put(pool.array()); put(body)
+        }.array()
+    }
+
+    @Test fun binaryManifestFixtureDecodesPackageComponentsFiltersAndMetadata() {
+        val manifest = com.matheus.app.apk.BinaryAndroidManifestParser.parse(binaryManifestFixture())
+        assertEquals("com.example.fixture", manifest.packageName); assertEquals("7", manifest.versionCode); assertEquals("Demo", manifest.versionName)
+        assertEquals("26", manifest.minSdk); assertEquals("35", manifest.targetSdk)
+        assertEquals(listOf("android.permission.INTERNET"), manifest.permissions)
+        val activity = manifest.components.single()
+        assertEquals("com.example.fixture.MainActivity", activity.name); assertEquals(true, activity.exported)
+        val filter = activity.intentFilters.single()
+        assertEquals(listOf("android.intent.action.VIEW"), filter.actions)
+        assertEquals(listOf("android.intent.category.BROWSABLE"), filter.categories)
+        assertEquals(listOf("https://example.test/open"), filter.deepLinks)
+        assertEquals("enabled", manifest.metadata["com.example.flag"])
+    }
+
+    @Test fun apkInspectorIntegratesBinaryManifestAndCategorizedArchiveResources() {
+        val apk = zip(
+            "AndroidManifest.xml" to binaryManifestFixture(), "classes.dex" to text("dex fixture"),
+            "res/layout/main.xml" to text("compiled xml path"), "res/values/strings.xml" to text("strings path"),
+            "res/drawable/logo.png" to byteArrayOf(1, 2, 3), "assets/config.json" to text("{}")
+        )
+        val inventory = com.matheus.app.apk.AdvancedApkInspector().analyze(apk).getOrThrow()
+        assertEquals("com.example.fixture", inventory.manifest?.packageName)
+        assertTrue(inventory.evidence.any { it.kind == EvidenceKind.PERMISSION && it.value == "android.permission.INTERNET" })
+        assertEquals(listOf("res/layout/main.xml"), inventory.resourceGroups["Layouts"])
+        assertEquals(listOf("res/values/strings.xml"), inventory.resourceGroups["Strings"])
+        assertEquals(listOf("assets/config.json"), inventory.resourceGroups["Assets"])
+    }
+
     @Test fun cryptoDoesNotConfuseGenericDigestOrShaAlgorithms() {
         val f = zip("classes.dex" to text("Ljava/security/MessageDigest; getInstance runtime choice"), "classes2.dex" to text("MessageDigest.getInstance(\"SHA-256\") SHA-1"))
         val r = CryptoLab().analyze(f).getOrThrow()
