@@ -121,11 +121,16 @@ jobs:
           disable-animations: true
           script: |
             set +e
+            mkdir -p app/build/outputs/androidTest-results/diagnostics
+            adb devices -l > app/build/outputs/androidTest-results/diagnostics/adb-devices-before.txt 2>&1 || true
+            adb logcat -b main -b system -b crash -v threadtime > app/build/outputs/androidTest-results/diagnostics/logcat-stream.txt 2>&1 &
+            logcat_pid=$!
+            sleep 2
             gradle --no-daemon connectedDebugAndroidTest
             test_status=$?
-            mkdir -p app/build/outputs/androidTest-results/diagnostics
-            adb devices -l > app/build/outputs/androidTest-results/diagnostics/adb-devices.txt 2>&1 || true
-            timeout 60s adb logcat -b main -b system -b crash -d -t 5000 -v threadtime > app/build/outputs/androidTest-results/diagnostics/logcat.txt 2>&1 || true
+            kill "$logcat_pid" 2>/dev/null || true
+            wait "$logcat_pid" 2>/dev/null || true
+            adb logcat -b main -b system -b crash -d -t 5000 -v threadtime >> app/build/outputs/androidTest-results/diagnostics/logcat-stream.txt 2>&1 || true
             exit "$test_status"
 
       - name: Upload Android instrumentation results
