@@ -107,7 +107,7 @@ object BinaryAndroidManifestParser {
                 END_ELEMENT -> {
                     if (tags.isNotEmpty()) {
                         val ended = tags.removeLast()
-                        if (ended in setOf("activity", "activity-alias", "service", "receiver", "provider")) currentComponent = components.lastIndex.takeIf { it >= 0 }
+                        if (ended in setOf("activity", "activity-alias", "service", "receiver", "provider")) currentComponent = -1
                         if (ended == "intent-filter") currentFilter = -1
                         if (ended == "application") appDepth = -1
                     }
