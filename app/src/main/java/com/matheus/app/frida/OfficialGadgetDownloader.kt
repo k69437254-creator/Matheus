@@ -43,7 +43,7 @@ object OfficialGadgetDownloader {
     }
 
     fun downloadLatest(abi: String, destination: File, cancel: () -> Boolean = { false }, progress: (downloaded: Long, total: Long) -> Unit = { _, _ -> }): Result {
-        val metadata = httpBytes(URL(RELEASE_API), MAX_METADATA_BYTES, cancel, {})
+        val metadata = httpBytes(URL(RELEASE_API), MAX_METADATA_BYTES, cancel) { _, _ -> }
         val asset = selectAsset(String(metadata, Charsets.UTF_8), abi)
         val parent = destination.parentFile ?: throw IOException("Destination has no parent")
         require(parent.exists() || parent.mkdirs()) { "Unable to create Gadget directory" }
