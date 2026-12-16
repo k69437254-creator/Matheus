@@ -7,86 +7,140 @@ adb devices -l > "$diag/adb-devices-before.txt" 2>&1
 
 device=""
 sdk=""
-for attempt in $(seq 1 30); do
+preflight_reason=""
+stable_checks=0
+for attempt in $(seq 1 180); do
     candidate=$(adb devices | awk '$2 == "device" {print $1; exit}')
-    if [ -n "$candidate" ]; then
-        candidate_sdk=$(adb -s "$candidate" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' | tr -d '\n')
-        if [ "$candidate_sdk" = "30" ]; then
+    if [ -z "$candidate" ]; then
+        preflight_reason="no adb device"
+        stable_checks=0
+        sleep 2
+        continue
+    fi
+    candidate_sdk=$(adb -s "$candidate" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' | tr -d '\n')
+    boot_completed=$(adb -s "$candidate" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' | tr -d '\n')
+    package_manager=$(adb -s "$candidate" shell cmd package list packages 2>/dev/null)
+    package_manager_status=$?
+    android_package=$(adb -s "$candidate" shell pm path android 2>/dev/null)
+    android_package_status=$?
+    device_state=$(adb -s "$candidate" get-state 2>/dev/null | tr -d '\r' | tr -d '\n')
+    if [ "$candidate_sdk" = "30" ] && [ "$boot_completed" = "1" ] && \
+       [ "$package_manager_status" -eq 0 ] && [ -n "$package_manager" ] && \
+       [ "$android_package_status" -eq 0 ] && [ -n "$android_package" ] && \
+       [ "$device_state" = "device" ]; then
+        stable_checks=$((stable_checks + 1))
+        preflight_reason="boot_completed=1 package_manager=ready sdk=30 stable_checks=$stable_checks"
+        if [ "$stable_checks" -ge 3 ]; then
             device="$candidate"
             sdk="$candidate_sdk"
             break
         fi
+    else
+        stable_checks=0
+        preflight_reason="sdk=$candidate_sdk boot_completed=$boot_completed package_manager_status=$package_manager_status android_package_status=$android_package_status device_state=$device_state"
     fi
     sleep 2
 done
-printf 'device=%s\napi_level=%s\n' "$device" "$sdk" > "$diag/device-readiness.txt"
+{
+    printf 'device=%s\napi_level=%s\n' "$device" "$sdk"
+    printf 'preflight_reason=%s\n' "$preflight_reason"
+    printf 'stable_checks=%s\n' "$stable_checks"
+} > "$diag/device-readiness.txt"
 
 if [ -z "$device" ]; then
-    echo 'ADB preflight failed: no responsive API 30 device was available after 60 seconds.' | tee "$diag/preflight-failure.txt"
+    echo "ADB preflight failed after 360 seconds: $preflight_reason" | tee "$diag/preflight-failure.txt"
     test_status=42
 else
     adb -s "$device" shell getprop > "$diag/getprop.txt" 2>&1
     adb -s "$device" shell cat /proc/meminfo > "$diag/meminfo-before.txt" 2>&1
     adb -s "$device" shell cat /proc/cpuinfo > "$diag/cpuinfo.txt" 2>&1
     adb -s "$device" shell settings put secure location_mode 0 > "$diag/location-disabled.txt" 2>&1
-    adb -s "$device" logcat -c
-    adb -s "$device" logcat -b main -b system -b crash -v threadtime > "$diag/logcat-stream.txt" 2>&1 &
-    logcat_pid=$!
-    sleep 2
-    gradle --no-daemon --max-workers=1 connectedDebugAndroidTest > "$diag/gradle-instrumentation.log" 2>&1
-    test_status=$?
-    cat "$diag/gradle-instrumentation.log"
-    adb -s "$device" shell cat /proc/meminfo > "$diag/meminfo-after.txt" 2>&1
-    adb -s "$device" shell dumpsys activity processes > "$diag/activity-processes.txt" 2>&1
-    adb -s "$device" shell dumpsys cpuinfo > "$diag/cpuinfo-after.txt" 2>&1
-    adb -s "$device" logcat -b main -b system -b crash -d -t 12000 -v threadtime > "$diag/logcat-final.txt" 2>&1
-    adb -s "$device" shell ls -l /data/anr > "$diag/anr-files.txt" 2>&1
-    adb -s "$device" pull /data/anr "$diag/anr" > "$diag/anr-pull.txt" 2>&1
-    kill "$logcat_pid" 2>/dev/null
-    wait "$logcat_pid" 2>/dev/null
+    app_apk="app/build/outputs/apk/debug/app-debug.apk"
+    test_apk="app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+    adb -s "$device" install -r -g "$app_apk" > "$diag/preflight-install-app.txt" 2>&1
+    app_install_status=$?
+    adb -s "$device" install -r -g "$test_apk" > "$diag/preflight-install-test.txt" 2>&1
+    test_install_status=$?
+    printf 'app_install_status=%s\ntest_install_status=%s\n' "$app_install_status" "$test_install_status" > "$diag/preflight-install-status.txt"
+    if [ "$app_install_status" -ne 0 ] || [ "$test_install_status" -ne 0 ]; then
+        echo 'ADB preflight failed: Package Manager could not install the built APKs.' | tee "$diag/preflight-failure.txt"
+        test_status=43
+    else
+        adb -s "$device" shell getprop sys.boot_completed > "$diag/post-install-boot-completed.txt" 2>&1
+        adb -s "$device" shell cmd package list packages > "$diag/post-install-packages.txt" 2>&1
+        adb -s "$device" get-state > "$diag/post-install-adb-state.txt" 2>&1
+        adb -s "$device" logcat -c
+        adb -s "$device" logcat -b main -b system -b crash -v threadtime > "$diag/logcat-stream.txt" 2>&1 &
+        logcat_pid=$!
+        sleep 2
+        gradle --no-daemon --max-workers=1 connectedDebugAndroidTest > "$diag/gradle-instrumentation.log" 2>&1
+        test_status=$?
+        cat "$diag/gradle-instrumentation.log"
+        adb -s "$device" shell cat /proc/meminfo > "$diag/meminfo-after.txt" 2>&1
+        adb -s "$device" shell dumpsys activity processes > "$diag/activity-processes.txt" 2>&1
+        adb -s "$device" shell dumpsys cpuinfo > "$diag/cpuinfo-after.txt" 2>&1
+        adb -s "$device" logcat -b main -b system -b crash -d -t 12000 -v threadtime > "$diag/logcat-final.txt" 2>&1
+        adb -s "$device" shell ls -l /data/anr > "$diag/anr-files.txt" 2>&1
+        adb -s "$device" pull /data/anr "$diag/anr" > "$diag/anr-pull.txt" 2>&1
+        adb -s "$device" bugreport "$diag/bugreport" > "$diag/bugreport.txt" 2>&1
+        kill "$logcat_pid" 2>/dev/null
+        wait "$logcat_pid" 2>/dev/null
+    fi
 fi
 
-python3 - "$diag" "$test_status" <<'PY'
+python3 - "$diag" "${test_status:-42}" <<'PY'
 import glob, os, sys
 
 diag, status = sys.argv[1], int(sys.argv[2])
+def read(path):
+    try:
+        with open(path, errors='replace') as f: return f.read()
+    except OSError: return ''
+
 candidates = glob.glob('app/build/outputs/androidTest-results/connected/**/*.xml', recursive=True)
-text = '\n'.join(open(p, errors='replace').read() for p in candidates if os.path.isfile(p))
-logs = '\n'.join(open(p, errors='replace').read() for p in glob.glob(os.path.join(diag, 'logcat-*.txt')) if os.path.isfile(p))
-started = 'TEST_METHOD_STARTED' in logs or 'TEST_METHOD_STARTED' in text
-gadget_started = 'CALLING_GADGET_START' in logs or 'CALLING_GADGET_START' in text
-gadget_returned = 'GADGET_START_RETURNED' in logs or 'GADGET_START_RETURNED' in text
-system_watchdog = 'WATCHDOG KILLING SYSTEM PROCESS' in logs
-gradle_log = open(os.path.join(diag, 'gradle-instrumentation.log'), errors='replace').read() if os.path.isfile(os.path.join(diag, 'gradle-instrumentation.log')) else ''
+text = '\n'.join(read(p) for p in candidates)
+logs = '\n'.join(read(p) for p in glob.glob(os.path.join(diag, 'logcat-*.txt')))
+gradle_log = read(os.path.join(diag, 'gradle-instrumentation.log'))
+all_text = gradle_log + '\n' + logs + '\n' + text
+started = 'TEST_METHOD_STARTED' in all_text
+gadget_started = 'CALLING_GADGET_START' in all_text
+gadget_returned = 'GADGET_START_RETURNED' in all_text
+system_watchdog = any(x in all_text for x in ('WATCHDOG KILLING SYSTEM PROCESS', 'Watchdog: *** WATCHDOG KILLING SYSTEM PROCESS'))
+system_server_crash = 'system_server' in all_text and any(x in all_text for x in ('FATAL EXCEPTION', 'Fatal signal', 'Process: system_server'))
 dependency_failure = any(marker in gradle_log for marker in ('Could not resolve ', 'No cached version of ', 'Could not find ', 'Could not GET '))
+api_level_one = 'API level=1' in all_text or 'API level = 1' in all_text
+split_install_failure = any(marker in all_text for marker in ('Cannot install split APKs', 'Failed to install split APK(s)', 'Failed to install split APKs'))
+emulator_console_failure = 'Failed to start Emulator console' in all_text
+shell_unresponsive = any(marker in all_text for marker in ('ShellCommandUnresponsiveException', 'Unknown API Level', 'No compatible devices connected'))
+adb_unstable = any(marker in all_text for marker in ('device offline', 'device unauthorized', 'transport error', 'cannot connect to daemon'))
 preflight_failure = os.path.isfile(os.path.join(diag, 'preflight-failure.txt'))
-shell_unresponsive = 'ShellCommandUnresponsiveException' in gradle_log or 'Unknown API Level' in gradle_log or 'No compatible devices connected' in gradle_log
 if status == 0 and started and gadget_started and gadget_returned:
-    category = 'LIVE_GADGET_TEST_PASSED'
-    detail = 'Test method started; native Gadget start was invoked and returned. Inspect JUnit for JavaScript event assertions.'
+    category, detail = 'LIVE_GADGET_TEST_PASSED', 'Test method started; native Gadget start was invoked and returned. Inspect JUnit for JavaScript, reload, and stop assertions.'
 elif system_watchdog:
-    category = 'EMULATOR_SYSTEM_SERVER_WATCHDOG_FAILURE'
-    detail = 'Android system_server was killed by its watchdog before the Gadget test method started; this run does not test Gadget.'
-elif dependency_failure:
-    category = 'GRADLE_DEPENDENCY_RESOLUTION_FAILURE'
-    detail = 'Gradle could not resolve/download a required dependency before the test method started; this run does not test Gadget.'
-elif preflight_failure:
-    category = 'ADB_OR_EMULATOR_READINESS_FAILURE'
-    detail = 'ADB did not expose a responsive API 30 device after the preflight timeout; Gradle instrumentation was not started.'
+    category, detail = 'EMULATOR_SYSTEM_SERVER_WATCHDOG_FAILURE', 'Android system_server was killed by its watchdog before the Gadget test method started.'
+elif system_server_crash:
+    category, detail = 'EMULATOR_SYSTEM_SERVER_CRASH', 'The logs contain a system_server crash before the Gadget test method started.'
+elif api_level_one or split_install_failure:
+    category, detail = 'DDMLIB_DEVICE_API_MISMATCH_INSTALL_FAILURE', 'ddmlib reported API level=1 or failed split APK installation while ADB preflight reported API 30.'
+elif emulator_console_failure:
+    category, detail = 'EMULATOR_CONSOLE_START_FAILURE', 'The emulator console failed to start; instrumentation did not reach the test method.'
 elif shell_unresponsive:
-    category = 'ADB_OR_EMULATOR_READINESS_FAILURE'
-    detail = 'The emulator became unresponsive to ddmlib shell/property queries before the test method started; this run does not test Gadget.'
+    category, detail = 'ADB_OR_EMULATOR_READINESS_FAILURE', 'The emulator became unresponsive to ddmlib shell/property queries before the test method started.'
+elif adb_unstable:
+    category, detail = 'ADB_TRANSPORT_INSTABILITY', 'ADB reported an offline, unauthorized, or transport-level failure.'
+elif dependency_failure:
+    category, detail = 'GRADLE_DEPENDENCY_RESOLUTION_FAILURE', 'Gradle could not resolve or download a required dependency.'
+elif preflight_failure:
+    category, detail = 'ADB_OR_EMULATOR_READINESS_FAILURE', 'The strengthened boot, Package Manager, or APK-install preflight failed.'
 elif not started:
-    category = 'EMULATOR_OR_INSTRUMENTATION_STARTUP_FAILURE'
-    detail = 'TEST_METHOD_STARTED was not observed. This run does not test Gadget and is not a code-level Gadget failure.'
+    category, detail = 'EMULATOR_OR_INSTRUMENTATION_STARTUP_FAILURE', 'TEST_METHOD_STARTED was not observed.'
 else:
-    category = 'INSTRUMENTATION_OR_GADGET_CODE_FAILURE'
-    detail = 'The test method started; inspect JUnit and logcat to locate the code/Gadget failure.'
-with open(os.path.join(diag, 'classification.txt'), 'w') as f:
-    f.write(f'category={category}\nexit_code={status}\ntest_method_started={started}\ngadget_start_invoked={gadget_started}\ngadget_start_returned={gadget_returned}\nsystem_server_watchdog={system_watchdog}\ngradle_dependency_failure={dependency_failure}\n{detail}\n')
-with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
-    f.write('## Android instrumentation classification\n\n')
-    f.write(f'- Category: **{category}**\n- Exit code: `{status}`\n- `TEST_METHOD_STARTED`: `{started}`\n- `CALLING_GADGET_START`: `{gadget_started}`\n- `GADGET_START_RETURNED`: `{gadget_returned}`\n- system_server watchdog: `{system_watchdog}`\n- Gradle dependency failure: `{dependency_failure}`\n\n{detail}\n')
-print(open(os.path.join(diag, 'classification.txt')).read())
+    category, detail = 'INSTRUMENTATION_OR_GADGET_CODE_FAILURE', 'The test method started; inspect JUnit and logcat to locate the code or Gadget failure.'
+out = [f'category={category}', f'exit_code={status}', f'test_method_started={started}', f'gadget_start_invoked={gadget_started}', f'gadget_start_returned={gadget_returned}', f'system_server_watchdog={system_watchdog}', f'system_server_crash={system_server_crash}', f'api_level_one={api_level_one}', f'split_install_failure={split_install_failure}', f'emulator_console_failure={emulator_console_failure}', f'shell_unresponsive={shell_unresponsive}', f'adb_unstable={adb_unstable}', f'gradle_dependency_failure={dependency_failure}', detail + '\n']
+with open(os.path.join(diag, 'classification.txt'), 'w') as f: f.write('\n'.join(out))
+summary = os.environ.get('GITHUB_STEP_SUMMARY')
+if summary:
+    with open(summary, 'a') as f: f.write('## Android instrumentation classification\n\n' + '\n'.join('- ' + x for x in out[:-1]) + '\n\n' + detail + '\n')
+print('\n'.join(out))
 PY
-exit "$test_status"
+exit "${test_status:-42}"
