@@ -1,6 +1,7 @@
 package com.matheus.app.apk
 
 import com.matheus.app.core.*
+import com.matheus.app.playlist.PlaylistInspector
 import java.io.File
 import java.security.MessageDigest
 import java.util.zip.ZipFile
@@ -11,10 +12,16 @@ data class ApkInventory(
     val evidence: List<Evidence>, val findings: List<Finding>, val warnings: List<String>,
     val manifest: BinaryAndroidManifestParser.ManifestInfo? = null,
     val resourceGroups: Map<String, List<String>> = emptyMap(),
-    val dexIndexes: List<DexExplorer.DexFileIndex> = emptyList()
+    val dexIndexes: List<DexExplorer.DexFileIndex> = emptyList(),
+    val playlistDocuments: List<PlaylistInspector.Document> = emptyList()
 )
 data class NativeLibrary(val path: String, val abi: String?, val elfClass: Int?, val machine: Int?, val validElf: Boolean)
-data class ApkInspectOptions(val maxDexBytes: Int = DexExplorer.DEFAULT_MAX_DEX_BYTES, val maxEntries: Int = 20_000, val maxManifestBytes: Int = 8 * 1024 * 1024)
+data class ApkInspectOptions(
+    val maxDexBytes: Int = DexExplorer.DEFAULT_MAX_DEX_BYTES,
+    val maxEntries: Int = 20_000,
+    val maxManifestBytes: Int = 8 * 1024 * 1024,
+    val maxPlaylistBytes: Int = 32 * 1024 * 1024
+)
 
 class AdvancedApkInspector(private val options: ApkInspectOptions = ApkInspectOptions()) : AnalysisEngine<File, ApkInventory> {
     override val id = EngineId.APK
@@ -24,6 +31,7 @@ class AdvancedApkInspector(private val options: ApkInspectOptions = ApkInspectOp
         val ev = mutableListOf(Evidence(engine = id, kind = EvidenceKind.FILE_HASH, source = input.name, value = hash, confidence = Confidence.CONFIRMED))
         val dex = mutableListOf<String>(); val dexIndexes = mutableListOf<DexExplorer.DexFileIndex>()
         val libs = mutableListOf<NativeLibrary>(); val resources = mutableListOf<String>(); val warnings = mutableListOf<String>()
+        val playlists = mutableListOf<PlaylistInspector.Document>()
         var manifest: BinaryAndroidManifestParser.ManifestInfo? = null
         val groups = linkedMapOf("XML" to mutableListOf<String>(), "Images" to mutableListOf<String>(), "Assets" to mutableListOf<String>(), "Strings" to mutableListOf<String>(), "Layouts" to mutableListOf<String>(), "Other resources" to mutableListOf<String>())
         ZipFile(input).use { zip ->
@@ -73,13 +81,26 @@ class AdvancedApkInspector(private val options: ApkInspectOptions = ApkInspectOp
                     resources += name
                     groups.getValue(resourceCategory(name)) += name
                 }
+                val extension = name.substringAfterLast('.', "").lowercase()
+                if (extension in setOf("m3u", "m3u8", "m3um")) {
+                    if (entry.size > options.maxPlaylistBytes) {
+                        warnings += "تجاوزت قائمة التشغيل $name حد القراءة (${options.maxPlaylistBytes} بايت)؛ لم تُعرض كاملة"
+                    } else {
+                        val bytes = zip.getInputStream(entry).use { it.readNBytes(options.maxPlaylistBytes + 1) }
+                        if (bytes.size > options.maxPlaylistBytes) {
+                            warnings += "تجاوزت قائمة التشغيل $name حد القراءة؛ لم تُعرض كاملة"
+                        } else PlaylistInspector.inspect(name, bytes)
+                            .onSuccess { playlists += it }
+                            .onFailure { warnings += "تعذر فحص قائمة التشغيل $name: ${it.message ?: it.javaClass.simpleName}" }
+                    }
+                }
             }
         }
         if (manifest == null && warnings.none { it.startsWith("تعذر فك") || it.startsWith("تجاوز AndroidManifest") }) warnings += "لم يُعثر على AndroidManifest.xml في APK"
         val findings = mutableListOf<Finding>()
         if (dex.isEmpty()) findings += Finding(engine = id, ruleId = "APK_NO_DEX", title = "لا توجد ملفات DEX", description = "لم يُعثر على classes.dex في الأرشيف.", confidence = Confidence.CONFIRMED)
         if (libs.any { !it.validElf }) findings += Finding(engine = id, ruleId = "APK_INVALID_ELF", title = "مكتبة Native غير ELF", description = "توجد مكتبة .so لا يبدأ محتواها بترويسة ELF.", severity = Severity.MEDIUM, confidence = Confidence.CONFIRMED)
-        ApkInventory(input.name, input.length(), hash, dex.sorted(), libs.sortedBy { it.path }, resources.sorted(), ev, findings, warnings, manifest, groups.mapValues { it.value.sorted() }.filterValues { it.isNotEmpty() }, dexIndexes)
+        ApkInventory(input.name, input.length(), hash, dex.sorted(), libs.sortedBy { it.path }, resources.sorted(), ev, findings, warnings, manifest, groups.mapValues { it.value.sorted() }.filterValues { it.isNotEmpty() }, dexIndexes, playlists)
     }
     private fun resourceCategory(path: String): String = when {
         path.startsWith("assets/") -> "Assets"

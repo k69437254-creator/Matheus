@@ -98,7 +98,8 @@ class MatheusRegressionTest {
         val apk = zip(
             "AndroidManifest.xml" to binaryManifestFixture(), "classes.dex" to dexFixture(), "classes2.dex" to dexFixture(),
             "res/layout/main.xml" to text("compiled xml path"), "res/values/strings.xml" to text("strings path"),
-            "res/drawable/logo.png" to byteArrayOf(1, 2, 3), "assets/config.json" to text("{}")
+            "res/drawable/logo.png" to byteArrayOf(1, 2, 3), "assets/config.json" to text("{}"),
+            "assets/channels.m3u8" to text("#EXTM3U\n#EXTINF:-1,Demo\nhttps://stream.example/live?token=full-value\nhttps://stream.example/live?token=full-value\n")
         )
         val inventory = com.matheus.app.apk.AdvancedApkInspector().analyze(apk).getOrThrow()
         assertEquals("com.example.fixture", inventory.manifest?.packageName)
@@ -109,6 +110,9 @@ class MatheusRegressionTest {
         assertEquals(listOf("res/layout/main.xml"), inventory.resourceGroups["Layouts"])
         assertEquals(listOf("res/values/strings.xml"), inventory.resourceGroups["Strings"])
         assertEquals(listOf("assets/config.json"), inventory.resourceGroups["Assets"])
+        assertEquals(1, inventory.playlistDocuments.size)
+        assertEquals(2, inventory.playlistDocuments.single().entries.size)
+        assertTrue(inventory.playlistDocuments.single().originalText.contains("token=full-value"))
     }
 
     @Test fun cryptoDoesNotConfuseGenericDigestOrShaAlgorithms() {

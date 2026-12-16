@@ -443,6 +443,20 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                     matches.forEach { Text(it, color = Muted, fontSize = 10.sp) }
                 }
             }
+            val playlists = r.advanced?.playlistDocuments.orEmpty()
+            if (playlists.isNotEmpty()) {
+                HorizontalDivider(color = Color(0xFF303744)); Text("Stream & Playlist Inspector", color = Silver, fontWeight = FontWeight.SemiBold)
+                playlists.filter { explorerQuery.isBlank() || it.source.contains(explorerQuery, true) || it.originalText.contains(explorerQuery, true) }.forEach { playlist ->
+                    Text("${playlist.source} • ${playlist.encoding} • ${playlist.originalBytes.size} bytes • ${playlist.entries.size} URLs", color = BlueGrey, fontWeight = FontWeight.Medium, fontSize = 11.sp)
+                    playlist.warnings.forEach { Text("تحذير: $it", color = Color(0xFFFFD08A), fontSize = 10.sp) }
+                    playlist.entries.forEach { entry ->
+                        Text("السطر ${entry.lineNumber} • offset ${entry.byteOffset} • ${entry.url ?: "بدون URL"}", color = Color(0xFF8FE0A7), fontSize = 10.sp)
+                    }
+                    Surface(color = Color(0xFF0B0E13), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(playlist.originalText, color = Color(0xFFD5DFEA), fontSize = 9.sp, lineHeight = 13.sp, modifier = Modifier.padding(10.dp))
+                    }
+                }
+            }
             Text("ملاحظة: الموارد هنا أسماء ومسارات داخل ZIP فقط؛ لا يعني ذلك فك resources.arsc أو XML ثنائي للموارد.", color = Muted, fontSize = 10.sp)
         }
     }
