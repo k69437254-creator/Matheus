@@ -14,12 +14,15 @@ import android.content.Context
 class LocalGadgetInstrumentationTest {
     @Test
     fun loadsNativeGadgetAndPersistsJavaScriptEventInAppProcess() {
+        android.util.Log.i("MatheusGadgetTest", "TEST_METHOD_STARTED")
         val context = ApplicationProvider.getApplicationContext<Context>()
         val runtime = LocalGadgetRuntime(context)
         runtime.clearEvents()
         val source = "Matheus.emit('android-instrumentation', 'GADGET_JS_EXECUTED_IN_MATHEUS');"
 
+        android.util.Log.i("MatheusGadgetTest", "CALLING_GADGET_START")
         val start = runtime.start("android-instrumentation", source)
+        android.util.Log.i("MatheusGadgetTest", "GADGET_START_RETURNED success=${start.isSuccess}")
         assertTrue("Native Gadget failed to load: ${start.exceptionOrNull()?.message}", start.isSuccess)
         assertNotNull("No ABI was selected", start.getOrNull()?.abi)
 

@@ -121,6 +121,13 @@ jobs:
           disable-animations: true
           script: gradle --no-daemon connectedDebugAndroidTest
 
+      - name: Capture emulator logcat for instrumentation diagnostics
+        if: always()
+        run: |
+          mkdir -p app/build/outputs/androidTest-results/diagnostics
+          adb devices -l > app/build/outputs/androidTest-results/diagnostics/adb-devices.txt || true
+          adb logcat -b all -d -v threadtime > app/build/outputs/androidTest-results/diagnostics/logcat.txt || true
+
       - name: Upload Android instrumentation results
         if: always()
         uses: actions/upload-artifact@v4
@@ -129,5 +136,6 @@ jobs:
           path: |
             app/build/outputs/androidTest-results/connected/**
             app/build/reports/androidTests/connected/**
+            app/build/outputs/androidTest-results/diagnostics/**
           if-no-files-found: warn
           retention-days: 14
