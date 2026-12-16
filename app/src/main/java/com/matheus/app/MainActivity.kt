@@ -226,6 +226,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
     var events by remember { mutableStateOf(engine.localGadgetEvents()) }
     var output by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf<com.matheus.app.frida.LocalGadgetRuntime.DownloadProgress?>(null) }
 
     LaunchedEffect(engine) {
         while (true) {
@@ -256,18 +257,32 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                     Button(enabled = !busy && !status.loaded, onClick = {
                         scope.launch {
                             busy = true
-                            val result = withContext(Dispatchers.IO) { engine.downloadLocalGadget() }
-                            result.onSuccess { output = it.message; status = it; events = engine.localGadgetEvents() }
-                                .onFailure { output = it.message ?: "تعذر تنزيل Gadget الرسمي" }
-                            busy = false
+                            try {
+                                downloadProgress = null
+                                val result = withContext(Dispatchers.IO) { engine.downloadLocalGadget { progress -> downloadProgress = progress } }
+                                result.onSuccess { output = it.message; status = it; events = engine.localGadgetEvents() }
+                                    .onFailure { output = it.message ?: "تعذر تنزيل Gadget الرسمي" }
+                            } finally {
+                                busy = false
+                                downloadProgress = null
+                            }
                         }
                     }, modifier = Modifier.weight(1f)) { Text(if (busy) "جارٍ التنزيل…" else "تنزيل والتحقق") }
+                    if (busy && downloadProgress != null) {
+                        OutlinedButton(onClick = { engine.cancelLocalGadgetDownload() }, modifier = Modifier.weight(1f)) { Text("إلغاء") }
+                    }
                     OutlinedButton(onClick = {
                         val text = engine.exportLocalGadgetDiagnostics()
                         val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                         clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Matheus Frida diagnostics", text))
                         output = "تم نسخ سجل Frida التشخيصي"
                     }, modifier = Modifier.weight(1f)) { Text("نسخ التشخيص") }
+                }
+                downloadProgress?.let { progress ->
+                    val fraction = if (progress.total > 0) (progress.downloaded.toFloat() / progress.total).coerceIn(0f, 1f) else 0f
+                    val percent = (fraction * 100).toInt()
+                    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                    Text("التنزيل: $percent% • ${progress.downloaded}/${progress.total} bytes", color = Muted, fontSize = 10.sp)
                 }
             }
         }

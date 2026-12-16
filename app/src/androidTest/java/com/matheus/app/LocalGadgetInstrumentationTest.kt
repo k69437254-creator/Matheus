@@ -26,6 +26,7 @@ class LocalGadgetInstrumentationTest {
         }
         android.util.Log.i("MatheusGadgetTest", "GADGET_DOWNLOAD_RETURNED success=${download.isSuccess}")
         assertTrue("Official Gadget download/validation failed: ${download.exceptionOrNull()?.message}", download.isSuccess)
+        assertTrue("Gadget download did not reach READY", download.getOrNull()?.state == LocalGadgetRuntime.State.READY)
 
         android.util.Log.i("MatheusGadgetTest", "CALLING_GADGET_START")
         val start = runtime.start("android-instrumentation", source)
@@ -37,6 +38,7 @@ class LocalGadgetInstrumentationTest {
             "Gadget loaded but no Frida JavaScript event reached the app-owned event store",
             awaitEvent(runtime) { it.kind == "android-instrumentation" && it.message == "GADGET_JS_EXECUTED_IN_MATHEUS" }
         )
+        assertTrue("SCRIPT_RUNNING was not observed", runtime.status().state == LocalGadgetRuntime.State.SCRIPT_RUNNING)
 
         val reload = runtime.start("android-instrumentation", "Matheus.emit('android-reload', 'GADGET_SCRIPT_RELOADED');")
         assertTrue("Could not request Gadget script reload: ${reload.exceptionOrNull()?.message}", reload.isSuccess)
@@ -51,6 +53,7 @@ class LocalGadgetInstrumentationTest {
             "Gadget did not load the idle script after stop",
             awaitEvent(runtime) { it.kind == "session" && it.message.contains("سكربت خامل") }
         )
+        assertTrue("STOPPED was not observed after idle script event", runtime.status().state == LocalGadgetRuntime.State.STOPPED)
     }
 
     private fun awaitEvent(runtime: LocalGadgetRuntime, predicate: (com.matheus.app.frida.FridaEventStore.Entry) -> Boolean): Boolean {

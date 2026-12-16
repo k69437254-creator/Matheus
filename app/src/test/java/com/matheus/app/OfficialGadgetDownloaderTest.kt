@@ -2,7 +2,9 @@ package com.matheus.app
 
 import com.matheus.app.frida.OfficialGadgetDownloader
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
 
 class OfficialGadgetDownloaderTest {
     @Test fun selectsOfficialAssetForProcessAbiAndDigest() {
@@ -30,5 +32,23 @@ class OfficialGadgetDownloaderTest {
             ]}
         """.trimIndent()
         OfficialGadgetDownloader.selectAsset(json, "x86")
+    }
+
+    @Test fun validatesLittleEndianAarch64ElfHeader() {
+        val bytes = ByteArray(32)
+        bytes[0] = 0x7f; bytes[1] = 'E'.code.toByte(); bytes[2] = 'L'.code.toByte(); bytes[3] = 'F'.code.toByte()
+        bytes[4] = 2; bytes[5] = 1; bytes[16] = 3; bytes[18] = 183.toByte()
+        val header = OfficialGadgetDownloader.validateElf(Files.createTempFile("gadget", ".so").toFile().also { it.writeBytes(bytes) }, "arm64-v8a")
+        assertEquals(2, header.elfClass)
+        assertEquals(183, header.machine)
+        assertTrue(header.littleEndian)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsElfWithWrongMachineForAbi() {
+        val bytes = ByteArray(32)
+        bytes[0] = 0x7f; bytes[1] = 'E'.code.toByte(); bytes[2] = 'L'.code.toByte(); bytes[3] = 'F'.code.toByte()
+        bytes[4] = 2; bytes[5] = 1; bytes[16] = 3; bytes[18] = 3
+        OfficialGadgetDownloader.validateElf(Files.createTempFile("gadget", ".so").toFile().also { it.writeBytes(bytes) }, "x86_64")
     }
 }

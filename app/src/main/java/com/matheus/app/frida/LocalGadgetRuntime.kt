@@ -46,14 +46,14 @@ class LocalGadgetRuntime(context: Context) {
         diagnostic("download", "بدء تنزيل Frida Gadget الرسمي: abi=$abi")
         val result = OfficialGadgetDownloader.downloadLatest(abi, libraryFile, { cancelDownload.get() }) { done, total -> onProgress(DownloadProgress(done, total)) }
         downloadedVersion = result.asset.version
-        writeAtomically(metadataFile, JSONObject().put("version", result.asset.version).put("abi", abi).put("archiveSha256", result.asset.archiveSha256).put("extractedSha256", result.extractedSha256).put("url", result.asset.url).toString(2))
+        writeAtomically(metadataFile, JSONObject().put("version", result.asset.version).put("abi", abi).put("assetName", result.asset.name).put("archiveSize", result.asset.size).put("archiveSha256", result.asset.archiveSha256).put("extractedSha256", result.extractedSha256).put("extractedSize", result.bytes).put("url", result.asset.url).toString(2))
         state = State.VALIDATING
         validateGadget(abi)
         state = State.READY
         diagnostic("download", "اكتمل التنزيل والتحقق: version=${result.asset.version} archiveSha256=${result.asset.archiveSha256} extractedSha256=${result.extractedSha256}")
         status("تم تنزيل Gadget الرسمي والتحقق من الأرشيف وELF؛ لم يتم تحميله بعد.")
     }.onFailure {
-        if (state == State.DOWNLOADING) state = State.DOWNLOAD_FAILED
+        if (state == State.DOWNLOADING || state == State.VALIDATING) state = if (it.message?.contains("ABI", true) == true) State.ABI_MISMATCH else State.DOWNLOAD_FAILED
         diagnostic("failure", "فشل تنزيل/تحقق Gadget state=$state: ${it.message ?: it.javaClass.simpleName}")
     }
 
@@ -93,16 +93,24 @@ class LocalGadgetRuntime(context: Context) {
         state = State.STOPPING
         diagnostic("lifecycle", "طلب إيقاف آمن: لن يتم dlclose للمكتبة الأصلية")
         writeAtomically(scriptFile, wrapScript("Matheus.emit('session', 'تم إيقاف instrumentation وإعادة تحميل سكربت خامل');"))
+        val stopObserved = (0 until 20).any {
+            if (events().any { event -> event.kind == "session" && event.message.contains("سكربت خامل") }) true
+            else { Thread.sleep(250L); false }
+        }
+        check(stopObserved) { "لم يثبت وصول سكربت الإيقاف الخامل إلى Event Store" }
         state = State.STOPPED
         status("أُرسل سكربت خامل. تبقى المكتبة محملة حتى إغلاق العملية لتجنب عدم الاستقرار.")
     }
 
-    fun status(): Status = status(when {
+    fun status(): Status {
+        if (state == State.LOADED && events().any { it.kind == "runtime" && it.message.contains("Gadget script entered") }) state = State.SCRIPT_RUNNING
+        return status(when {
         processAbi() == null -> "ABI العملية غير مدعوم"
         gadgetLoaded.get() -> "Frida Gadget محمّل داخل عملية Matheus فقط؛ لا يوجد حقن لتطبيقات أخرى"
         !libraryFile.isFile -> "لم يتم تنزيل Gadget الرسمي بعد"
         else -> "Gadget الرسمي متحقق ومحفوظ محلياً؛ لم يُحمّل بعد"
-    })
+        })
+    }
 
     fun scripts() = scriptManager.list()
     fun saveScript(name: String, source: String) = scriptManager.save(name, source)
@@ -128,10 +136,17 @@ class LocalGadgetRuntime(context: Context) {
 
     private fun validateGadget(abi: String) {
         check(libraryFile.isFile && libraryFile.length() > 4) { state = State.INVALID_PACKAGE; "Gadget غير موجود؛ نزّل الأصل الرسمي أولاً" }
-        libraryFile.inputStream().use { input -> require(input.read() == 0x7f && input.read() == 'E'.code && input.read() == 'L'.code && input.read() == 'F'.code) { state = State.INVALID_PACKAGE; "ملف Gadget ليس ELF صالحاً" } }
         check(metadataFile.isFile && downloadedVersion != null) { state = State.INVALID_PACKAGE; "Gadget موجود بلا سجل تنزيل رسمي موثق" }
+        val metadata = runCatching { JSONObject(metadataFile.readText()) }.getOrElse { state = State.INVALID_PACKAGE; error("ملف gadget.json تالف") }
+        check(metadata.optString("abi") == abi) { state = State.ABI_MISMATCH; "ABI المحفوظ لا يطابق ABI العملية: ${metadata.optString("abi")} != $abi" }
+        check(metadata.optString("version") == downloadedVersion && metadata.optString("assetName") == OfficialGadgetDownloader.assetName(downloadedVersion!!, abi)) { state = State.INVALID_PACKAGE; "بيانات إصدار أو ABI Gadget غير متطابقة" }
+        check(OfficialGadgetDownloader.isOfficialHttpsUrl(metadata.optString("url"))) { state = State.INVALID_PACKAGE; "رابط Gadget المحفوظ غير آمن" }
+        check(metadata.optLong("extractedSize", -1L) == libraryFile.length()) { state = State.INVALID_PACKAGE; "حجم Gadget تغير بعد التحقق" }
+        val actualSha = OfficialGadgetDownloader.sha256(libraryFile)
+        check(metadata.optString("extractedSha256") == actualSha) { state = State.INVALID_PACKAGE; "SHA-256 لملف Gadget تغير؛ تم رفض التحميل" }
+        OfficialGadgetDownloader.validateElf(libraryFile, abi)
         state = State.READY
-        diagnostic("validation", "تم التحقق من Gadget: abi=$abi version=$downloadedVersion sha256=${OfficialGadgetDownloader.sha256(libraryFile)}")
+        diagnostic("validation", "تم التحقق من Gadget: abi=$abi version=$downloadedVersion sha256=$actualSha")
     }
 
     private fun diagnostic(kind: String, message: String) = FridaEventStore.record(kind, message)
