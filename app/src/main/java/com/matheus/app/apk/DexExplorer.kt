@@ -53,9 +53,10 @@ object DexExplorer {
         var instructionsSeen = 0
         for (classDef in classDefinitions.take(MAX_CLASSES)) {
             if (methodsSeen >= MAX_METHODS) { truncated = true; break }
-            val fieldLimit = minOf(classDef.fields.size, MAX_FIELDS - fieldsSeen)
-            if (fieldLimit < classDef.fields.size) truncated = true
-            val fields = classDef.fields.take(fieldLimit).map { field ->
+            val fieldDefinitions = classDef.fields.toList()
+            val fieldLimit = minOf(fieldDefinitions.size, MAX_FIELDS - fieldsSeen)
+            if (fieldLimit < fieldDefinitions.size) truncated = true
+            val fields = fieldDefinitions.take(fieldLimit).map { field ->
                 fieldsSeen++
                 DexField(field.name, field.type, field.accessFlags, "${field.type} ${field.definingClass}->${field.name}")
             }
@@ -85,8 +86,12 @@ object DexExplorer {
                                 val ref = "${reference.definingClass}->${reference.name}(${reference.parameterTypes.joinToString("")})${reference.returnType}"
                                 if (instruction.opcode.name.startsWith("invoke")) methodRefs += ref
                                 dependencies += reference.definingClass
-                                reference.parameterTypes.forEach { if (it.startsWith("L") || it.startsWith("[")) typeRefs += it }
-                                if (reference.returnType.startsWith("L") || reference.returnType.startsWith("[")) typeRefs += reference.returnType
+                                reference.parameterTypes.forEach { parameter ->
+                                    val descriptor = parameter.toString()
+                                    if (descriptor.startsWith("L") || descriptor.startsWith("[")) typeRefs.add(descriptor)
+                                }
+                                val returnType = reference.returnType.toString()
+                                if (returnType.startsWith("L") || returnType.startsWith("[")) typeRefs.add(returnType)
                             }
                             is FieldReference -> {
                                 fieldRefs += "${reference.definingClass}->${reference.name}:${reference.type}"
@@ -100,7 +105,7 @@ object DexExplorer {
                 }
                 methods += DexMethod(method.name, signature, method.accessFlags, instructionCount, methodRefs.toList(), fieldRefs.toList(), stringRefs.toList(), typeRefs.toList())
             }
-            classDef.fields.forEach { field ->
+            fieldDefinitions.forEach { field ->
                 dependencies += field.definingClass
                 if (field.type.startsWith("L") || field.type.startsWith("[")) dependencies += field.type
             }
