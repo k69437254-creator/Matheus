@@ -19,6 +19,15 @@ class OfficialGadgetDownloaderTest {
         assertEquals(64, asset.archiveSha256?.length)
     }
 
+    @Test fun pinnedAssetUsesOfficialDirectUrlAndExactArm64SizeWithoutMetadataApi() {
+        val asset = com.matheus.app.frida.OfficialGadgetDownloader.pinnedAsset("arm64-v8a")
+        assertEquals("16.7.19", asset.version)
+        assertEquals("frida-gadget-16.7.19-android-arm64.so.xz", asset.name)
+        assertEquals("https://github.com/frida/frida/releases/download/16.7.19/${asset.name}", asset.url)
+        assertEquals(7_005_552L, asset.size)
+        assertEquals(null, asset.archiveSha256)
+    }
+
     @Test fun gadgetVersionIsPinnedToBundledJavaBridgeCompatibleRelease() {
         assertEquals("16.7.19", OfficialGadgetDownloader.SUPPORTED_GADGET_VERSION)
     }

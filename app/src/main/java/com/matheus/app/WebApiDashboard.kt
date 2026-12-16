@@ -137,7 +137,7 @@ fun WebApiDashboard(modifier: Modifier = Modifier) {
                     Surface(color = WebPanel, shape = RoundedCornerShape(16.dp)) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("اكتشاف مفاتيح API والأسرار", color = WebSilver, fontWeight = FontWeight.Bold)
-                            Text("يفحص APK/ZIP وDEX وJavaScript وHTML وJSON وملفات الإعداد التي تختارها. لا يتحقق من صلاحية المفاتيح ولا يحفظ قيمها الأصلية.", color = WebMuted, fontSize = 12.sp)
+                            Text("يفحص APK/ZIP وDEX وJavaScript وHTML وJSON وملفات الإعداد التي تختارها. تُحفظ القيم الأصلية كما عُثر عليها وتُعرض محلياً دون إخفاء أو تشفير؛ لا يتحقق التطبيق من صلاحية المفاتيح ولا يرسلها خارجياً.", color = WebMuted, fontSize = 12.sp)
                             Button(onClick = { secretPicker.launch(arrayOf("*/*")) }, enabled = !scanning) {
                                 Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(8.dp)); Text("اختيار APK أو ملف مصدر")
                             }

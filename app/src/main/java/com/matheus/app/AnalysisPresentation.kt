@@ -7,6 +7,7 @@ import com.matheus.app.core.EngineExecutionStatus
 import com.matheus.app.core.EngineId
 import com.matheus.app.core.UnifiedAnalysisReport
 import com.matheus.app.crypto.CryptoReport
+import com.matheus.app.secrets.SecretScanReport
 
 /** Safe UI projection of engine results; an absent or mismatched payload never aborts the report. */
 data class EngineDisplayResult(
@@ -25,11 +26,12 @@ object AnalysisPresentation {
             EngineId.APK -> result.payload as? ApkInventory
             EngineId.CRYPTO -> result.payload as? CryptoReport
             EngineId.API -> result.payload as? ApiReport
+            EngineId.SECRETS -> result.payload as? SecretScanReport
             else -> null
         } else {
             null
         }
-        val expectsPayload = result.engine == EngineId.APK || result.engine == EngineId.CRYPTO || result.engine == EngineId.API
+        val expectsPayload = result.engine in setOf(EngineId.APK, EngineId.CRYPTO, EngineId.API, EngineId.SECRETS)
         val missingPayloadWarning = if (result.status == EngineExecutionStatus.EXECUTED && expectsPayload && expectedPayload == null) {
             "أُعلن تنفيذ المحرك لكن حمولة التقرير غير موجودة أو من نوع غير متوقع؛ لم تُعرض نتائج افتراضية."
         } else null
@@ -38,6 +40,7 @@ object AnalysisPresentation {
                 is ApkInventory -> "اكتمل الفحص • ${expectedPayload.dexEntries.size} DEX • ${expectedPayload.nativeLibraries.size} مكتبات أصلية • ${expectedPayload.resources.size} موارد"
                 is CryptoReport -> "اكتمل الفحص • ${expectedPayload.findings.size} مؤشرات • ${expectedPayload.evidence.size} أدلة"
                 is ApiReport -> "اكتمل الفحص • واجهات API المحتملة: ${expectedPayload.endpoints.size} • المضيفون: ${expectedPayload.hosts.size}"
+                is SecretScanReport -> "اكتمل الفحص • مرشحات حساسة: ${expectedPayload.candidates.size} • ملفات: ${expectedPayload.scannedFiles}"
                 else -> when (result.engine) {
                     EngineId.EVIDENCE -> "تم حفظ التقرير"
                     else -> missingPayloadWarning ?: "اكتمل التنفيذ"

@@ -25,13 +25,14 @@ data class SecretScanOptions(
 )
 
 /** Local source triage only. Raw candidates and their original values remain available for local review/export. */
-class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions()) {
+class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions()) : AnalysisEngine<File, SecretScanReport> {
+    override val id = EngineId.SECRETS
     init {
         require(options.maxArchiveEntries > 0 && options.maxEntryBytes > 0)
         require(options.maxTotalBytes > 0 && options.maxCandidates > 0)
     }
 
-    fun analyze(input: File): Result<SecretScanReport> = runCatching {
+    override fun analyze(input: File): Result<SecretScanReport> = runCatching {
         require(input.isFile && input.canRead()) { "المصدر غير موجود أو غير قابل للقراءة" }
         val state = State(input.name)
         if (isZip(input)) scanArchive(input, state) else scanFile(input, state)
@@ -103,11 +104,12 @@ class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions
                 val evidence = Evidence(
                     engine = EngineId.SECRETS, kind = EvidenceKind.SECRET_CANDIDATE,
                     source = source,
-                    value = "candidate=${candidate.label};value=${candidate.rawValue}",
+                    // Keep the full original string unredacted. Reuse the same String reference as the UI candidate.
+                    value = candidate.rawValue,
                     confidence = detector.confidence,
-                    details = mapOf("provider" to candidate.provider, "classification" to candidate.classification.name,
-                        "line" to candidate.line.toString(), "fingerprint" to candidate.fingerprint,
-                        "rawValue" to candidate.rawValue, "rawValueStored" to "true")
+                    details = mapOf("provider" to candidate.provider, "label" to candidate.label,
+                        "classification" to candidate.classification.name, "line" to candidate.line.toString(),
+                        "fingerprint" to candidate.fingerprint, "rawValueStored" to "true", "storage" to "plain-local")
                 )
                 state.evidence += evidence
                 state.findings += Finding(

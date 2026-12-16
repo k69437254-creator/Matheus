@@ -12,8 +12,6 @@ import java.security.MessageDigest
 object OfficialGadgetDownloader {
     /** Frida 17+ no longer bundles language bridges; keep Java.perform compatible with the runtime shipped by Matheus. */
     const val SUPPORTED_GADGET_VERSION = "16.7.19"
-    private const val RELEASE_API = "https://api.github.com/repos/frida/frida/releases/tags/$SUPPORTED_GADGET_VERSION"
-    private const val MAX_METADATA_BYTES = 2 * 1024 * 1024
     private const val MAX_ARCHIVE_BYTES = 200L * 1024 * 1024
     private const val MAX_EXTRACTED_BYTES = 100L * 1024 * 1024
 
@@ -28,6 +26,20 @@ object OfficialGadgetDownloader {
         "x86_64" -> "android-x86_64.so.xz"
         else -> throw IllegalArgumentException("Unsupported Android ABI: $abi")
     }}"
+
+    fun pinnedAsset(abi: String): Asset {
+        val size = when (abi) {
+            "arm64-v8a" -> 7_005_552L
+            "armeabi-v7a" -> 6_200_800L
+            "x86" -> 8_084_680L
+            "x86_64" -> 7_737_292L
+            else -> throw IllegalArgumentException("Unsupported Android ABI: $abi")
+        }
+        val name = assetName(SUPPORTED_GADGET_VERSION, abi)
+        val url = "https://github.com/frida/frida/releases/download/$SUPPORTED_GADGET_VERSION/$name"
+        require(isOfficialHttpsUrl(url))
+        return Asset(SUPPORTED_GADGET_VERSION, abi, name, url, null, size)
+    }
 
     fun selectAsset(releaseJson: String, abi: String): Asset {
         val root = JSONObject(releaseJson)
@@ -65,8 +77,9 @@ object OfficialGadgetDownloader {
     }
 
     fun downloadLatest(abi: String, destination: File, cancel: () -> Boolean = { false }, progress: (downloaded: Long, total: Long) -> Unit = { _, _ -> }): Result {
-        val metadata = httpBytes(URL(RELEASE_API), MAX_METADATA_BYTES, cancel) { _, _ -> }
-        val asset = selectAsset(String(metadata, Charsets.UTF_8), abi)
+        // The release API is not reliably reachable on all mobile carriers. The release tag,
+        // ABI-specific filename and official asset sizes are pinned and validated locally.
+        val asset = pinnedAsset(abi)
         val parent = destination.parentFile ?: throw IOException("Destination has no parent")
         require(parent.exists() || parent.mkdirs()) { "Unable to create Gadget directory" }
         val archive = File(parent, destination.name + ".${asset.version}.xz.part")
@@ -103,28 +116,6 @@ object OfficialGadgetDownloader {
         }
     }
 
-    private fun httpBytes(url: URL, maxBytes: Int, cancel: () -> Boolean, progress: (Long, Long) -> Unit): ByteArray {
-        val connection = open(url)
-        return try {
-            val total = connection.contentLengthLong
-            val out = java.io.ByteArrayOutputStream()
-            connection.inputStream.use { input ->
-                val buffer = ByteArray(16 * 1024)
-                var count = 0L
-                while (true) {
-                    check(!cancel()) { "Gadget download cancelled" }
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    count += n
-                    check(count <= maxBytes) { "Release metadata exceeds safety limit" }
-                    out.write(buffer, 0, n)
-                    progress(count, total)
-                }
-            }
-            out.toByteArray()
-        } finally { connection.disconnect() }
-    }
-
     private fun downloadTo(url: URL, output: File, expected: Long, cancel: () -> Boolean, progress: (Long, Long) -> Unit) {
         val connection = open(url)
         try {
@@ -150,12 +141,20 @@ object OfficialGadgetDownloader {
     private fun open(url: URL): HttpURLConnection {
         require(isOfficialHttpsUrl(url.toString())) { "Refusing non-official Frida URL: $url" }
         val connection = url.openConnection() as HttpURLConnection
-        connection.connectTimeout = 15_000; connection.readTimeout = 60_000; connection.instanceFollowRedirects = true
-        connection.setRequestProperty("Accept", "application/vnd.github+json")
-        connection.setRequestProperty("User-Agent", "Matheus-Frida-Gadget-Downloader")
+        connection.connectTimeout = 20_000; connection.readTimeout = 90_000; connection.instanceFollowRedirects = true
+        connection.useCaches = false
+        connection.setRequestProperty("Accept", "application/octet-stream")
+        connection.setRequestProperty("Accept-Encoding", "identity")
+        connection.setRequestProperty("User-Agent", "Matheus-Frida-Gadget-Downloader/1.0")
         connection.connect()
-        require(isOfficialHttpsUrl(connection.url.toString())) { "Refusing redirect to untrusted host: ${connection.url.host}" }
-        require(connection.responseCode in 200..299) { "Official Frida request failed: HTTP ${connection.responseCode}" }
+        require(isOfficialHttpsUrl(connection.url.toString())) { "رفض التحويل إلى مضيف غير موثوق: ${connection.url.host}" }
+        val code = connection.responseCode
+        if (code !in 200..299) {
+            val body = runCatching { connection.errorStream?.use { stream ->
+                val bytes = ByteArray(2048); val n = stream.read(bytes); if (n > 0) String(bytes, 0, n, Charsets.UTF_8) else ""
+            }.orEmpty() }.getOrDefault("")
+            throw IOException("طلب Frida الرسمي فشل: HTTP $code ${connection.responseMessage ?: ""} ${body.take(500)}".trim())
+        }
         return connection
     }
 

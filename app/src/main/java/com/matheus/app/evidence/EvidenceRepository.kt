@@ -7,6 +7,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.Writer
+import java.io.OutputStreamWriter
+import java.io.OutputStream
+import java.io.FilterOutputStream
+import java.io.BufferedWriter
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -19,16 +24,23 @@ class EvidenceRepository(private val directory: File, private val maxReportBytes
     fun save(session: AnalysisSession): Boolean {
         require(session.id.isNotBlank()) { "Session id is empty" }
         require(session.id.matches(Regex("[A-Za-z0-9_-]{1,128}"))) { "Invalid session id" }
-        val evidenceIds = session.evidence.map { it.id }.toSet()
+        val evidenceIds = HashSet<String>(session.evidence.size)
+        session.evidence.forEach { evidenceIds.add(it.id) }
         require(session.findings.all { finding -> finding.evidenceIds.all { it in evidenceIds } }) { "Finding references missing evidence" }
         val target = File(directory, "${session.id}.json")
         val temp = File.createTempFile(".${session.id}-", ".tmp", directory)
         try {
-            val bytes = toJson(session).toString().toByteArray(Charsets.UTF_8)
-            require(bytes.size.toLong() <= maxReportBytes) { "Report exceeds maximum size" }
-            FileOutputStream(temp).use { stream -> stream.write(bytes); stream.fd.sync() }
+            var written = 0L
+            FileOutputStream(temp).use { stream ->
+                val bounded = BoundedOutputStream(stream, maxReportBytes)
+                val writer = BufferedWriter(OutputStreamWriter(bounded, Charsets.UTF_8), 16 * 1024)
+                writeJson(session, writer)
+                writer.flush()
+                stream.fd.sync()
+                written = bounded.bytesWritten
+            }
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            return target.isFile && target.length() == bytes.size.toLong() && target.readBytes().contentEquals(bytes)
+            return target.isFile && target.length() == written
         } finally { if (temp.exists()) temp.delete() }
     }
 
@@ -55,19 +67,63 @@ class EvidenceRepository(private val directory: File, private val maxReportBytes
         return RestoreReport(sessions, warnings)
     }
 
-    private fun toJson(s: AnalysisSession) = JSONObject().apply {
-        put("schemaVersion", CURRENT_SCHEMA)
-        put("id", s.id); put("sourceName", s.sourceName); put("sourceSha256", s.sourceSha256 ?: JSONObject.NULL); put("startedAt", s.startedAt)
-        put("warnings", JSONArray(s.warnings))
-        put("findings", JSONArray().apply { s.findings.forEach { f -> put(JSONObject().apply {
-            put("id", f.id); put("engine", f.engine.name); put("ruleId", f.ruleId); put("title", f.title); put("description", f.description)
-            put("severity", f.severity.name); put("confidence", f.confidence.name); put("evidenceIds", JSONArray(f.evidenceIds)); put("remediation", f.remediation ?: JSONObject.NULL)
-        }) } })
-        put("evidence", JSONArray().apply { s.evidence.forEach { e -> put(JSONObject().apply {
-            put("id", e.id); put("engine", e.engine.name); put("kind", e.kind.name); put("source", e.source); put("value", e.value); put("confidence", e.confidence.name)
-            put("details", JSONObject().apply { e.details.forEach { (key, value) -> put(key, value) } })
-            put("collectedAtMs", e.collectedAtMs)
-        }) } })
+    /** Incremental UTF-8 JSON writer; full raw evidence stays plain text in app-private storage. */
+    private fun writeJson(s: AnalysisSession, out: Writer) {
+        out.write("{\"schemaVersion\":$CURRENT_SCHEMA,\"id\":")
+        writeJsonString(out, s.id)
+        out.write(",\"sourceName\":")
+        writeJsonString(out, s.sourceName)
+        out.write(",\"sourceSha256\":")
+        writeJsonString(out, s.sourceSha256)
+        out.write(",\"startedAt\":${s.startedAt},\"warnings\":[")
+        s.warnings.forEachIndexed { index, value -> if (index > 0) out.write(","); writeJsonString(out, value) }
+        out.write("],\"findings\":[")
+        s.findings.forEachIndexed { index, finding ->
+            if (index > 0) out.write(",")
+            out.write("{\"id\":"); writeJsonString(out, finding.id)
+            out.write(",\"engine\":"); writeJsonString(out, finding.engine.name)
+            out.write(",\"ruleId\":"); writeJsonString(out, finding.ruleId)
+            out.write(",\"title\":"); writeJsonString(out, finding.title)
+            out.write(",\"description\":"); writeJsonString(out, finding.description)
+            out.write(",\"severity\":"); writeJsonString(out, finding.severity.name)
+            out.write(",\"confidence\":"); writeJsonString(out, finding.confidence.name)
+            out.write(",\"evidenceIds\":[")
+            finding.evidenceIds.forEachIndexed { evidenceIndex, id -> if (evidenceIndex > 0) out.write(","); writeJsonString(out, id) }
+            out.write("],\"remediation\":"); writeJsonString(out, finding.remediation)
+            out.write("}")
+        }
+        out.write("],\"evidence\":[")
+        s.evidence.forEachIndexed { index, evidence ->
+            if (index > 0) out.write(",")
+            out.write("{\"id\":"); writeJsonString(out, evidence.id)
+            out.write(",\"engine\":"); writeJsonString(out, evidence.engine.name)
+            out.write(",\"kind\":"); writeJsonString(out, evidence.kind.name)
+            out.write(",\"source\":"); writeJsonString(out, evidence.source)
+            out.write(",\"value\":"); writeJsonString(out, evidence.value)
+            out.write(",\"confidence\":"); writeJsonString(out, evidence.confidence.name)
+            out.write(",\"details\":{")
+            evidence.details.entries.forEachIndexed { detailIndex, entry -> if (detailIndex > 0) out.write(","); writeJsonString(out, entry.key); out.write(":"); writeJsonString(out, entry.value) }
+            out.write("},\"collectedAtMs\":${evidence.collectedAtMs}}")
+        }
+        out.write("]}")
+    }
+
+    private fun writeJsonString(out: Writer, value: String?) {
+        if (value == null) { out.write("null"); return }
+        out.write("\"")
+        value.forEach { character ->
+            when (character) {
+                '\"' -> out.write("\\\"")
+                '\\' -> out.write("\\\\")
+                '\b' -> out.write("\\b")
+                '\u000C' -> out.write("\\f")
+                '\n' -> out.write("\\n")
+                '\r' -> out.write("\\r")
+                '\t' -> out.write("\\t")
+                else -> if (character.code < 0x20) out.write("\\u" + character.code.toString(16).padStart(4, '0')) else out.write(character.code)
+            }
+        }
+        out.write("\"")
     }
 
     private fun fromJson(o: JSONObject): AnalysisSession {
@@ -103,4 +159,24 @@ class EvidenceRepository(private val directory: File, private val maxReportBytes
     }
 
     companion object { private const val LEGACY_SCHEMA = 1; private const val CURRENT_SCHEMA = 2 }
+}
+
+
+private class BoundedOutputStream(output: OutputStream, private val maxBytes: Long) : FilterOutputStream(output) {
+    var bytesWritten: Long = 0L
+        private set
+    override fun write(value: Int) {
+        ensureCapacity(1)
+        out.write(value)
+        bytesWritten++
+    }
+    override fun write(buffer: ByteArray, offset: Int, length: Int) {
+        if (offset < 0 || length < 0 || offset > buffer.size - length) throw IndexOutOfBoundsException()
+        ensureCapacity(length)
+        out.write(buffer, offset, length)
+        bytesWritten += length
+    }
+    private fun ensureCapacity(additional: Int) {
+        require(additional.toLong() <= maxBytes - bytesWritten) { "Report exceeds maximum size ($maxBytes bytes)" }
+    }
 }

@@ -19,18 +19,22 @@ class LocalGadgetRuntime(context: Context) {
     private val libraryFile = File(root, GADGET_NAME)
     private val configFile = File(root, "libfrida-gadget.config.so")
     private val metadataFile = File(root, "gadget.json")
+    private val failureFile = File(root, "download-failure.txt")
     private val engineScripts = File(app.filesDir, "frida/scripts")
     private val scriptManager = com.matheus.app.FridaEngine.ScriptManager(engineScripts)
     private val cancelDownload = AtomicBoolean(false)
     @Volatile private var state: State = State.NOT_DOWNLOADED
     @Volatile private var downloadedVersion: String? = null
+    @Volatile private var lastFailure: String? = null
 
     init {
         FridaEventStore.configure(app)
         downloadedVersion = runCatching { JSONObject(metadataFile.readText()).optString("version").takeIf { it.isNotBlank() } }.getOrNull()
+        lastFailure = runCatching { failureFile.takeIf { it.isFile }?.readText(Charsets.UTF_8)?.takeIf { it.isNotBlank() } }.getOrNull()
         state = when {
             gadgetLoaded.get() -> State.LOADED
             libraryFile.isFile && downloadedVersion != null -> State.DOWNLOADED
+            lastFailure != null -> State.DOWNLOAD_FAILED
             else -> State.NOT_DOWNLOADED
         }
         diagnostic("runtime", "تهيئة LocalGadgetRuntime: state=$state abi=${processAbi()} version=${downloadedVersion ?: "none"}")
@@ -42,10 +46,14 @@ class LocalGadgetRuntime(context: Context) {
         check(state != State.DOWNLOADING && state != State.LOADING && state != State.STOPPING) { "عملية Frida أخرى قيد التنفيذ: $state" }
         val abi = processAbi() ?: run { state = State.ABI_MISMATCH; error("ABI العملية غير مدعوم: ${Build.SUPPORTED_ABIS.joinToString()}") }
         cancelDownload.set(false)
+        lastFailure = null
+        runCatching { failureFile.delete() }
         state = State.DOWNLOADING
         diagnostic("download", "بدء تنزيل Frida Gadget الرسمي: abi=$abi")
         val result = OfficialGadgetDownloader.downloadLatest(abi, libraryFile, { cancelDownload.get() }) { done, total -> onProgress(DownloadProgress(done, total)) }
         downloadedVersion = result.asset.version
+        lastFailure = null
+        runCatching { failureFile.delete() }
         writeAtomically(metadataFile, JSONObject().put("version", result.asset.version).put("abi", abi).put("assetName", result.asset.name).put("archiveSize", result.asset.size).put("archiveSha256", result.asset.archiveSha256 ?: JSONObject.NULL).put("archiveDigestPublished", result.asset.archiveSha256 != null).put("extractedSha256", result.extractedSha256).put("extractedSize", result.bytes).put("url", result.asset.url).toString(2))
         state = State.VALIDATING
         validateGadget(abi)
@@ -53,8 +61,11 @@ class LocalGadgetRuntime(context: Context) {
         diagnostic("download", "اكتمل التنزيل والتحقق: version=${result.asset.version} archiveDigestPublished=${result.asset.archiveSha256 != null} archiveSha256=${result.asset.archiveSha256 ?: "not-published"} extractedSha256=${result.extractedSha256}")
         status(if (result.asset.archiveSha256 != null) "تم تنزيل Gadget الرسمي والتحقق من بصمة SHA-256 وELF؛ لم يتم تحميله بعد." else "تم تنزيل Gadget من إصدار Frida الرسمي والتحقق من الحجم وELF؛ GitHub لم ينشر بصمة SHA-256 لهذا الملف.")
     }.onFailure {
-        if (state == State.DOWNLOADING || state == State.VALIDATING) state = if (it.message?.contains("ABI", true) == true) State.ABI_MISMATCH else State.DOWNLOAD_FAILED
-        diagnostic("failure", "فشل تنزيل/تحقق Gadget state=$state: ${it.message ?: it.javaClass.simpleName}")
+        val detail = it.message ?: it.javaClass.simpleName
+        if (state == State.DOWNLOADING || state == State.VALIDATING) state = if (detail.contains("ABI", true)) State.ABI_MISMATCH else State.DOWNLOAD_FAILED
+        lastFailure = detail
+        runCatching { writeAtomically(failureFile, detail) }
+        diagnostic("failure", "فشل تنزيل/تحقق Gadget state=$state: $detail")
     }
 
     fun cancelDownload() { cancelDownload.set(true); diagnostic("download", "طلب إلغاء تنزيل Gadget") }
@@ -105,10 +116,12 @@ class LocalGadgetRuntime(context: Context) {
     fun status(): Status {
         if (state == State.LOADED && events().any { it.kind == "runtime" && it.message.contains("Gadget script entered") }) state = State.SCRIPT_RUNNING
         return status(when {
-        processAbi() == null -> "ABI العملية غير مدعوم"
-        gadgetLoaded.get() -> "Frida Gadget محمّل داخل عملية Matheus فقط؛ لا يوجد حقن لتطبيقات أخرى"
-        !libraryFile.isFile -> "لم يتم تنزيل Gadget الرسمي بعد"
-        else -> "Gadget الرسمي متحقق ومحفوظ محلياً؛ لم يُحمّل بعد"
+            processAbi() == null -> "ABI العملية غير مدعوم"
+            gadgetLoaded.get() -> "Frida Gadget محمّل داخل عملية Matheus فقط؛ لا يوجد حقن لتطبيقات أخرى"
+            state == State.DOWNLOAD_FAILED -> "فشل تنزيل Frida Gadget: ${lastFailure ?: "لا توجد تفاصيل محفوظة؛ انسخ التشخيص"}"
+            state == State.ABI_MISMATCH -> "ABI غير متوافق: ${lastFailure ?: "راجع التشخيص"}"
+            !libraryFile.isFile -> "لم يتم تنزيل Gadget الرسمي بعد؛ استخدم التنزيل المباشر للإصدار المثبّت"
+            else -> "Gadget الرسمي متحقق ومحفوظ محلياً؛ لم يُحمّل بعد"
         })
     }
 
@@ -126,11 +139,12 @@ class LocalGadgetRuntime(context: Context) {
         appendLine("version=${downloadedVersion ?: "unknown"}")
         appendLine("library=${libraryFile.absolutePath} exists=${libraryFile.isFile} size=${libraryFile.length()}")
         appendLine("loaded=${gadgetLoaded.get()}")
+        appendLine("lastFailure=${lastFailure ?: "none"}")
         appendLine("events:")
         events().forEach { appendLine("${it.time}\t${it.kind}\t${it.message}") }
     }
 
-    private fun status(message: String) = Status(processAbi(), downloadedVersion ?: "not-downloaded", gadgetLoaded.get(), message, events().size, state)
+    private fun status(message: String) = Status(processAbi(), downloadedVersion ?: OfficialGadgetDownloader.SUPPORTED_GADGET_VERSION, gadgetLoaded.get(), message, events().size, state)
 
     private fun processAbi(): String? = runCatching { NativeGadgetBridge.nativeAbi() }.getOrNull()?.takeIf { it in SUPPORTED_ABIS }
 

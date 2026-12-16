@@ -11,7 +11,7 @@ data class ApiEndpoint(val value: String, val source: String, val confidence: Co
 data class ApiReport(val endpoints: List<ApiEndpoint>, val hosts: List<String>, val evidence: List<Evidence>, val findings: List<Finding>, val truncated: Boolean, val warnings: List<String>)
 
 class ApiDiscovery(
-    private val policy: RedactionPolicy = RedactionPolicy(),
+    private val policy: RedactionPolicy = RedactionPolicy(redactQuery = false, redactSecrets = false),
     private val maxEndpoints: Int = 1_000,
     private val maxBytesPerDex: Int = 32 * 1024 * 1024,
     private val maxTotalDexBytes: Int = 512 * 1024 * 1024,

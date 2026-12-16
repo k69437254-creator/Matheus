@@ -16,6 +16,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -39,6 +42,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import com.matheus.app.api.ApiReport
 import com.matheus.app.apk.ApkInventory
 import com.matheus.app.crypto.CryptoReport
+import com.matheus.app.secrets.SecretScanReport
 import com.matheus.app.core.*
 import com.matheus.app.evidence.EvidenceRepository
 import java.util.zip.ZipFile
@@ -76,6 +80,7 @@ class MainActivity : ComponentActivity() {
         val advanced = engineResults[EngineId.APK]?.payload as? ApkInventory
         val crypto = engineResults[EngineId.CRYPTO]?.payload as? CryptoReport
         val api = engineResults[EngineId.API]?.payload as? ApiReport
+        val secrets = engineResults[EngineId.SECRETS]?.payload as? SecretScanReport
         val decodedManifest = advanced?.manifest
         val permissions = info?.requestedPermissions?.toList().orEmpty().ifEmpty { decodedManifest?.permissions.orEmpty() }
         return ApkReport(project.id, project.sha256, name, project.bytes,
@@ -85,11 +90,11 @@ class MainActivity : ComponentActivity() {
             info?.applicationInfo?.targetSdkVersion?.toString() ?: decodedManifest?.targetSdk ?: "غير معروف",
             permissions, entries.filter { Regex("""classes(\d*)\.dex""").matches(it) }.sorted(),
             entries.filter { it.startsWith("lib/") && it.endsWith(".so") }.distinct().sorted(),
-            StaticIndicators.inspect(apk, permissions), advanced, crypto, api, unified, apk)
+            StaticIndicators.inspect(apk, permissions), advanced, crypto, api, secrets, unified, apk)
     }
 }
 
-private data class ApkReport(val projectId: String, val sha256: String, val name: String, val bytes: Long, val packageName: String, val version: String, val minSdk: String, val targetSdk: String, val permissions: List<String>, val dex: List<String>, val nativeLibs: List<String>, val indicators: StaticIndicators.Result, val advanced: ApkInventory?, val crypto: CryptoReport?, val api: ApiReport?, val analysis: UnifiedAnalysisReport, val apkFile: java.io.File)
+private data class ApkReport(val projectId: String, val sha256: String, val name: String, val bytes: Long, val packageName: String, val version: String, val minSdk: String, val targetSdk: String, val permissions: List<String>, val dex: List<String>, val nativeLibs: List<String>, val indicators: StaticIndicators.Result, val advanced: ApkInventory?, val crypto: CryptoReport?, val api: ApiReport?, val secrets: SecretScanReport?, val analysis: UnifiedAnalysisReport, val apkFile: java.io.File)
 
 @Composable
 private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Unit) -> ApkReport, frida: FridaEngine) {
@@ -244,7 +249,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                 Text("FRIDA • EMBEDDED GADGET", color = Silver, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp)
                 Text("تحليل داخل عملية Matheus", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                 Text("يُحمّل Frida Gadget الرسمي عبر JNI داخل Matheus نفسه، وتُحفظ السكربتات والأحداث في مساحة التطبيق. هذا لا يحقن تطبيقات أخرى ولا يتجاوز Android Sandbox؛ تحليل تطبيق آخر يتطلب Root مصرحاً أو Gadget مدمجاً في نسخة تملك حق تعديلها.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
-                Text("الحالة: ${if (status.loaded) "Gadget محمّل داخل Matheus" else "غير محمّل"}", color = if (status.loaded) Color(0xFF8FE0A7) else Color(0xFFFFD08A), fontWeight = FontWeight.Bold)
+                Text("الحالة: ${when { status.loaded -> "Gadget محمّل داخل Matheus"; status.state == com.matheus.app.frida.LocalGadgetRuntime.State.DOWNLOAD_FAILED -> "فشل التنزيل"; else -> "غير محمّل" }}", color = when { status.loaded -> Color(0xFF8FE0A7); status.state == com.matheus.app.frida.LocalGadgetRuntime.State.DOWNLOAD_FAILED -> Color(0xFFFFA0A0); else -> Color(0xFFFFD08A) }, fontWeight = FontWeight.Bold)
                 Text("الإصدار ${status.gadgetVersion} • ABI ${status.abi ?: "غير مدعوم"} • أحداث ${events.size}", color = Muted, fontSize = 11.sp)
                 Text("State: ${status.state}", color = BlueGrey, fontSize = 11.sp)
                 Text(status.message, color = Muted, fontSize = 11.sp, lineHeight = 17.sp)
@@ -254,7 +259,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
         Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("Gadget الرسمي", color = Silver, fontWeight = FontWeight.Bold)
-                Text("التنزيل منفصل عن التحميل: يجلب Matheus أصل ABI الفعلي من إصدار Frida الرسمي، ويتحقق من digest الأرشيف وELF قبل تثبيته محلياً.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+                Text("التنزيل مباشر من أصل Frida الرسمي المثبّت للإصدار 16.7.19 دون الاعتماد على API البيانات الوصفية؛ يتحقق Matheus من الحجم وXZ وELF قبل التثبيت. عند الفشل تظهر رسالة الشبكة الفعلية في الحالة والتشخيص.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = !busy && !status.loaded, onClick = {
                         scope.launch {
@@ -360,149 +365,316 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
 @Composable private fun Header() { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Column { Text("MATHEUS", color = Silver, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp); Text("مختبر التحليل", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold) }; Icon(Icons.Default.Visibility, null, tint = Silver, modifier = Modifier.size(30.dp)) } }
 @Composable private fun ToolRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) { Surface(color = Panel, shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth().clickable { onClick() }) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, tint = BlueGrey, modifier = Modifier.size(27.dp)); Spacer(Modifier.width(13.dp)); Column(Modifier.weight(1f)) { Text(title, color = Color.White, fontWeight = FontWeight.SemiBold); Text(subtitle, color = Muted, fontSize = 11.sp) }; Icon(Icons.Default.ChevronRight, null, tint = Muted) } } }
 @Composable private fun ReportPanel(r: ApkReport) {
+    var openSection by remember(r.projectId) { mutableStateOf("overview") }
     var explorerQuery by remember(r.projectId) { mutableStateOf("") }
-    var selectedClass by remember(r.projectId) { mutableStateOf<Pair<String, String>?>(null) }
+    var selectedDexSource by remember(r.projectId) { mutableStateOf<String?>(null) }
+    var selectedClassDescriptor by remember(r.projectId) { mutableStateOf<String?>(null) }
+    var selectedMethodSignature by remember(r.projectId) { mutableStateOf<String?>(null) }
+    var stringQuery by remember(r.projectId) { mutableStateOf("") }
+    var selectedStringDex by remember(r.projectId) { mutableStateOf<String?>(null) }
+    var selectedResourceGroup by remember(r.projectId) { mutableStateOf<String?>(null) }
+    var selectedPlaylistSource by remember(r.projectId) { mutableStateOf<String?>(null) }
     var smaliText by remember(r.projectId) { mutableStateOf("") }
-    var smaliQuery by remember(r.projectId) { mutableStateOf("") }
     var smaliMessage by remember(r.projectId) { mutableStateOf("") }
     var smaliBusy by remember(r.projectId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(r.name, color = Silver, fontWeight = FontWeight.Bold)
+    val dexIndexes = r.advanced?.dexIndexes.orEmpty()
+    val currentDex = dexIndexes.firstOrNull { it.source == selectedDexSource }
+    val currentClass = currentDex?.classes?.firstOrNull { it.descriptor == selectedClassDescriptor }
+    val currentMethod = currentClass?.methods?.firstOrNull { it.signature == selectedMethodSignature }
+    val manifest = r.advanced?.manifest
+    val resourceGroups = r.advanced?.resourceGroups.orEmpty()
+    val playlists = r.advanced?.playlistDocuments.orEmpty()
+    val currentPlaylist = playlists.firstOrNull { it.source == selectedPlaylistSource }
+
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Text(r.name, color = Silver, fontWeight = FontWeight.Bold)
+        Text("تصفح نتائج الفحص من الأقسام التالية؛ لا تُفتح القوائم التفصيلية إلا عند اختيارها.", color = Muted, fontSize = 11.sp)
+        BrowseSection("overview", "ملخص الفحص", "${r.analysis.session.findings.size} نتائج • ${r.analysis.session.evidence.size} أدلة", openSection, { openSection = if (openSection == "overview") "" else "overview" }) {
             Detail("مشروع Workspace", r.projectId.take(16))
             Detail("SHA-256 المحفوظ", r.sha256)
             Detail("الحزمة", r.packageName); Detail("الإصدار", r.version)
             Detail("الحجم", "%.2f MB".format(r.bytes / 1048576.0)); Detail("SDK", "${r.minSdk} / ${r.targetSdk}")
-            Detail("DEX", r.dex.joinToString().ifBlank { "لا يوجد" }); Detail("المكتبات الأصلية", r.nativeLibs.size.toString())
-            Detail("مؤشر المخاطر", "${r.indicators.riskScore}/100 (ليس حكمًا على البرمجية الخبيثة)")
-            if (r.indicators.truncated) Text("تنبيه: فُحص جزء من ملفات DEX فقط؛ راجع التحذيرات أدناه.", color = Color(0xFFFFD08A), fontSize = 11.sp)
+            Detail("ملفات DEX", r.dex.size.toString()); Detail("المكتبات الأصلية", r.nativeLibs.size.toString())
+            Detail("مؤشر المخاطر", "${r.indicators.riskScore}/100 (ليس حكماً على البرمجية الخبيثة)")
+            Detail("حفظ التقرير", if (r.analysis.saved) "تم الحفظ محلياً" else "تعذر حفظ التقرير")
+            r.analysis.warnings.forEach { Text("تحذير: $it", color = Color(0xFFFFD08A), fontSize = 11.sp) }
             r.indicators.warnings.forEach { Text("تحذير الفحص الثابت: $it", color = Color(0xFFFFD08A), fontSize = 11.sp) }
-            HorizontalDivider(color = Color(0xFF303744)); Text("APK Intelligence", color = Silver, fontWeight = FontWeight.SemiBold)
-            Detail("ملفات الموارد", r.advanced?.resources?.size?.toString() ?: "غير متاح")
-            Detail("أدلة Crypto", r.crypto?.evidence?.size?.toString() ?: "غير متاح")
-            Detail("مؤشرات Crypto", r.crypto?.findings?.size?.toString() ?: "غير متاح")
-            Detail("واجهات API المحتملة", r.api?.endpoints?.size?.toString() ?: "غير متاح")
-            r.api?.hosts?.forEach { Text("Host • $it", color = Muted, fontSize = 11.sp) }
-            HorizontalDivider(color = Color(0xFF303744)); Text("النتائج الثابتة", color = Silver, fontWeight = FontWeight.SemiBold)
-            r.indicators.findings.forEach { Text("• $it", color = Muted, fontSize = 12.sp) }
-            r.crypto?.findings?.forEach { Text("• Crypto: ${it.title} — ${it.confidence}", color = Muted, fontSize = 12.sp) }
+            r.advanced?.warnings.orEmpty().forEach { Text("تحذير APK: $it", color = Color(0xFFFFD08A), fontSize = 11.sp) }
+        }
 
-            OutlinedTextField(value = explorerQuery, onValueChange = { explorerQuery = it.take(120) }, label = { Text("بحث في DEX / Manifest / الموارد / المكتبات") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            HorizontalDivider(color = Color(0xFF303744)); Text("DEX Explorer • dexlib2 / multidex", color = Silver, fontWeight = FontWeight.SemiBold)
-            val dexIndexes = r.advanced?.dexIndexes.orEmpty()
-            val indexedClasses = dexIndexes.asSequence().flatMap { dex -> dex.classes.asSequence().map { dex to it } }
-            Text("ملفات مفكوكة: ${dexIndexes.size}/${r.dex.size} • صفوف: ${dexIndexes.sumOf { it.classes.size }} • سلاسل DEX: ${dexIndexes.sumOf { it.strings.size }}", color = Muted, fontSize = 10.sp)
-            indexedClasses.filter { (dex, cls) -> explorerQuery.isBlank() || dex.source.contains(explorerQuery, true) || cls.descriptor.contains(explorerQuery, true) || cls.methods.any { method -> method.signature.contains(explorerQuery, true) || method.methodReferences.any { it.contains(explorerQuery, true) } || method.fieldReferences.any { it.contains(explorerQuery, true) } || method.stringReferences.any { it.contains(explorerQuery, true) } } || cls.fields.any { it.signature.contains(explorerQuery, true) } || cls.dependencies.any { it.contains(explorerQuery, true) } }
-                .forEach { (dex, cls) ->
-                    TextButton(onClick = { selectedClass = dex.source to cls.descriptor; smaliText = ""; smaliQuery = ""; smaliMessage = "" }, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.fillMaxWidth()) {
-                            Text("${cls.descriptor} • ${dex.source}", color = BlueGrey, fontSize = 10.sp)
-                            Text("${cls.methods.size} methods • ${cls.fields.size} fields • ${cls.dependencies.size} dependencies", color = Muted, fontSize = 9.sp)
+        BrowseSection("indicators", "Static Indicators — المؤشرات والتنبيهات", "${r.indicators.findings.size} indicators • ${r.crypto?.findings?.size ?: 0} crypto findings", openSection, { openSection = if (openSection == "indicators") "" else "indicators" }) {
+            r.indicators.findings.forEach { finding -> Text("• $finding", color = Muted, fontSize = 11.sp) }
+            r.crypto?.findings.orEmpty().forEach { finding ->
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Text("${finding.ruleId} • ${finding.title} • ${finding.severity}", color = BlueGrey, fontSize = 10.sp)
+                    SelectionContainer { Text(finding.description, color = Muted, fontSize = 10.sp) }
+                    finding.remediation?.let { Text("Remediation: $it", color = Muted, fontSize = 9.sp) }
+                }
+            }
+        }
+
+        BrowseSection("findings", "Findings — النتائج المرتبطة بالأدلة", "${r.analysis.session.findings.size} findings", openSection, { openSection = if (openSection == "findings") "" else "findings" }) {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                items(r.analysis.session.findings) { finding ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Text("${finding.engine} • ${finding.ruleId} • ${finding.severity}", color = BlueGrey, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                        Text(finding.title, color = Color.White, fontSize = 11.sp)
+                        SelectionContainer { Text(finding.description, color = Muted, fontSize = 10.sp) }
+                        finding.remediation?.let { SelectionContainer { Text("Remediation: $it", color = Muted, fontSize = 9.sp) } }
+                        Text("Confidence=${finding.confidence} • Evidence refs=${finding.evidenceIds.size}", color = Muted, fontSize = 9.sp)
+                    }
+                    HorizontalDivider(color = Color(0xFF303744))
+                }
+            }
+        }
+
+        BrowseSection("evidence", "Evidence Ledger — سجل الأدلة والقيم الخام", "${r.analysis.session.evidence.size} evidence records", openSection, { openSection = if (openSection == "evidence") "" else "evidence" }) {
+            Text("السجل محلي بنص واضح؛ لا تُحذف القيم الحساسة ولا تُستبدل بعلامات إخفاء.", color = Color(0xFFFFD08A), fontSize = 10.sp)
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
+                items(r.analysis.session.evidence) { evidence ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Text("${evidence.engine} • ${evidence.kind}", color = BlueGrey, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                        Text("Source: ${evidence.source} • ${evidence.confidence}", color = Muted, fontSize = 9.sp)
+                        SelectionContainer { Text(evidence.value, color = Color.White, fontSize = 10.sp) }
+                        evidence.details.forEach { (key, value) ->
+                            SelectionContainer { Text("$key = $value", color = Muted, fontSize = 9.sp) }
                         }
                     }
+                    HorizontalDivider(color = Color(0xFF303744))
                 }
-            if (explorerQuery.isNotBlank()) {
-                dexIndexes.asSequence().flatMap { it.strings.asSequence() }.filter { it.contains(explorerQuery, true) }.forEach { Text("String • $it", color = Muted, fontSize = 10.sp) }
             }
-            val selected = dexIndexes.asSequence().flatMap { dex -> dex.classes.asSequence().map { dex to it } }.firstOrNull { it.first.source == selectedClass?.first && it.second.descriptor == selectedClass?.second }
-            if (selected != null) {
-                val (dex, cls) = selected
-                Text("المحدد: ${cls.descriptor}", color = Color.White, fontWeight = FontWeight.Medium, fontSize = 11.sp)
-                Text("Methods & signatures (${cls.methods.size})", color = BlueGrey, fontSize = 11.sp)
-                cls.methods.forEach { method ->
-                    Text(method.signature, color = Muted, fontSize = 9.sp)
-                    if (method.methodReferences.isNotEmpty()) Text("calls: ${method.methodReferences.joinToString()}", color = Color(0xFFB3C4D8), fontSize = 9.sp)
-                }
-                Text("Fields (${cls.fields.size})", color = BlueGrey, fontSize = 11.sp)
-                cls.fields.forEach { Text(it.signature, color = Muted, fontSize = 9.sp) }
-                Text("Dependencies: ${cls.dependencies.joinToString().ifBlank { "—" }}", color = Muted, fontSize = 9.sp)
-                Button(enabled = !smaliBusy, onClick = {
-                    smaliBusy = true; smaliText = ""; smaliMessage = "جاري تفكيك DEX باستخدام Baksmali…"
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val bytes = ZipFile(r.apkFile).use { zip ->
-                                    val entry = zip.getEntry(dex.source) ?: error("ملف DEX غير موجود في APK المحفوظ")
-                                    zip.getInputStream(entry).use { StreamCompat.readUpTo(it, com.matheus.app.apk.DexExplorer.DEFAULT_MAX_DEX_BYTES + 1) }
-                                }
-                                com.matheus.app.apk.DexExplorer.disassemble(bytes, cls.descriptor).getOrThrow()
+        }
+
+        BrowseSection("dex", "مجلدات DEX / Classes / Methods", "${dexIndexes.size} DEX • ${dexIndexes.sumOf { it.classes.size }} classes", openSection, { openSection = if (openSection == "dex") "" else "dex" }) {
+            OutlinedTextField(explorerQuery, { explorerQuery = it }, label = { Text("ابحث في أسماء Classes / Methods / Fields / Calls") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            if (currentDex == null) {
+                Text("اختر ملف DEX لفتح مجلداته:", color = Silver, fontSize = 12.sp)
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
+                    items(dexIndexes) { dex ->
+                        TextButton(onClick = { selectedDexSource = dex.source; selectedClassDescriptor = null; selectedMethodSignature = null; smaliText = "" }, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Text(dex.source, color = BlueGrey)
+                                Text("${dex.classes.size} classes • ${dex.strings.size} strings • ${if (dex.truncated) "نتائج محدودة وفق حدود الأمان" else "فهرس مكتمل ضمن الحدود"}", color = Muted, fontSize = 10.sp)
                             }
                         }
-                        result.onSuccess { smaliText = it; smaliMessage = "تم تفكيك ${cls.descriptor}؛ عُرضت تعليمات Smali الحقيقية مع offsets المتاحة." }
-                            .onFailure { smaliMessage = it.message ?: "تعذر التفكيك" }
-                        smaliBusy = false
-                    }
-                }) { Text(if (smaliBusy) "جارٍ التفكيك…" else "عرض Smali لهذا الـClass") }
-                if (smaliMessage.isNotBlank()) Text(smaliMessage, color = Muted, fontSize = 10.sp)
-                if (smaliText.isNotBlank()) {
-                    OutlinedTextField(value = smaliQuery, onValueChange = { smaliQuery = it.take(120) }, label = { Text("بحث داخل Smali المفكوك") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (smaliQuery.isNotBlank()) {
-                        val matches = smaliText.lineSequence().withIndex().filter { it.value.contains(smaliQuery, true) }.toList()
-                        Text("مطابقات Smali: ${matches.size}", color = BlueGrey, fontSize = 10.sp)
-                        matches.forEach { (line, value) -> Text("${line + 1}: $value", color = if (value.contains('"')) Color(0xFF8FE0A7) else Color(0xFFFFD08A), fontSize = 9.sp) }
-                    }
-                    Surface(color = Color(0xFF0B0E13), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Text(smaliText, color = Color(0xFFD5DFEA), fontSize = 9.sp, lineHeight = 13.sp, modifier = Modifier.padding(10.dp))
                     }
                 }
-            }
-
-            HorizontalDivider(color = Color(0xFF303744)); Text("Manifest Explorer • AXML ثنائي", color = Silver, fontWeight = FontWeight.SemiBold)
-            val manifest = r.advanced?.manifest
-            r.advanced?.warnings.orEmpty().forEach { Text("تحذير APK: $it", color = Color(0xFFFFD08A), fontSize = 10.sp) }
-            if (manifest == null) Text("لم يُفك Manifest. راجع تحذيرات المحلل؛ قد يكون الملف غير صالح أو خارج حد القراءة.", color = Color(0xFFFFD08A), fontSize = 11.sp)
-            else {
-                Detail("Package", manifest.packageName ?: "غير متاح")
-                Detail("Version", "${manifest.versionName ?: "غير محدد"} (${manifest.versionCode ?: "غير محدد"})")
-                Detail("Min SDK / Target SDK", "${manifest.minSdk ?: "غير محدد"} / ${manifest.targetSdk ?: "غير محدد"}")
-                Text("Permissions (${manifest.permissions.size})", color = BlueGrey, fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                manifest.permissions.filter { explorerQuery.isBlank() || it.contains(explorerQuery, true) }.forEach { Text(it, color = Muted, fontSize = 11.sp) }
-                Text("Components (${manifest.components.size})", color = BlueGrey, fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                manifest.components.filter { c -> explorerQuery.isBlank() || c.name.contains(explorerQuery, true) || c.type.contains(explorerQuery, true) || c.intentFilters.any { f -> (f.actions + f.categories + f.deepLinks).any { it.contains(explorerQuery, true) } } }.forEach { component ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Text("${component.type} • ${component.name}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                        Text("exported=${component.exported?.toString() ?: "غير محدد في الملف"} • permission=${component.permission ?: "لا يوجد"}", color = Muted, fontSize = 10.sp)
-                        component.intentFilters.forEachIndexed { index, filter ->
-                            Text("Intent Filter ${index + 1} • actions: ${filter.actions.joinToString().ifBlank { "—" }} • categories: ${filter.categories.joinToString().ifBlank { "—" }}", color = BlueGrey, fontSize = 10.sp)
-                            filter.deepLinks.filter { explorerQuery.isBlank() || it.contains(explorerQuery, true) }.forEach { Text("Deep link • $it", color = Color(0xFF8FE0A7), fontSize = 10.sp) }
+            } else {
+                TextButton(onClick = { selectedDexSource = null; selectedClassDescriptor = null; selectedMethodSignature = null; smaliText = "" }) { Text("← مجلد ملفات DEX") }
+                Text("${currentDex.source} • ${currentDex.classes.size} classes", color = BlueGrey, fontWeight = FontWeight.Bold)
+                val classes = currentDex.classes.filter { cls ->
+                    explorerQuery.isBlank() || cls.descriptor.contains(explorerQuery, true) || cls.methods.any { m -> m.signature.contains(explorerQuery, true) || m.methodReferences.any { it.contains(explorerQuery, true) } || m.fieldReferences.any { it.contains(explorerQuery, true) } || m.stringReferences.any { it.contains(explorerQuery, true) } } || cls.fields.any { it.signature.contains(explorerQuery, true) } || cls.dependencies.any { it.contains(explorerQuery, true) }
+                }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                    items(classes) { cls ->
+                        TextButton(onClick = { selectedClassDescriptor = cls.descriptor; selectedMethodSignature = null; smaliText = ""; smaliMessage = "" }, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Text(cls.descriptor, color = if (selectedClassDescriptor == cls.descriptor) Color(0xFF8FE0A7) else BlueGrey, fontSize = 10.sp)
+                                Text("${cls.methods.size} methods • ${cls.fields.size} fields • ${cls.dependencies.size} dependencies", color = Muted, fontSize = 9.sp)
+                            }
                         }
                     }
                 }
-                if (manifest.metadata.isNotEmpty()) {
-                    Text("Application Metadata", color = BlueGrey, fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                    manifest.metadata.filter { explorerQuery.isBlank() || it.key.contains(explorerQuery, true) || it.value.contains(explorerQuery, true) }.forEach { (key, value) -> Text("$key = $value", color = Muted, fontSize = 10.sp) }
+                currentClass?.let { cls ->
+                    HorizontalDivider(color = Color(0xFF303744))
+                    Text("${cls.descriptor}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    Text("Superclass: ${cls.superclass ?: "—"} • Interfaces: ${cls.interfaces.joinToString().ifBlank { "—" }}", color = Muted, fontSize = 10.sp)
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                        item { Text("Methods (${cls.methods.size})", color = BlueGrey, fontWeight = FontWeight.Bold) }
+                        items(cls.methods) { method ->
+                            TextButton(onClick = { selectedMethodSignature = method.signature }, modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(method.signature, color = if (selectedMethodSignature == method.signature) Color(0xFF8FE0A7) else Muted, fontSize = 9.sp)
+                                    Text("${method.methodReferences.size} calls • ${method.fieldReferences.size} field refs • ${method.stringReferences.size} strings", color = Muted, fontSize = 9.sp)
+                                }
+                            }
+                        }
+                        item { Text("Fields (${cls.fields.size})", color = BlueGrey, fontWeight = FontWeight.Bold) }
+                        items(cls.fields) { field -> SelectionContainer { Text(field.signature, color = Muted, fontSize = 9.sp, modifier = Modifier.padding(vertical = 3.dp)) } }
+                        item { Text("Dependencies (${cls.dependencies.size})", color = BlueGrey, fontWeight = FontWeight.Bold) }
+                        items(cls.dependencies) { dep -> SelectionContainer { Text(dep, color = Muted, fontSize = 9.sp) } }
+                    }
+                    currentMethod?.let { method ->
+                        Text("تفاصيل الطريقة: ${method.signature}", color = BlueGrey, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
+                            item { Text("Method Calls (${method.methodReferences.size})", color = Silver, fontWeight = FontWeight.SemiBold) }
+                            items(method.methodReferences) { value -> SelectionContainer { Text(value, color = Muted, fontSize = 9.sp) } }
+                            item { Text("Field References (${method.fieldReferences.size})", color = Silver, fontWeight = FontWeight.SemiBold) }
+                            items(method.fieldReferences) { value -> SelectionContainer { Text(value, color = Muted, fontSize = 9.sp) } }
+                            item { Text("String References (${method.stringReferences.size})", color = Silver, fontWeight = FontWeight.SemiBold) }
+                            items(method.stringReferences) { value -> SelectionContainer { Text(value, color = Color(0xFFFFD08A), fontSize = 9.sp) } }
+                        }
+                    }
+                    Button(enabled = !smaliBusy, onClick = {
+                        smaliBusy = true; smaliText = ""; smaliMessage = "جاري تفكيك DEX باستخدام Baksmali…"
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val bytes = ZipFile(r.apkFile).use { zip ->
+                                        val entry = zip.getEntry(selectedDexSource ?: error("لم يتم اختيار ملف DEX")) ?: error("ملف DEX غير موجود في APK المحفوظ")
+                                        zip.getInputStream(entry).use { StreamCompat.readUpTo(it, com.matheus.app.apk.DexExplorer.DEFAULT_MAX_DEX_BYTES + 1) }
+                                    }
+                                    com.matheus.app.apk.DexExplorer.disassemble(bytes, cls.descriptor).getOrThrow()
+                                }
+                            }
+                            result.onSuccess { smaliText = it; smaliMessage = "تم تفكيك ${cls.descriptor}؛ النص الكامل متاح أدناه." }
+                                .onFailure { smaliMessage = it.message ?: "تعذر التفكيك" }
+                            smaliBusy = false
+                        }
+                    }) { Text(if (smaliBusy) "جارٍ التفكيك…" else "عرض Smali الكامل لهذا الـClass") }
+                    if (smaliMessage.isNotBlank()) Text(smaliMessage, color = Muted, fontSize = 10.sp)
+                    if (smaliText.isNotBlank()) Box(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                        SelectionContainer { Text(smaliText, color = Color(0xFFD5DFEA), fontSize = 9.sp, lineHeight = 13.sp) }
+                    }
                 }
             }
+        }
 
-            HorizontalDivider(color = Color(0xFF303744)); Text("Native Libraries • ELF inventory", color = Silver, fontWeight = FontWeight.SemiBold)
-            r.advanced?.nativeLibraries.orEmpty().filter { explorerQuery.isBlank() || it.path.contains(explorerQuery, true) || it.abi.orEmpty().contains(explorerQuery, true) }.forEach { lib ->
-                Text("${lib.path} • ABI ${lib.abi ?: "غير معروف"} • ${if (lib.validElf) "ELF${if (lib.elfClass == 2) "64" else "32"}, machine=${lib.machine}" else "ترويسة ELF غير صالحة"}", color = if (lib.validElf) Muted else Color(0xFFFFA0A0), fontSize = 10.sp)
-            }
-            HorizontalDivider(color = Color(0xFF303744)); Text("Resources & Assets • جرد الأرشيف", color = Silver, fontWeight = FontWeight.SemiBold)
-            r.advanced?.resourceGroups.orEmpty().forEach { (category, paths) ->
-                val matches = paths.filter { explorerQuery.isBlank() || it.contains(explorerQuery, true) }
-                if (matches.isNotEmpty()) {
-                    Text("$category (${paths.size})", color = BlueGrey, fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                    matches.forEach { Text(it, color = Muted, fontSize = 10.sp) }
+        BrowseSection("strings", "DEX Strings — النصوص الخام", "${dexIndexes.sumOf { it.strings.size }} strings", openSection, { openSection = if (openSection == "strings") "" else "strings" }) {
+            OutlinedTextField(stringQuery, { stringQuery = it }, label = { Text("ابحث في النصوص الخام") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            if (selectedStringDex == null) {
+                dexIndexes.forEach { dex -> TextButton(onClick = { selectedStringDex = dex.source }) { Text("📁 ${dex.source} • ${dex.strings.size} strings") } }
+            } else {
+                val stringDex = dexIndexes.firstOrNull { it.source == selectedStringDex }
+                TextButton(onClick = { selectedStringDex = null }) { Text("← جميع ملفات DEX") }
+                stringDex?.let { dex ->
+                    val matches = if (stringQuery.isBlank()) dex.strings else dex.strings.filter { it.contains(stringQuery, true) }
+                    Text("${dex.source} • ${matches.size} نتيجة", color = BlueGrey, fontSize = 11.sp)
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                        items(matches) { value -> SelectionContainer { Text(value, color = Muted, fontSize = 10.sp, modifier = Modifier.padding(vertical = 3.dp)) } }
+                    }
                 }
             }
-            val playlists = r.advanced?.playlistDocuments.orEmpty()
-            if (playlists.isNotEmpty()) {
-                HorizontalDivider(color = Color(0xFF303744)); Text("Stream & Playlist Inspector", color = Silver, fontWeight = FontWeight.SemiBold)
-                playlists.filter { explorerQuery.isBlank() || it.source.contains(explorerQuery, true) || it.originalText.contains(explorerQuery, true) }.forEach { playlist ->
-                    Text("${playlist.source} • ${playlist.encoding} • ${playlist.originalBytes.size} bytes • ${playlist.entries.size} URLs", color = BlueGrey, fontWeight = FontWeight.Medium, fontSize = 11.sp)
+        }
+
+        BrowseSection("manifest", "AndroidManifest — الصلاحيات والمكونات", "${manifest?.permissions?.size ?: 0} صلاحيات • ${manifest?.components?.size ?: 0} مكونات", openSection, { openSection = if (openSection == "manifest") "" else "manifest" }) {
+            if (manifest == null) Text("لم يتم فك AndroidManifest.xml. راجع التحذيرات في الملخص.", color = Color(0xFFFFD08A), fontSize = 11.sp)
+            else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
+                item { Detail("Package", manifest.packageName ?: "غير متاح"); Detail("Version", "${manifest.versionName ?: "غير محدد"} (${manifest.versionCode ?: "غير محدد"})"); Detail("Min SDK / Target SDK", "${manifest.minSdk ?: "غير محدد"} / ${manifest.targetSdk ?: "غير محدد"}") }
+                item { Text("Permissions (${manifest.permissions.size})", color = BlueGrey, fontWeight = FontWeight.Bold) }
+                items(manifest.permissions) { permission -> SelectionContainer { Text(permission, color = Muted, fontSize = 10.sp) } }
+                item { Text("Components (${manifest.components.size})", color = BlueGrey, fontWeight = FontWeight.Bold) }
+                items(manifest.components) { component ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                        SelectionContainer { Text("${component.type} • ${component.name}", color = Color.White, fontSize = 10.sp) }
+                        Text("exported=${component.exported?.toString() ?: "غير محدد"} • permission=${component.permission ?: "لا يوجد"}", color = Muted, fontSize = 9.sp)
+                        component.intentFilters.forEachIndexed { index, filter ->
+                            SelectionContainer { Text("Filter ${index + 1} • actions=${filter.actions.joinToString()} • categories=${filter.categories.joinToString()} • data=${filter.deepLinks.joinToString()}", color = BlueGrey, fontSize = 9.sp) }
+                        }
+                    }
+                }
+                item { Text("Application Metadata (${manifest.metadata.size})", color = BlueGrey, fontWeight = FontWeight.Bold) }
+                items(manifest.metadata.entries.toList()) { (key, value) -> SelectionContainer { Text("$key = $value", color = Muted, fontSize = 10.sp) } }
+            }
+        }
+
+        BrowseSection("native", "Native Libraries — ملفات ELF", "${r.advanced?.nativeLibraries?.size ?: r.nativeLibs.size} libraries", openSection, { openSection = if (openSection == "native") "" else "native" }) {
+            val libs = r.advanced?.nativeLibraries.orEmpty()
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+                items(libs) { lib ->
+                    SelectionContainer { Text("${lib.path}\nABI=${lib.abi ?: "unknown"} • ${if (lib.validElf) "ELF${if (lib.elfClass == 2) "64" else "32"} machine=${lib.machine}" else "Invalid ELF header"}", color = if (lib.validElf) Muted else Color(0xFFFFA0A0), fontSize = 10.sp, modifier = Modifier.padding(vertical = 4.dp)) }
+                }
+            }
+        }
+
+        BrowseSection("resources", "Resources & Assets — مجلدات الموارد", "${r.advanced?.resources?.size ?: 0} entries", openSection, { openSection = if (openSection == "resources") "" else "resources" }) {
+            if (selectedResourceGroup == null) {
+                resourceGroups.toSortedMap().forEach { (category, paths) -> TextButton(onClick = { selectedResourceGroup = category }) { Text("📁 $category (${paths.size})") } }
+            } else {
+                val paths = resourceGroups[selectedResourceGroup].orEmpty()
+                TextButton(onClick = { selectedResourceGroup = null }) { Text("← مجلدات الموارد") }
+                Text("$selectedResourceGroup • ${paths.size} عنصر", color = BlueGrey, fontWeight = FontWeight.Bold)
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) { items(paths) { path -> SelectionContainer { Text(path, color = Muted, fontSize = 10.sp) } } }
+            }
+            Text("ملاحظة: هذا جرد مسارات ZIP؛ لا يعني فك resources.arsc أو XML ثنائي للموارد.", color = Muted, fontSize = 10.sp)
+        }
+
+        BrowseSection("api", "API / Crypto — القيم المكتشفة كاملة", "${r.api?.endpoints?.size ?: 0} URLs • ${r.crypto?.evidence?.size ?: 0} Crypto evidence", openSection, { openSection = if (openSection == "api") "" else "api" }) {
+            r.api?.hosts.orEmpty().forEach { SelectionContainer { Text("Host • $it", color = BlueGrey, fontSize = 10.sp) } }
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                item { Text("API Endpoints (${r.api?.endpoints?.size ?: 0})", color = BlueGrey, fontWeight = FontWeight.Bold) }
+                items(r.api?.endpoints.orEmpty()) { endpoint ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        SelectionContainer { Text(endpoint.value, color = Color(0xFF8FE0A7), fontSize = 10.sp) }
+                        Text("${endpoint.source} • ${endpoint.confidence}", color = Muted, fontSize = 9.sp)
+                    }
+                }
+                item { Text("Crypto Findings (${r.crypto?.findings?.size ?: 0})", color = BlueGrey, fontWeight = FontWeight.Bold) }
+                items(r.crypto?.findings.orEmpty()) { finding -> SelectionContainer { Text("${finding.ruleId} • ${finding.title}\n${finding.description}", color = Muted, fontSize = 10.sp) } }
+                item { Text("Crypto Evidence (${r.crypto?.evidence?.size ?: 0})", color = BlueGrey, fontWeight = FontWeight.Bold) }
+                items(r.crypto?.evidence.orEmpty()) { evidence -> SelectionContainer { Text("${evidence.source} • ${evidence.kind}\n${evidence.value}", color = Muted, fontSize = 10.sp) } }
+            }
+            Text("تُعرض عناوين URL والقيم كما استُخرجت من الملف محلياً، بما فيها query parameters.", color = Color(0xFFFFD08A), fontSize = 10.sp)
+        }
+
+        BrowseSection("secrets", "Sensitive Data — مفاتيح وتوكنات وقيم خام", "${r.secrets?.candidates?.size ?: 0} candidates", openSection, { openSection = if (openSection == "secrets") "" else "secrets" }) {
+            val secrets = r.secrets
+            if (secrets == null) Text("محرك فحص القيم الحساسة غير متاح لهذا التقرير.", color = Muted, fontSize = 11.sp)
+            else {
+                Text("تُعرض القيمة الأصلية كاملة دون إخفاء أو استبدال. تُحفظ كنص واضح داخل مساحة Matheus الخاصة، ولا تُرسل إلى خدمة خارجية.", color = Color(0xFFFFD08A), fontSize = 10.sp)
+                Text("${secrets.scannedFiles} files • ${secrets.scannedBytes} bytes • ${secrets.candidates.size} candidates", color = Muted, fontSize = 10.sp)
+                secrets.warnings.forEach { Text("تحذير: $it", color = Color(0xFFFFD08A), fontSize = 10.sp) }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
+                    items(secrets.candidates) { candidate ->
+                        Column(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
+                            Text("${candidate.label} • ${candidate.provider}", color = BlueGrey, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            Text("${candidate.classification} • ${candidate.confidence} • ${candidate.source}:${candidate.line}", color = Muted, fontSize = 9.sp)
+                            if (candidate.contextPreview.isNotBlank()) SelectionContainer { Text("السطر الأصلي: ${candidate.contextPreview}", color = Muted, fontSize = 9.sp) }
+                            SelectionContainer { Text(candidate.rawValue, color = Color(0xFFFFD08A), fontSize = 11.sp) }
+                            Text("SHA-256 fingerprint: ${candidate.fingerprint}", color = Muted, fontSize = 9.sp)
+                            HorizontalDivider(color = Color(0xFF303744))
+                        }
+                    }
+                }
+            }
+        }
+
+        BrowseSection("playlists", "Stream / Playlist — ملفات القوائم", "${playlists.size} playlists", openSection, { openSection = if (openSection == "playlists") "" else "playlists" }) {
+            if (selectedPlaylistSource == null) {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                    items(playlists) { playlist -> TextButton(onClick = { selectedPlaylistSource = playlist.source }) { Text("📁 ${playlist.source} • ${playlist.entries.size} URLs") } }
+                }
+            } else {
+                TextButton(onClick = { selectedPlaylistSource = null }) { Text("← جميع القوائم") }
+                currentPlaylist?.let { playlist ->
+                    Text("${playlist.source} • ${playlist.encoding} • ${playlist.originalBytes.size} bytes • ${playlist.entries.size} URLs", color = BlueGrey, fontSize = 10.sp)
                     playlist.warnings.forEach { Text("تحذير: $it", color = Color(0xFFFFD08A), fontSize = 10.sp) }
-                    playlist.entries.forEach { entry ->
-                        Text("السطر ${entry.lineNumber} • offset ${entry.byteOffset} • ${entry.url ?: "بدون URL"}", color = Color(0xFF8FE0A7), fontSize = 10.sp)
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
+                        items(playlist.entries) { entry -> SelectionContainer { Text("line ${entry.lineNumber} • offset ${entry.byteOffset} • ${entry.url ?: "بدون URL"}", color = Color(0xFF8FE0A7), fontSize = 10.sp) } }
                     }
-                    Surface(color = Color(0xFF0B0E13), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Text(playlist.originalText, color = Color(0xFFD5DFEA), fontSize = 9.sp, lineHeight = 13.sp, modifier = Modifier.padding(10.dp))
+                    Box(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                        SelectionContainer { Text(playlist.originalText, color = Color(0xFFD5DFEA), fontSize = 9.sp, lineHeight = 13.sp) }
                     }
                 }
             }
-            Text("ملاحظة: الموارد هنا أسماء ومسارات داخل ZIP فقط؛ لا يعني ذلك فك resources.arsc أو XML ثنائي للموارد.", color = Muted, fontSize = 10.sp)
         }
     }
 }
+
+@Composable private fun BrowseSection(
+    id: String,
+    title: String,
+    summary: String,
+    openSection: String,
+    onToggle: () -> Unit,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    Surface(color = Panel, shape = RoundedCornerShape(15.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Row(Modifier.fillMaxWidth().clickable(onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, color = Silver, fontWeight = FontWeight.SemiBold)
+                    Text(summary, color = Muted, fontSize = 10.sp)
+                }
+                Text(if (openSection == id) "−" else "+", color = BlueGrey, fontSize = 22.sp)
+            }
+            if (openSection == id) {
+                HorizontalDivider(color = Color(0xFF303744), modifier = Modifier.padding(vertical = 8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp), content = content)
+            }
+        }
+    }
+}
+
 @Composable private fun Detail(label: String, value: String) { Column { Text(label, color = Muted, fontSize = 10.sp); Text(value, color = Color.White, fontSize = 13.sp) } }

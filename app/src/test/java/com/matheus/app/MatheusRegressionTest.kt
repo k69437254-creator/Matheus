@@ -104,8 +104,10 @@ class MatheusRegressionTest {
         val inventory = com.matheus.app.apk.AdvancedApkInspector().analyze(apk).getOrThrow()
         assertEquals("com.example.fixture", inventory.manifest?.packageName)
         assertEquals(listOf("classes.dex", "classes2.dex"), inventory.dexIndexes.map { it.source }.sorted())
-        assertTrue(inventory.evidence.any { it.kind == EvidenceKind.DEX_CLASS })
-        assertTrue(inventory.evidence.any { it.kind == EvidenceKind.DEX_FIELD })
+        assertEquals(2, inventory.evidence.count { it.kind == EvidenceKind.DEX_INDEX })
+        assertTrue(inventory.dexIndexes.flatMap { it.classes }.any { it.fields.isNotEmpty() })
+        assertTrue(inventory.dexIndexes.flatMap { it.classes }.any { it.methods.isNotEmpty() })
+        assertFalse(inventory.evidence.any { it.kind in setOf(EvidenceKind.DEX_CLASS, EvidenceKind.DEX_METHOD, EvidenceKind.DEX_FIELD, EvidenceKind.DEX_CALL, EvidenceKind.DEX_STRING) })
         assertTrue(inventory.evidence.any { it.kind == EvidenceKind.PERMISSION && it.value == "android.permission.INTERNET" })
         assertEquals(listOf("res/layout/main.xml"), inventory.resourceGroups["Layouts"])
         assertEquals(listOf("res/values/strings.xml"), inventory.resourceGroups["Strings"])
@@ -264,7 +266,7 @@ class MatheusRegressionTest {
 
     @Test fun evidenceRoundTripPreservesAllFieldsAndSkipsCorruptReports() {
         val dir = Files.createTempDirectory("repository").toFile(); val repo = EvidenceRepository(dir)
-        val ev = Evidence(id = "e1", engine = EngineId.CRYPTO, kind = EvidenceKind.CRYPTO_REFERENCE, source = "classes2.dex", value = "MD5", confidence = Confidence.INFERRED, details = mapOf("context" to "getInstance"), collectedAtMs = 123)
+        val ev = Evidence(id = "e1", engine = EngineId.CRYPTO, kind = EvidenceKind.CRYPTO_REFERENCE, source = "classes2.dex", value = "MD5 \"raw\"\nسطر ثانٍ", confidence = Confidence.INFERRED, details = mapOf("context" to "getInstance", "raw" to "قيمة كاملة\nبلا إخفاء"), collectedAtMs = 123)
         val finding = Finding(id = "f1", engine = EngineId.CRYPTO, ruleId = "CRYPTO_MD5", title = "title", description = "desc", severity = Severity.HIGH, confidence = Confidence.INFERRED, evidenceIds = listOf("e1"), remediation = "replace algorithm")
         val original = AnalysisSession(id = "s1", sourceName = "app.apk", sourceSha256 = "abc", startedAt = 42, findings = listOf(finding), evidence = listOf(ev), warnings = listOf("warning"))
         assertTrue(repo.save(original)); assertEquals(original, repo.list().single())
@@ -272,13 +274,27 @@ class MatheusRegressionTest {
         val restored = repo.listWithWarnings(); assertEquals(1, restored.sessions.size); assertEquals(1, restored.warnings.size)
     }
 
+    @Test fun evidenceRepositoryStreamsLargeReportsAndPreservesFullUnicodeValues() {
+        val dir = Files.createTempDirectory("repository-large").toFile()
+        val repo = EvidenceRepository(dir, maxReportBytes = 8L * 1024 * 1024)
+        val items = (0 until 6_000).map { index ->
+            Evidence(id = "large-$index", engine = EngineId.APK, kind = EvidenceKind.DEX_INDEX,
+                source = "classes$index.dex", value = "قيمة خام-$index-" + "x".repeat(128), confidence = Confidence.CONFIRMED)
+        }
+        val session = AnalysisSession(id = "large-session", sourceName = "large.apk", startedAt = 99, evidence = items)
+        assertTrue(repo.save(session))
+        val restored = repo.list().single()
+        assertEquals(items.size, restored.evidence.size)
+        assertEquals(items.last(), restored.evidence.last())
+    }
+
     @Test fun coordinatorRunsOnlyApplicableApkEnginesAndLinksEvidence() {
-        val f = zip("AndroidManifest.xml" to byteArrayOf(1), "classes.dex" to text("MD5 AES/ECB"), "classes2.dex" to text("https://api.example.com/v1"), "resources.arsc" to byteArrayOf(1, 2), "res/raw/config.xml" to text("<config/>"), "lib/arm64-v8a/libvalid.so" to byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0xb7.toByte(), 0), "lib/arm64-v8a/libbad.so" to text("not an ELF"))
+        val f = zip("AndroidManifest.xml" to byteArrayOf(1), "classes.dex" to text("MD5 AES/ECB"), "classes2.dex" to text("https://api.example.com/v1"), "assets/config.json" to text("{\"api_key\":\"local-sensitive-value-123456\"}"), "resources.arsc" to byteArrayOf(1, 2), "res/raw/config.xml" to text("<config/>"), "lib/arm64-v8a/libvalid.so" to byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0xb7.toByte(), 0), "lib/arm64-v8a/libbad.so" to text("not an ELF"))
         val repository = EvidenceRepository(Files.createTempDirectory("coordinator").toFile())
         val coordinator = AnalysisCoordinator(repository)
         val report = coordinator.analyze(f)
-        assertTrue(report.saved); assertEquals(4, report.engines.count { it.status == EngineExecutionStatus.EXECUTED })
-        assertEquals(7, report.engines.size)
+        assertTrue(report.saved); assertEquals(5, report.engines.count { it.status == EngineExecutionStatus.EXECUTED })
+        assertEquals(8, report.engines.size)
         assertEquals(EngineExecutionStatus.SKIPPED, report.engines.single { it.engine == EngineId.STORAGE }.status)
         assertEquals(EngineExecutionStatus.EXECUTED, report.engines.single { it.engine == EngineId.EVIDENCE }.status)
         assertEquals(EngineExecutionStatus.UNAVAILABLE, report.engines.single { it.engine == EngineId.FRIDA }.status)
@@ -287,6 +303,9 @@ class MatheusRegressionTest {
         assertEquals(2, inventory.dexEntries.size); assertEquals(2, inventory.nativeLibraries.size)
         assertTrue(inventory.nativeLibraries.any { it.validElf }); assertTrue(inventory.nativeLibraries.any { !it.validElf }); assertTrue(inventory.resources.isNotEmpty())
         assertTrue(report.engines.single { it.engine == EngineId.API }.evidence.isNotEmpty())
+        val secretReport = report.engines.single { it.engine == EngineId.SECRETS }.payload as com.matheus.app.secrets.SecretScanReport
+        assertTrue(secretReport.candidates.any { it.rawValue == "local-sensitive-value-123456" })
+        assertTrue(report.session.evidence.any { it.engine == EngineId.SECRETS && it.value == "local-sensitive-value-123456" })
         assertTrue(report.session.findings.all { finding -> finding.evidenceIds.all { id -> report.session.evidence.any { it.id == id } } })
         assertEquals(report.session, repository.list().single())
     }
@@ -300,7 +319,7 @@ class MatheusRegressionTest {
             assertEquals(EngineExecutionStatus.SKIPPED, report.engines.single { it.engine == engine }.status)
         }
         assertEquals(EngineExecutionStatus.EXECUTED, report.engines.single { it.engine == EngineId.EVIDENCE }.status)
-        assertEquals(7, report.engines.size)
+        assertEquals(8, report.engines.size)
     }
 
     @Test fun coordinatorCancellationKeepsCompletedResultsAndDoesNotRunNetwork() {

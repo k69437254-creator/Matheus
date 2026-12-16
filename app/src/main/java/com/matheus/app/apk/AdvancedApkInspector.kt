@@ -51,11 +51,12 @@ class AdvancedApkInspector(private val options: ApkInspectOptions = ApkInspectOp
                         else DexExplorer.analyze(name, dexBytes, options.maxDexBytes)
                             .onSuccess { index ->
                                 dexIndexes += index
-                                index.classes.forEach { cls -> ev += Evidence(engine = id, kind = EvidenceKind.DEX_CLASS, source = name, value = cls.descriptor, confidence = Confidence.CONFIRMED) }
-                                index.classes.flatMap { it.methods }.forEach { method -> ev += Evidence(engine = id, kind = EvidenceKind.DEX_METHOD, source = name, value = method.signature, confidence = Confidence.CONFIRMED) }
-                                index.classes.flatMap { cls -> cls.fields.map { cls.descriptor to it.signature } }.forEach { (owner, field) -> ev += Evidence(engine = id, kind = EvidenceKind.DEX_FIELD, source = name, value = "$owner -> $field", confidence = Confidence.CONFIRMED) }
-                                index.classes.flatMap { cls -> cls.methods.flatMap { method -> method.methodReferences.map { cls.descriptor to it } } }.forEach { (owner, call) -> ev += Evidence(engine = id, kind = EvidenceKind.DEX_CALL, source = name, value = "$owner -> $call", confidence = Confidence.CONFIRMED) }
-                                index.strings.forEach { value -> ev += Evidence(engine = id, kind = EvidenceKind.DEX_STRING, source = name, value = value, confidence = Confidence.CONFIRMED) }
+                                val methodCount = index.classes.sumOf { it.methods.size }
+                                val fieldCount = index.classes.sumOf { it.fields.size }
+                                // Full DEX details remain in dexIndexes for the DEX browser. Do not duplicate every symbol in Evidence.
+                                ev += Evidence(engine = id, kind = EvidenceKind.DEX_INDEX, source = name,
+                                    value = "classes=${index.classes.size};methods=$methodCount;fields=$fieldCount;strings=${index.strings.size};truncated=${index.truncated}",
+                                    confidence = Confidence.CONFIRMED)
                                 if (index.truncated) warnings += "نتائج $name محدودة بحدود الأمان؛ بعض العناصر لم تُعرض"
                             }
                             .onFailure { warnings += "تعذر تحليل $name: ${it.message ?: it.javaClass.simpleName}" }
