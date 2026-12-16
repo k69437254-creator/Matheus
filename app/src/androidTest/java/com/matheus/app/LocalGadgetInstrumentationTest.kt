@@ -21,8 +21,8 @@ class LocalGadgetInstrumentationTest {
         val source = "Matheus.emit('android-instrumentation', 'GADGET_JS_EXECUTED_IN_MATHEUS');"
 
         android.util.Log.i("MatheusGadgetTest", "CALLING_GADGET_DOWNLOAD")
-        val download = runtime.downloadGadget { progress, total ->
-            android.util.Log.i("MatheusGadgetTest", "GADGET_DOWNLOAD_PROGRESS=$progress/$total")
+        val download = runtime.downloadGadget { progress ->
+            android.util.Log.i("MatheusGadgetTest", "GADGET_DOWNLOAD_PROGRESS=${progress.downloaded}/${progress.total}")
         }
         android.util.Log.i("MatheusGadgetTest", "GADGET_DOWNLOAD_RETURNED success=${download.isSuccess}")
         assertTrue("Official Gadget download/validation failed: ${download.exceptionOrNull()?.message}", download.isSuccess)
