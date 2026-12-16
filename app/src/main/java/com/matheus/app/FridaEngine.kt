@@ -16,20 +16,13 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 
-/** Frida integration. Discovery, backend verification, target selection and sessions are separate. */
+/** Frida integration with an embedded, in-process Gadget path for Matheus itself. */
 class FridaEngine(private val context: android.content.Context) {
     private val root = File(context.filesDir, "frida").apply { mkdirs() }
     val scripts = ScriptManager(File(root, "scripts"))
     val sessions = SessionManager(File(root, "sessions"))
     private val runtime = RuntimeManager(root)
-    // MATHEUS_FRIDA_TERMUX_BRIDGE_V1
-    private val termuxBridge = TermuxFridaBridge(context)
-
-    fun inspectTermuxRuntime(): TermuxFridaBridge.CommandResult = termuxBridge.inspectTools()
-    fun probeTermuxGadget(host: String, port: Int): Pair<TermuxFridaBridge.CommandResult, List<TermuxFridaBridge.FridaProcess>> = termuxBridge.listProcesses(host, port)
-    fun startTermuxGadgetSession(host: String, port: Int, source: String): Result<TermuxFridaBridge.SessionStart> = termuxBridge.startGadgetSession(host, port, source)
-    fun readTermuxGadgetSession(id: String): TermuxFridaBridge.CommandResult = termuxBridge.readSession(id)
-    fun stopTermuxGadgetSession(id: String): TermuxFridaBridge.CommandResult = termuxBridge.stopSession(id)
+    private val localGadget = com.matheus.app.frida.LocalGadgetRuntime(context)
     val targets = TargetManager(context.packageManager, runtime)
     private var active: FridaSession? = null
 
@@ -40,6 +33,11 @@ class FridaEngine(private val context: android.content.Context) {
     fun deleteScript(name: String) = scripts.delete(name)
     fun loadScripts(): List<Script> = scripts.list()
     fun activeSession(): FridaSession? = active
+    fun localGadgetStatus() = localGadget.status()
+    fun startLocalGadget(scriptName: String, source: String) = localGadget.start(scriptName, source)
+    fun stopLocalGadget() = localGadget.stop()
+    fun localGadgetEvents() = localGadget.events()
+    fun clearLocalGadgetEvents() = localGadget.clearEvents()
 
     @Synchronized
     fun start(target: Target, script: Script, listener: EventListener): Result<FridaSession> {

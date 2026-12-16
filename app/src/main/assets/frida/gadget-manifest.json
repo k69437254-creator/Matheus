@@ -1,0 +1,11 @@
+{
+  "version": "16.7.19",
+  "source": "https://github.com/frida/frida/releases/tag/16.7.19",
+  "license": "wxWindows Library Licence 3.1 with Frida exception; see FRIDA-COPYING",
+  "gadgetSha256": {
+    "arm64-v8a": "61be4bbeae285bb19164dc9eebee58669f6ad2ab4b4d64422ea0a779731b0898",
+    "armeabi-v7a": "ffa00a56ca8e3eafd3642acec1e569e3c1e0f6a30383344d2b44d1364eacc544",
+    "x86": "446adadc87345310c465fa98c2c0878e7c00ef2316b757da9d4cff0773aca1db",
+    "x86_64": "66fd1cba961a99bb98e8bfd2a1399c6a35bb46b82f8793ef2353b0abbfced8b9"
+  }
+}
