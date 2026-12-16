@@ -218,6 +218,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
 
 @Composable private fun FridaEmbeddedPanel(engine: FridaEngine) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var scriptName by remember { mutableStateOf("matheus-self-check") }
     var script by remember { mutableStateOf("Matheus.emit('self-test', 'Gadget script executed inside the Matheus app');") }
     var savedScripts by remember { mutableStateOf(engine.loadScripts()) }
@@ -242,7 +243,32 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                 Text("يُحمّل Frida Gadget الرسمي عبر JNI داخل Matheus نفسه، وتُحفظ السكربتات والأحداث في مساحة التطبيق. هذا لا يحقن تطبيقات أخرى ولا يتجاوز Android Sandbox؛ تحليل تطبيق آخر يتطلب Root مصرحاً أو Gadget مدمجاً في نسخة تملك حق تعديلها.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
                 Text("الحالة: ${if (status.loaded) "Gadget محمّل داخل Matheus" else "غير محمّل"}", color = if (status.loaded) Color(0xFF8FE0A7) else Color(0xFFFFD08A), fontWeight = FontWeight.Bold)
                 Text("الإصدار ${status.gadgetVersion} • ABI ${status.abi ?: "غير مدعوم"} • أحداث ${events.size}", color = Muted, fontSize = 11.sp)
+                Text("State: ${status.state}", color = BlueGrey, fontSize = 11.sp)
                 Text(status.message, color = Muted, fontSize = 11.sp, lineHeight = 17.sp)
+            }
+        }
+
+        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("Gadget الرسمي", color = Silver, fontWeight = FontWeight.Bold)
+                Text("التنزيل منفصل عن التحميل: يجلب Matheus أصل ABI الفعلي من إصدار Frida الرسمي، ويتحقق من digest الأرشيف وELF قبل تثبيته محلياً.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = !busy && !status.loaded, onClick = {
+                        scope.launch {
+                            busy = true
+                            val result = withContext(Dispatchers.IO) { engine.downloadLocalGadget() }
+                            result.onSuccess { output = it.message; status = it; events = engine.localGadgetEvents() }
+                                .onFailure { output = it.message ?: "تعذر تنزيل Gadget الرسمي" }
+                            busy = false
+                        }
+                    }, modifier = Modifier.weight(1f)) { Text(if (busy) "جارٍ التنزيل…" else "تنزيل والتحقق") }
+                    OutlinedButton(onClick = {
+                        val text = engine.exportLocalGadgetDiagnostics()
+                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Matheus Frida diagnostics", text))
+                        output = "تم نسخ سجل Frida التشخيصي"
+                    }, modifier = Modifier.weight(1f)) { Text("نسخ التشخيص") }
+                }
             }
         }
 

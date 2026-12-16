@@ -34,10 +34,13 @@ class FridaEngine(private val context: android.content.Context) {
     fun loadScripts(): List<Script> = scripts.list()
     fun activeSession(): FridaSession? = active
     fun localGadgetStatus() = localGadget.status()
+    fun downloadLocalGadget(onProgress: (com.matheus.app.frida.LocalGadgetRuntime.DownloadProgress) -> Unit = { _ -> }) = localGadget.downloadGadget(onProgress)
+    fun cancelLocalGadgetDownload() = localGadget.cancelDownload()
     fun startLocalGadget(scriptName: String, source: String) = localGadget.start(scriptName, source)
     fun stopLocalGadget() = localGadget.stop()
     fun localGadgetEvents() = localGadget.events()
     fun clearLocalGadgetEvents() = localGadget.clearEvents()
+    fun exportLocalGadgetDiagnostics() = localGadget.exportDiagnostics()
 
     @Synchronized
     fun start(target: Target, script: Script, listener: EventListener): Result<FridaSession> {

@@ -84,6 +84,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     // Google-maintained smali/baksmali (BSD-3-Clause): real DEX parsing and disassembly.
     implementation("com.android.tools.smali:smali-baksmali:3.0.10")
+    implementation("org.tukaani:xz:1.9")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
