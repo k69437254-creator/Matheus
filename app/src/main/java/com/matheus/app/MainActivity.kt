@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -165,68 +166,155 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
 }
 
 @Composable private fun FridaDashboard(engine: FridaEngine, modifier: Modifier) {
-    var status by remember { mutableStateOf(FridaEngine.RuntimeStatus(FridaEngine.EngineState.CLIENT_MISSING, null, null, "جارٍ فحص Runtime…")) }
-    var targets by remember { mutableStateOf(emptyList<FridaEngine.Target>()) }
-    var scripts by remember { mutableStateOf(engine.loadScripts()) }
-    var selectedTarget by remember { mutableStateOf<FridaEngine.Target?>(null) }
-    var selectedScript by remember { mutableStateOf<FridaEngine.Script?>(null) }
-    var source by remember { mutableStateOf("Java.perform(function () { send({event: 'ready', message: 'authorized test'}); });") }
-    var scriptName by remember { mutableStateOf("monitor") }
-    var log by remember { mutableStateOf(listOf<FridaEngine.Event>()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var sessionState by remember { mutableStateOf(FridaEngine.SessionState.IDLE) }
-    var runtimeImportKind by remember { mutableStateOf("client") }
-    var runtimeMessage by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(engine) {
-        runCatching { withContext(Dispatchers.IO) { engine.inspect() to engine.listTargets() } }
-            .onSuccess { status = it.first; targets = it.second }
-            .onFailure { runtimeMessage = it.message ?: "تعذر فحص Runtime" }
-    }
-    val runtimePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                runCatching { withContext(Dispatchers.IO) { engine.importRuntime(uri, runtimeImportKind).getOrThrow() } }
-                    .onSuccess { runtimeMessage = "تم استيراد $it؛ أُعيد فحص Runtime." }
-                    .onFailure { runtimeMessage = it.message ?: "فشل استيراد Runtime" }
-                runCatching { withContext(Dispatchers.IO) { engine.inspect() to engine.listTargets() } }
-                    .onSuccess { status = it.first; targets = it.second }
-                    .onFailure { runtimeMessage = it.message ?: "تعذر إعادة فحص Runtime" }
-            }
-        }
-    }
-    LazyColumn(modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(top = 22.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(top = 22.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { Header() }
-        item { StatusCard(status, {
-            scope.launch {
-                runCatching { withContext(Dispatchers.IO) { engine.inspect() to engine.listTargets() } }
-                    .onSuccess { status = it.first; targets = it.second }
-                    .onFailure { error = it.message ?: "تعذر تحديث حالة Frida" }
-            }
-        }) }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("إدارة Runtime", color = Silver, fontWeight = FontWeight.Bold)
-                Text("استورد ملفات Frida الرسمية التي تملك حق استخدامها. لا يكفي وجود Termux لأن عزل Android يمنع رؤيته تلقائيًا.", color = Muted, fontSize = 11.sp)
+        item { FridaTermuxPanel(engine) }
+    }
+}
+
+@Composable private fun FridaTermuxPanel(engine: FridaEngine) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var host by remember { mutableStateOf("127.0.0.1") }
+    var port by remember { mutableStateOf("27042") }
+    var script by remember { mutableStateOf("Java.perform(function () { send({event: 'matheus-ready'}); });") }
+    var scriptName by remember { mutableStateOf("safe-monitor") }
+    var savedScripts by remember { mutableStateOf(engine.loadScripts()) }
+    var targets by remember { mutableStateOf(emptyList<FridaEngine.Target>()) }
+    var selectedTarget by remember { mutableStateOf<FridaEngine.Target?>(null) }
+    var toolStatus by remember { mutableStateOf("لم يتم فحص Frida داخل Termux بعد") }
+    var output by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var sessionId by remember { mutableStateOf<String?>(null) }
+    var sessionPid by remember { mutableStateOf<Long?>(null) }
+    val parsedPort = port.toIntOrNull()
+
+    LaunchedEffect(engine) {
+        runCatching { withContext(Dispatchers.IO) { engine.listTargets().filter { it.gadget && it.gadgetInfo.configurationValid } } }
+            .onSuccess { targets = it }
+            .onFailure { output = it.message ?: "تعذر قراءة التطبيقات المثبتة" }
+        savedScripts = engine.loadScripts()
+    }
+
+    fun runTask(block: () -> String, onDone: (String) -> Unit) {
+        if (busy) return
+        scope.launch {
+            busy = true
+            try { onDone(withContext(Dispatchers.IO) { block() }) }
+            catch (e: Exception) { output = e.message ?: "فشلت العملية" }
+            finally { busy = false }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("FRIDA • TERMUX BRIDGE", color = Silver, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                Text("تشغيل Frida من بيئة Termux", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                Text("هذا المسار لا يحاول تنفيذ ملفات ثنائية من مجلد Matheus الخاص. Termux يشغّل أدوات Frida بصلاحياته، وMatheus يتصل عبر واجهة RUN_COMMAND الرسمية.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
+                Text("الإعداد الأول مرة واحدة", color = Silver, fontWeight = FontWeight.Bold)
+                Text("1) افتح Termux ونفّذ: pkg update -y && pkg install root-repo -y && pkg install frida -y\n2) فعّل allow-external-apps = true في ~/.termux/termux.properties ثم أعد تشغيل Termux.\n3) من معلومات تطبيق Matheus امنحه صلاحية: Run commands in Termux environment.", color = Muted, fontSize = 11.sp, lineHeight = 17.sp)
+                Text("لا يفعّل Matheus هذه الصلاحية تلقائيًا؛ يجب أن توافق عليها بنفسك.", color = Color(0xFFFFD08A), fontSize = 11.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { runtimeImportKind = "client"; runtimePicker.launch(arrayOf("application/octet-stream", "application/x-executable")) }) { Text("استيراد Client") }
-                    OutlinedButton(onClick = { runtimeImportKind = "server"; runtimePicker.launch(arrayOf("application/octet-stream", "application/x-executable")) }) { Text("استيراد Server") }
+                    Button(enabled = !busy, onClick = {
+                        runTask({
+                            val r = engine.inspectTermuxRuntime()
+                            if (r.successful) "Frida CLI و frida-ps متاحان داخل Termux.\n${r.combined}" else "${r.error ?: "فشل فحص الأدوات"}\n${r.combined}"
+                        }) { toolStatus = it; output = it }
+                    }) { Text(if (busy) "جارٍ الفحص…" else "فحص أدوات Frida") }
                 }
-                runtimeMessage?.let { Text(it, color = if (it.startsWith("تم")) Color(0xFF8FE0A7) else Color(0xFFFFA0A0), fontSize = 11.sp) }
+                Text(toolStatus, color = if (toolStatus.contains("متاحان")) Color(0xFF8FE0A7) else Muted, fontSize = 11.sp)
             }
         }
-        item { Text("الأهداف المتاحة", color = Silver, fontWeight = FontWeight.Bold) }
-        if (targets.isEmpty()) item { Text("لا توجد تطبيقات قابلة للاختيار أو تعذر قراءتها.", color = Muted, fontSize = 12.sp) }
-        items(targets) { target -> TargetRow(target, target == selectedTarget) { selectedTarget = target } }
-        item { Text("سكربت JavaScript", color = Silver, fontWeight = FontWeight.Bold) }
-        item { OutlinedTextField(scriptName, { scriptName = it }, label = { Text("اسم السكربت") }, modifier = Modifier.fillMaxWidth(), singleLine = true) }
-        item { OutlinedTextField(source, { source = it }, label = { Text("المصدر") }, modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp), minLines = 7) }
-        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Button(onClick = { selectedScript = engine.saveScript(scriptName, source); scripts = engine.loadScripts(); error = null }) { Text("حفظ") }; OutlinedButton(onClick = { if (selectedTarget == null) error = "اختر هدفًا أولًا" else if (selectedScript == null) selectedScript = engine.saveScript(scriptName, source); val target = selectedTarget; val script = selectedScript; if (target != null && script != null) { val result = engine.start(target, script) { e -> Handler(Looper.getMainLooper()).post { log = (log + e).takeLast(200); sessionState = engine.activeSession()?.state ?: sessionState } }; result.onSuccess { sessionState = it.state; error = null }.onFailure { sessionState = FridaEngine.SessionState.FAILED; error = it.message }; } }) { Text("تشغيل الجلسة") }; OutlinedButton(onClick = { engine.stop(); sessionState = FridaEngine.SessionState.STOPPED }) { Text("إيقاف") } } }
-        item { Text("حالة الجلسة: ${sessionState.name}", color = if (sessionState == FridaEngine.SessionState.RUNNING) Color(0xFF8FE0A7) else Muted, fontSize = 12.sp) }
-        error?.let { item { Text(it, color = Color(0xFFFFA0A0), fontSize = 12.sp) } }
-        item { Text("السجل المباشر (${log.size})", color = Silver, fontWeight = FontWeight.Bold) }
-        items(log.reversed()) { event -> Text("${event.kind} • ${event.message}", color = if (event.kind == "error") Color(0xFFFFA0A0) else Muted, fontSize = 11.sp) }
-        item { Text("الجلسات المحفوظة: ${engine.sessions.list().size}", color = Muted, fontSize = 11.sp) }
+
+        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("أهداف Gadget المتوافقة", color = Silver, fontWeight = FontWeight.Bold)
+                Text("يجب أن يكون التطبيق الذي تختاره مملوكًا لك أو لديك تصريح بتعديله، وأن يحتوي Frida Gadget مدمجًا وموقّعًا ضمن APK. لا يستطيع هذا المسار حقن التطبيقات العادية غير المعدّلة على جهاز بلا Root.", color = Muted, fontSize = 11.sp, lineHeight = 17.sp)
+                if (targets.isEmpty()) {
+                    Text("لم يُكتشف حالياً تطبيق مثبت يحتوي Gadget بإعداد Listen متوافق. أعد بناء التطبيق المستهدف مع Gadget ثم ثبّته وافتحه.", color = Color(0xFFFFD08A), fontSize = 11.sp)
+                } else {
+                    targets.forEach { target ->
+                        val selected = selectedTarget == target
+                        Surface(color = if (selected) Color(0xFF253246) else Color(0xFF10151D), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().clickable {
+                            selectedTarget = target
+                            host = target.gadgetInfo.host ?: "127.0.0.1"
+                            port = (target.gadgetInfo.port ?: 27042).toString()
+                        }) {
+                            Row(Modifier.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(target.label, color = Color.White, fontWeight = FontWeight.Medium)
+                                    Text(target.packageName, color = Muted, fontSize = 10.sp)
+                                    Text(target.gadgetInfo.reason, color = Muted, fontSize = 10.sp)
+                                }
+                                Text(if (selected) "محدد" else "اختيار", color = BlueGrey, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+                selectedTarget?.let { target ->
+                    OutlinedButton(enabled = !busy, onClick = {
+                        val launch = context.packageManager.getLaunchIntentForPackage(target.packageName)
+                        if (launch == null) output = "لا توجد شاشة تشغيل لهذا التطبيق" else context.startActivity(launch)
+                    }, modifier = Modifier.fillMaxWidth()) { Text("فتح التطبيق المحدد لتشغيل Gadget") }
+                }
+            }
+        }
+
+        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("اتصال Gadget", color = Silver, fontWeight = FontWeight.Bold)
+                OutlinedTextField(host, { host = it }, label = { Text("Host") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(port, { port = it.filter(Char::isDigit).take(5) }, label = { Text("Port") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedButton(enabled = !busy && parsedPort != null && parsedPort in 1..65535, onClick = {
+                    runTask({
+                        val (result, processes) = engine.probeTermuxGadget(host.trim(), parsedPort!!)
+                        if (!result.successful) result.combined.ifBlank { "لم ينجح اتصال Frida" }
+                        else "اتصال Frida ناجح.\n" + processes.joinToString("\n") { "${it.name} • ${it.identifier} • PID ${it.pid ?: "?"}" }
+                    }) { output = it }
+                }, modifier = Modifier.fillMaxWidth()) { Text("اختبار الاتصال وعرض العمليات") }
+                OutlinedTextField(scriptName, { scriptName = it }, label = { Text("اسم السكربت") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(script, { script = it }, label = { Text("JavaScript Script") }, modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp), minLines = 6)
+                OutlinedButton(enabled = !busy && scriptName.isNotBlank() && script.isNotBlank(), onClick = {
+                    runCatching { engine.saveScript(scriptName, script) }
+                        .onSuccess { savedScripts = engine.loadScripts(); output = "تم حفظ السكربت ${it.name}" }
+                        .onFailure { output = it.message ?: "تعذر حفظ السكربت" }
+                }, modifier = Modifier.fillMaxWidth()) { Text("حفظ السكربت في مكتبة Matheus") }
+                if (savedScripts.isNotEmpty()) {
+                    Text("السكربتات المحفوظة", color = Silver, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    savedScripts.take(8).forEach { saved ->
+                        TextButton(onClick = { scriptName = saved.name; script = saved.source }, modifier = Modifier.fillMaxWidth()) {
+                            Text(saved.name, color = BlueGrey)
+                        }
+                    }
+                }
+                Button(enabled = !busy && parsedPort != null && parsedPort in 1..65535 && selectedTarget != null && sessionId == null, onClick = {
+                    runTask({
+                        val result = engine.startTermuxGadgetSession(host.trim(), parsedPort!!, script)
+                        result.fold({ "SESSION_ID=${it.id}\nPID=${it.pid}\n${it.message}" }, { "فشل بدء الجلسة: ${it.message}" })
+                    }) { text ->
+                        output = text
+                        sessionId = Regex("SESSION_ID=([a-f0-9]{32})").find(text)?.groupValues?.get(1)
+                        sessionPid = Regex("PID=(\\d+)").find(text)?.groupValues?.get(1)?.toLongOrNull()
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text("بدء جلسة Gadget") }
+                sessionId?.let { id ->
+                    Text("جلسة نشطة/مفتوحة: $id • PID ${sessionPid ?: "?"}", color = Color(0xFF8FE0A7), fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(enabled = !busy, onClick = { runTask({ engine.readTermuxGadgetSession(id).combined }) { output = it } }, modifier = Modifier.weight(1f)) { Text("تحديث السجل") }
+                        OutlinedButton(enabled = !busy, onClick = {
+                            runTask({ engine.stopTermuxGadgetSession(id).combined }) { output = it; sessionId = null; sessionPid = null }
+                        }, modifier = Modifier.weight(1f)) { Text("إيقاف الجلسة") }
+                    }
+                }
+                if (output.isNotBlank()) {
+                    Text("النتيجة والسجل", color = Silver, fontWeight = FontWeight.Bold)
+                    Surface(color = Color(0xFF0B0E13), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(output.takeLast(9000), color = Muted, fontSize = 10.sp, lineHeight = 15.sp, modifier = Modifier.padding(10.dp))
+                    }
+                }
+            }
+        }
     }
 }
 
