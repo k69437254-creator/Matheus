@@ -8,7 +8,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
-/** Downloads only official Frida release assets and verifies the GitHub-published archive digest. */
+/** Downloads the pinned official Frida asset; verifies a published digest when GitHub provides one. */
 object OfficialGadgetDownloader {
     /** Frida 17+ no longer bundles language bridges; keep Java.perform compatible with the runtime shipped by Matheus. */
     const val SUPPORTED_GADGET_VERSION = "16.7.19"
@@ -17,7 +17,7 @@ object OfficialGadgetDownloader {
     private const val MAX_ARCHIVE_BYTES = 200L * 1024 * 1024
     private const val MAX_EXTRACTED_BYTES = 100L * 1024 * 1024
 
-    data class Asset(val version: String, val abi: String, val name: String, val url: String, val archiveSha256: String, val size: Long)
+    data class Asset(val version: String, val abi: String, val name: String, val url: String, val archiveSha256: String?, val size: Long)
     data class Result(val asset: Asset, val extractedSha256: String, val bytes: Long)
     data class ElfHeader(val elfClass: Int, val littleEndian: Boolean, val type: Int, val machine: Int)
 
@@ -32,18 +32,32 @@ object OfficialGadgetDownloader {
     fun selectAsset(releaseJson: String, abi: String): Asset {
         val root = JSONObject(releaseJson)
         val version = root.getString("tag_name")
+        require(version == SUPPORTED_GADGET_VERSION) { "Unexpected Frida release tag: $version" }
         val assets = root.getJSONArray("assets")
         assetName(version, abi)
         for (i in 0 until assets.length()) {
             val item = assets.getJSONObject(i)
             val name = item.getString("name")
             if (name == assetName(version, abi)) {
-                val digest = item.optString("digest").removePrefix("sha256:").lowercase()
-                require(digest.matches(Regex("[0-9a-f]{64}"))) { "Official asset has no valid SHA-256 digest" }
+                val digest = if (item.isNull("digest")) {
+                    null
+                } else {
+                    item.optString("digest", "").removePrefix("sha256:").lowercase().also { published ->
+                        require(published.matches(Regex("[0-9a-f]{64}"))) { "Official asset has a malformed SHA-256 digest" }
+                    }
+                }
                 val size = item.optLong("size", -1L)
-                require(size in 1..MAX_ARCHIVE_BYTES) { "Official asset size is invalid or too large" }
+                val pinnedSize = when (abi) {
+                    "arm64-v8a" -> 7_005_552L
+                    "armeabi-v7a" -> 6_200_800L
+                    "x86" -> 8_084_680L
+                    "x86_64" -> 7_737_292L
+                    else -> throw IllegalArgumentException("Unsupported Android ABI: $abi")
+                }
+                require(size == pinnedSize) { "Official Gadget size does not match the pinned Frida 16.7.19 asset" }
                 val url = item.getString("browser_download_url")
-                require(isOfficialHttpsUrl(url)) { "Official asset URL is not an allowed HTTPS GitHub URL" }
+                val expectedUrl = "https://github.com/frida/frida/releases/download/$version/${assetName(version, abi)}"
+                require(url == expectedUrl && isOfficialHttpsUrl(url)) { "Official asset URL does not match the pinned Frida release" }
                 return Asset(version, abi, name, url, digest, size)
             }
         }
@@ -58,7 +72,9 @@ object OfficialGadgetDownloader {
         val archive = File(parent, destination.name + ".${asset.version}.xz.part")
         try {
             downloadTo(URL(asset.url), archive, asset.size, cancel, progress)
-            check(sha256(archive) == asset.archiveSha256) { "Official Gadget archive SHA-256 mismatch" }
+            asset.archiveSha256?.let { publishedDigest ->
+                check(sha256(archive) == publishedDigest) { "Official Gadget archive SHA-256 mismatch" }
+            }
             val extracted = File(parent, destination.name + ".so.part")
             XZInputStream(archive.inputStream().buffered()).use { input ->
                 extracted.outputStream().buffered().use { output ->

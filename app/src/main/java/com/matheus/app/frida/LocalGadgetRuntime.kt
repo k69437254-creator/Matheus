@@ -46,12 +46,12 @@ class LocalGadgetRuntime(context: Context) {
         diagnostic("download", "بدء تنزيل Frida Gadget الرسمي: abi=$abi")
         val result = OfficialGadgetDownloader.downloadLatest(abi, libraryFile, { cancelDownload.get() }) { done, total -> onProgress(DownloadProgress(done, total)) }
         downloadedVersion = result.asset.version
-        writeAtomically(metadataFile, JSONObject().put("version", result.asset.version).put("abi", abi).put("assetName", result.asset.name).put("archiveSize", result.asset.size).put("archiveSha256", result.asset.archiveSha256).put("extractedSha256", result.extractedSha256).put("extractedSize", result.bytes).put("url", result.asset.url).toString(2))
+        writeAtomically(metadataFile, JSONObject().put("version", result.asset.version).put("abi", abi).put("assetName", result.asset.name).put("archiveSize", result.asset.size).put("archiveSha256", result.asset.archiveSha256 ?: JSONObject.NULL).put("archiveDigestPublished", result.asset.archiveSha256 != null).put("extractedSha256", result.extractedSha256).put("extractedSize", result.bytes).put("url", result.asset.url).toString(2))
         state = State.VALIDATING
         validateGadget(abi)
         state = State.READY
-        diagnostic("download", "اكتمل التنزيل والتحقق: version=${result.asset.version} archiveSha256=${result.asset.archiveSha256} extractedSha256=${result.extractedSha256}")
-        status("تم تنزيل Gadget الرسمي والتحقق من الأرشيف وELF؛ لم يتم تحميله بعد.")
+        diagnostic("download", "اكتمل التنزيل والتحقق: version=${result.asset.version} archiveDigestPublished=${result.asset.archiveSha256 != null} archiveSha256=${result.asset.archiveSha256 ?: "not-published"} extractedSha256=${result.extractedSha256}")
+        status(if (result.asset.archiveSha256 != null) "تم تنزيل Gadget الرسمي والتحقق من بصمة SHA-256 وELF؛ لم يتم تحميله بعد." else "تم تنزيل Gadget من إصدار Frida الرسمي والتحقق من الحجم وELF؛ GitHub لم ينشر بصمة SHA-256 لهذا الملف.")
     }.onFailure {
         if (state == State.DOWNLOADING || state == State.VALIDATING) state = if (it.message?.contains("ABI", true) == true) State.ABI_MISMATCH else State.DOWNLOAD_FAILED
         diagnostic("failure", "فشل تنزيل/تحقق Gadget state=$state: ${it.message ?: it.javaClass.simpleName}")
