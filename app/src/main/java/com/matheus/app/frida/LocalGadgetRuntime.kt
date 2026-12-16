@@ -1,7 +1,6 @@
 package com.matheus.app.frida
 
 import android.content.Context
-import android.os.Build
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
@@ -90,7 +89,10 @@ class LocalGadgetRuntime(context: Context) {
     fun events(): List<FridaEventStore.Entry> = FridaEventStore.list()
     fun clearEvents() = FridaEventStore.clear()
 
-    private fun supportedAbi(): String? = Build.SUPPORTED_ABIS.firstOrNull { it in EXPECTED_SHA256 }
+    /** Use the process ABI, not the device's preference order (which may include 64-bit first for a 32-bit app). */
+    private fun supportedAbi(): String? = runCatching { NativeGadgetBridge.nativeAbi() }
+        .getOrNull()
+        ?.takeIf { it in EXPECTED_SHA256 }
 
     private fun wrapScript(userSource: String): String = """
         'use strict';

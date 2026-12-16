@@ -16,23 +16,39 @@ class LocalGadgetInstrumentationTest {
     fun loadsNativeGadgetAndPersistsJavaScriptEventInAppProcess() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val runtime = LocalGadgetRuntime(context)
+        runtime.clearEvents()
         val source = "Matheus.emit('android-instrumentation', 'GADGET_JS_EXECUTED_IN_MATHEUS');"
 
         val start = runtime.start("android-instrumentation", source)
         assertTrue("Native Gadget failed to load: ${start.exceptionOrNull()?.message}", start.isSuccess)
         assertNotNull("No ABI was selected", start.getOrNull()?.abi)
 
-        val deadline = System.currentTimeMillis() + 25_000L
-        var observed = false
-        while (System.currentTimeMillis() < deadline && !observed) {
-            observed = runtime.events().any {
-                it.kind == "android-instrumentation" && it.message == "GADGET_JS_EXECUTED_IN_MATHEUS"
-            }
-            if (!observed) Thread.sleep(250L)
-        }
-        assertTrue("Gadget loaded but no Frida JavaScript event reached the app-owned event store", observed)
+        assertTrue(
+            "Gadget loaded but no Frida JavaScript event reached the app-owned event store",
+            awaitEvent(runtime) { it.kind == "android-instrumentation" && it.message == "GADGET_JS_EXECUTED_IN_MATHEUS" }
+        )
+
+        val reload = runtime.start("android-instrumentation", "Matheus.emit('android-reload', 'GADGET_SCRIPT_RELOADED');")
+        assertTrue("Could not request Gadget script reload: ${reload.exceptionOrNull()?.message}", reload.isSuccess)
+        assertTrue(
+            "Gadget did not reload the changed script file",
+            awaitEvent(runtime) { it.kind == "android-reload" && it.message == "GADGET_SCRIPT_RELOADED" }
+        )
 
         val stopped = runtime.stop()
         assertTrue("Could not request idle script: ${stopped.exceptionOrNull()?.message}", stopped.isSuccess)
+        assertTrue(
+            "Gadget did not load the idle script after stop",
+            awaitEvent(runtime) { it.kind == "session" && it.message.contains("سكربت خامل") }
+        )
+    }
+
+    private fun awaitEvent(runtime: LocalGadgetRuntime, predicate: (com.matheus.app.frida.FridaEventStore.Entry) -> Boolean): Boolean {
+        val deadline = System.currentTimeMillis() + 25_000L
+        while (System.currentTimeMillis() < deadline) {
+            if (runtime.events().any(predicate)) return true
+            Thread.sleep(250L)
+        }
+        return false
     }
 }
