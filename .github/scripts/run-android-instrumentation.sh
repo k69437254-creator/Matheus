@@ -60,6 +60,7 @@ system_watchdog = 'WATCHDOG KILLING SYSTEM PROCESS' in logs
 gradle_log = open(os.path.join(diag, 'gradle-instrumentation.log'), errors='replace').read() if os.path.isfile(os.path.join(diag, 'gradle-instrumentation.log')) else ''
 dependency_failure = any(marker in gradle_log for marker in ('Could not resolve ', 'No cached version of ', 'Could not find ', 'Could not GET '))
 preflight_failure = os.path.isfile(os.path.join(diag, 'preflight-failure.txt'))
+shell_unresponsive = 'ShellCommandUnresponsiveException' in gradle_log or 'Unknown API Level' in gradle_log or 'No compatible devices connected' in gradle_log
 if status == 0 and started and gadget_started and gadget_returned:
     category = 'LIVE_GADGET_TEST_PASSED'
     detail = 'Test method started; native Gadget start was invoked and returned. Inspect JUnit for JavaScript event assertions.'
@@ -72,6 +73,9 @@ elif dependency_failure:
 elif preflight_failure:
     category = 'ADB_OR_EMULATOR_READINESS_FAILURE'
     detail = 'ADB did not expose a responsive API 30 device after the preflight timeout; Gradle instrumentation was not started.'
+elif shell_unresponsive:
+    category = 'ADB_OR_EMULATOR_READINESS_FAILURE'
+    detail = 'The emulator became unresponsive to ddmlib shell/property queries before the test method started; this run does not test Gadget.'
 elif not started:
     category = 'EMULATOR_OR_INSTRUMENTATION_STARTUP_FAILURE'
     detail = 'TEST_METHOD_STARTED was not observed. This run does not test Gadget and is not a code-level Gadget failure.'
