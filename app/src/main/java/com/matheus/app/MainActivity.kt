@@ -58,34 +58,27 @@ class MainActivity : ComponentActivity() {
         val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
             val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (c.moveToFirst() && i >= 0) c.getString(i) else "selected.apk"
         } ?: "selected.apk"
-        val temp = java.io.File.createTempFile("matheus-inspection-", ".apk", cacheDir)
-        return try {
-            contentResolver.openInputStream(uri)?.use { input -> temp.outputStream().use { output ->
-                val buffer = ByteArray(64 * 1024); var copied = 0L
-                while (true) {
-                    if (isCancelled()) throw CancellationException("تم إلغاء نسخ الملف")
-                    val count = input.read(buffer); if (count < 0) break
-                    copied += count; require(copied <= 512L * 1024 * 1024) { "حجم APK يتجاوز حد 512 MiB" }; output.write(buffer, 0, count)
-                }
-            } } ?: error("تعذر قراءة ملف APK")
-            val entries = ZipFile(temp).use { zip ->
-                zip.entries().asSequence().take(20_001).map { it.name }.toList().also {
-                    require(it.size <= 20_000) { "عدد مدخلات APK يتجاوز الحد الآمن (20000)" }
-                }
+        val workspace = com.matheus.app.storage.ApkWorkspaceRepository(java.io.File(filesDir, "workspace/apks"))
+        val source = contentResolver.openInputStream(uri) ?: error("تعذر قراءة ملف APK")
+        val project = workspace.importApk(source, name, isCancelled)
+        val apk = project.apk
+        val entries = ZipFile(apk).use { zip ->
+            zip.entries().asSequence().take(20_001).map { it.name }.toList().also {
+                require(it.size <= 20_000) { "عدد مدخلات APK يتجاوز الحد الآمن (20000)" }
             }
-            @Suppress("DEPRECATION") val info = packageManager.getPackageArchiveInfo(temp.absolutePath, PackageManager.GET_PERMISSIONS)
-            val mainHandler = Handler(Looper.getMainLooper())
-            val unified = AnalysisCoordinator(EvidenceRepository(java.io.File(filesDir, "evidence"))).analyze(temp, name, isCancelled) { value -> mainHandler.post { onProgress(value) } }
-            val engineResults = AnalysisPresentation.engines(unified).associateBy { it.engine }
-            val advanced = engineResults[EngineId.APK]?.payload as? ApkInventory
-            val crypto = engineResults[EngineId.CRYPTO]?.payload as? CryptoReport
-            val api = engineResults[EngineId.API]?.payload as? ApiReport
-            ApkReport(name, temp.length(), info?.packageName ?: "غير متاح", info?.versionName ?: "غير معروف", info?.applicationInfo?.minSdkVersion?.toString() ?: "غير معروف", info?.applicationInfo?.targetSdkVersion?.toString() ?: "غير معروف", info?.requestedPermissions?.toList().orEmpty(), entries.filter { Regex("""classes(\d*)\.dex""").matches(it) }.sorted(), entries.filter { it.startsWith("lib/") && it.endsWith(".so") }.distinct().sorted(), StaticIndicators.inspect(temp, info?.requestedPermissions?.toList().orEmpty()), advanced, crypto, api, unified)
-        } finally { temp.delete() }
+        }
+        @Suppress("DEPRECATION") val info = packageManager.getPackageArchiveInfo(apk.absolutePath, PackageManager.GET_PERMISSIONS)
+        val mainHandler = Handler(Looper.getMainLooper())
+        val unified = AnalysisCoordinator(EvidenceRepository(java.io.File(filesDir, "evidence"))).analyze(apk, name, isCancelled) { value -> mainHandler.post { onProgress(value) } }
+        val engineResults = AnalysisPresentation.engines(unified).associateBy { it.engine }
+        val advanced = engineResults[EngineId.APK]?.payload as? ApkInventory
+        val crypto = engineResults[EngineId.CRYPTO]?.payload as? CryptoReport
+        val api = engineResults[EngineId.API]?.payload as? ApiReport
+        ApkReport(project.id, project.sha256, name, project.bytes, info?.packageName ?: "غير متاح", info?.versionName ?: "غير معروف", info?.applicationInfo?.minSdkVersion?.toString() ?: "غير معروف", info?.applicationInfo?.targetSdkVersion?.toString() ?: "غير معروف", info?.requestedPermissions?.toList().orEmpty(), entries.filter { Regex("""classes(\d*)\.dex""").matches(it) }.sorted(), entries.filter { it.startsWith("lib/") && it.endsWith(".so") }.distinct().sorted(), StaticIndicators.inspect(apk, info?.requestedPermissions?.toList().orEmpty()), advanced, crypto, api, unified)
     }
 }
 
-private data class ApkReport(val name: String, val bytes: Long, val packageName: String, val version: String, val minSdk: String, val targetSdk: String, val permissions: List<String>, val dex: List<String>, val nativeLibs: List<String>, val indicators: StaticIndicators.Result, val advanced: ApkInventory?, val crypto: CryptoReport?, val api: ApiReport?, val analysis: UnifiedAnalysisReport)
+private data class ApkReport(val projectId: String, val sha256: String, val name: String, val bytes: Long, val packageName: String, val version: String, val minSdk: String, val targetSdk: String, val permissions: List<String>, val dex: List<String>, val nativeLibs: List<String>, val indicators: StaticIndicators.Result, val advanced: ApkInventory?, val crypto: CryptoReport?, val api: ApiReport?, val analysis: UnifiedAnalysisReport)
 
 @Composable
 private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Unit) -> ApkReport, frida: FridaEngine) {
@@ -140,9 +133,51 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
 }
 
 @Composable private fun ApkDashboard(picker: androidx.activity.compose.ManagedActivityResultLauncher<Array<String>, Uri?>, report: ApkReport?, loading: Boolean, message: String?, analysisProgress: AnalysisProgress?, cancelAnalysis: () -> Unit, modifier: Modifier) {
+    val context = LocalContext.current
+    val workspace = remember(context) { com.matheus.app.storage.ApkWorkspaceRepository(java.io.File(context.filesDir, "workspace/apks")) }
+    var savedProjects by remember { mutableStateOf(workspace.list()) }
+    var workspaceMessage by remember { mutableStateOf<String?>(null) }
+    var pendingExportId by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { uri ->
+        val id = pendingExportId
+        if (uri != null && id != null) scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri) ?: error("تعذر فتح وجهة التصدير")
+                    workspace.export(id, output)
+                }
+            }.onSuccess { workspaceMessage = "تم تصدير APK المحفوظ" }
+                .onFailure { workspaceMessage = it.message ?: "تعذر تصدير APK" }
+        }
+    }
+    LaunchedEffect(report?.projectId) { savedProjects = workspace.list() }
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp), contentPadding = PaddingValues(top = 26.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
         item { Header() }
         item { Button(enabled = !loading, onClick = { picker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Silver, contentColor = Ink)) { Icon(Icons.Default.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("اختيار ملف APK", fontWeight = FontWeight.Bold) } }
+        if (savedProjects.isNotEmpty()) item {
+            Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("مشاريع APK المحلية (${savedProjects.size})", color = Silver, fontWeight = FontWeight.Bold)
+                    Text("تُخزّن النسخ في مساحة Matheus الخاصة ولا تُحذف بعد الفحص.", color = Muted, fontSize = 11.sp)
+                    savedProjects.forEach { project ->
+                        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            Text(project.displayName, color = Color.White, fontSize = 12.sp)
+                            Text("${project.sha256.take(16)} • ${"%.2f".format(project.bytes / 1048576.0)} MB", color = Muted, fontSize = 10.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { pendingExportId = project.id; exportPicker.launch(project.displayName) }) { Text("تصدير") }
+                                TextButton(onClick = {
+                                    runCatching { workspace.delete(project.id) }
+                                        .onSuccess { savedProjects = workspace.list(); workspaceMessage = "حُذف المشروع من مساحة Matheus" }
+                                        .onFailure { workspaceMessage = it.message ?: "تعذر حذف المشروع" }
+                                }) { Text("حذف", color = Color(0xFFFFA0A0)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        workspaceMessage?.let { item { Text(it, color = Muted, fontSize = 11.sp) } }
         if (loading) item { Column { LinearProgressIndicator(progress = { (analysisProgress?.let { it.completed.toFloat() / it.total.coerceAtLeast(1) } ?: 0f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth()); Text(analysisProgress?.let { "${it.completed}/${it.total} • ${it.message}" } ?: "جارٍ التحليل…", color = Muted, fontSize = 11.sp); TextButton(onClick = cancelAnalysis) { Text("إلغاء التحليل") } } }
         message?.let { item { Text(it, color = Color(0xFFFFA0A0), fontSize = 12.sp) } }
         report?.let { r ->
@@ -275,10 +310,11 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
     Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(r.name, color = Silver, fontWeight = FontWeight.Bold)
+            Detail("مشروع Workspace", r.projectId.take(16))
+            Detail("SHA-256 المحفوظ", r.sha256)
             Detail("الحزمة", r.packageName); Detail("الإصدار", r.version)
             Detail("الحجم", "%.2f MB".format(r.bytes / 1048576.0)); Detail("SDK", "${r.minSdk} / ${r.targetSdk}")
             Detail("DEX", r.dex.joinToString().ifBlank { "لا يوجد" }); Detail("المكتبات الأصلية", r.nativeLibs.size.toString())
-            Detail("SHA-256", r.advanced?.sha256 ?: "غير متاح: حمولة APK غير متوفرة")
             Detail("مؤشر المخاطر", "${r.indicators.riskScore}/100 (ليس حكمًا على البرمجية الخبيثة)")
             if (r.indicators.truncated) Text("تنبيه: فُحص جزء من ملفات DEX فقط؛ راجع التحذيرات أدناه.", color = Color(0xFFFFD08A), fontSize = 11.sp)
             r.indicators.warnings.forEach { Text("تحذير الفحص الثابت: $it", color = Color(0xFFFFD08A), fontSize = 11.sp) }
