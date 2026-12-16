@@ -19,6 +19,10 @@ class OfficialGadgetDownloaderTest {
         assertEquals(64, asset.archiveSha256.length)
     }
 
+    @Test fun gadgetVersionIsPinnedToBundledJavaBridgeCompatibleRelease() {
+        assertEquals("16.7.19", OfficialGadgetDownloader.SUPPORTED_GADGET_VERSION)
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun rejectsUnsupportedAbiBeforeNetworkUse() {
         OfficialGadgetDownloader.selectAsset("{\"tag_name\":\"17.32.1\",\"assets\":[]}", "mips")

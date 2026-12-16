@@ -10,7 +10,9 @@ import java.security.MessageDigest
 
 /** Downloads only official Frida release assets and verifies the GitHub-published archive digest. */
 object OfficialGadgetDownloader {
-    private const val RELEASE_API = "https://api.github.com/repos/frida/frida/releases/latest"
+    /** Frida 17+ no longer bundles language bridges; keep Java.perform compatible with the runtime shipped by Matheus. */
+    const val SUPPORTED_GADGET_VERSION = "16.7.19"
+    private const val RELEASE_API = "https://api.github.com/repos/frida/frida/releases/tags/$SUPPORTED_GADGET_VERSION"
     private const val MAX_METADATA_BYTES = 2 * 1024 * 1024
     private const val MAX_ARCHIVE_BYTES = 200L * 1024 * 1024
     private const val MAX_EXTRACTED_BYTES = 100L * 1024 * 1024
