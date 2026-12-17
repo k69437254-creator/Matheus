@@ -37,4 +37,10 @@ class MatheuxProviderContractTest {
         assertTrue(plan.generatedFridaScript.contains("overloads"))
         assertTrue(MatheuxPlanner().systemPrompt().contains("لا تخترع"))
     }
+
+    @Test fun plannerDoesNotGenerateHookWithoutMethodEvidence() {
+        val classOnly = Evidence(engine = EngineId.APK, kind = EvidenceKind.DEX_CLASS, source = "classes.dex", value = "Lx/Auth;", confidence = Confidence.CONFIRMED)
+        val report = UnifiedAnalysisReport(AnalysisSession(sourceName = "a.apk", startedAt = 1L, evidence = listOf(classOnly)), emptyList(), emptyList(), false, true)
+        assertTrue(MatheuxPlanner().plan(report, "أنشئ Frida hook لـ Auth").generatedFridaScript.isBlank())
+    }
 }

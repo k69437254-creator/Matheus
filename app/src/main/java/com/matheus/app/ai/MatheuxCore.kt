@@ -26,14 +26,15 @@ class MatheuxPlanner {
     fun plan(report: UnifiedAnalysisReport, query: String): MatheuxPlan {
         val matches = retriever.find(report, query)
         val wantsHook = Regex("(?i)frida|hook|راقب|سكربت|حقن|مراقب").containsMatchIn(query)
-        val hooks = matches.filter { it.title == EvidenceKind.DEX_METHOD.name || it.title == EvidenceKind.DEX_CALL.name }.take(8).map {
-            HookCandidate(it.source.substringBefore("#"), it.detail, "تطابقت مع مصطلحات الطلب في دليل DEX فعلي: ${it.detail.take(280)}", it.confidence, it.evidenceId)
-        }
+        val hooks = matches.filter { it.title == EvidenceKind.DEX_METHOD.name }.mapNotNull {
+            val signature = it.detail.takeIf { value -> Regex("^L[^;]+;->[A-Za-z_$][A-Za-z0-9_$]*\\([^)]*\\).+").containsMatchIn(value) } ?: return@mapNotNull null
+            HookCandidate(it.source.substringBefore("#"), signature, "تطابقت مع مصطلحات الطلب في دليل DEX فعلي: ${signature.take(280)}", it.confidence, it.evidenceId)
+        }.distinctBy { it.methodSignature }.take(8)
         val frida = report.engines.firstOrNull { it.engine == EngineId.FRIDA }
         return MatheuxPlan(if (wantsHook) "FRIDA_HOOK" else "EVIDENCE_SEARCH", matches, hooks,
             frida?.status == EngineExecutionStatus.EXECUTED,
             frida?.error ?: "Frida غير متاح في جلسة التحليل الحالية؛ إنشاء السكربت لا يثبت التنفيذ",
-            generateScript(hooks))
+            if (wantsHook) generateScript(hooks) else "")
     }
 
     fun systemPrompt(): String = """
@@ -54,7 +55,9 @@ class MatheuxPlanner {
         appendLine("أجب بالعربية أو لغة المستخدم، واذكر الأدلة ومعرّفاتها.")
     }
 
-    private fun generateScript(hooks: List<HookCandidate>): String = buildString {
+    private fun generateScript(hooks: List<HookCandidate>): String {
+        if (hooks.isEmpty()) return ""
+        return buildString {
         appendLine("// Matheux generated draft — review before authorized execution")
         appendLine("Java.perform(function () {")
         hooks.forEach { hook ->
@@ -74,5 +77,6 @@ class MatheuxPlanner {
             }
         }
         appendLine("});")
+        }
     }
 }

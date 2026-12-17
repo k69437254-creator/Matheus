@@ -101,6 +101,7 @@ data class ApkReport(val projectId: String, val sha256: String, val name: String
 private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Unit) -> ApkReport, frida: FridaEngine) {
     var active by remember { mutableIntStateOf(0) }
     var report by remember { mutableStateOf<ApkReport?>(null) }
+    var dexRequest by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var analysisProgress by remember { mutableStateOf<AnalysisProgress?>(null) }
@@ -132,8 +133,8 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
             when (active) {
                 2 -> WebApiDashboard(Modifier.padding(pad))
                 3 -> FridaDashboard(frida, Modifier.padding(pad))
-                1 -> ApkDashboard(picker, report, loading, message, analysisProgress, { cancellation.set(true); analysisJob?.cancel() }, Modifier.padding(pad))
-                4 -> MatheuxDashboard(report, Modifier.padding(pad))
+                1 -> ApkDashboard(picker, report, loading, message, analysisProgress, { cancellation.set(true); analysisJob?.cancel() }, dexRequest, { dexRequest = null }, Modifier.padding(pad))
+                4 -> MatheuxDashboard(report, frida, { query -> dexRequest = query; active = 1 }, Modifier.padding(pad))
                 5 -> AiProvidersDashboard(Modifier.padding(pad))
                 else -> HomeDashboard({ active = 1 }, { active = 2 }, { active = 3 }, Modifier.padding(pad))
             }
@@ -153,7 +154,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
     }
 }
 
-@Composable private fun ApkDashboard(picker: androidx.activity.compose.ManagedActivityResultLauncher<Array<String>, Uri?>, report: ApkReport?, loading: Boolean, message: String?, analysisProgress: AnalysisProgress?, cancelAnalysis: () -> Unit, modifier: Modifier) {
+@Composable private fun ApkDashboard(picker: androidx.activity.compose.ManagedActivityResultLauncher<Array<String>, Uri?>, report: ApkReport?, loading: Boolean, message: String?, analysisProgress: AnalysisProgress?, cancelAnalysis: () -> Unit, dexRequest: String?, clearDexRequest: () -> Unit, modifier: Modifier) {
     val context = LocalContext.current
     val workspace = remember(context) { com.matheus.app.storage.ApkWorkspaceRepository(java.io.File(context.filesDir, "workspace/apks")) }
     var savedProjects by remember { mutableStateOf(workspace.list()) }
@@ -216,7 +217,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                     }
                 }
             }
-            item { ReportPanel(r) }
+            item { ReportPanel(r, dexRequest, clearDexRequest) }
         }
     }
 }
@@ -369,7 +370,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
 @Composable private fun TargetRow(target: FridaEngine.Target, selected: Boolean, click: () -> Unit) { Surface(color = if (selected) Color(0xFF253246) else Panel, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable { click() }) { Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Android, null, tint = BlueGrey); Spacer(Modifier.width(10.dp)); Column(Modifier.weight(1f)) { Text(target.label, color = Color.White); Text(target.packageName, color = Muted, fontSize = 11.sp) }; Text(if (target.gadget) "Gadget" else if (target.running) "قيد التشغيل" else "متوقف", color = if (target.gadget || target.running) Color(0xFF8FE0A7) else Muted, fontSize = 10.sp) } } }
 @Composable private fun Header() { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Column { Text("MATHEUS", color = Silver, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp); Text("مختبر التحليل", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold) }; Icon(Icons.Default.Visibility, null, tint = Silver, modifier = Modifier.size(30.dp)) } }
 @Composable private fun ToolRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) { Surface(color = Panel, shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth().clickable { onClick() }) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, tint = BlueGrey, modifier = Modifier.size(27.dp)); Spacer(Modifier.width(13.dp)); Column(Modifier.weight(1f)) { Text(title, color = Color.White, fontWeight = FontWeight.SemiBold); Text(subtitle, color = Muted, fontSize = 11.sp) }; Icon(Icons.Default.ChevronRight, null, tint = Muted) } } }
-@Composable private fun ReportPanel(r: ApkReport) {
+@Composable private fun ReportPanel(r: ApkReport, dexRequest: String? = null, clearDexRequest: () -> Unit = {}) {
     var openSection by remember(r.projectId) { mutableStateOf("overview") }
     var explorerQuery by remember(r.projectId) { mutableStateOf("") }
     var selectedDexSource by remember(r.projectId) { mutableStateOf<String?>(null) }
@@ -391,6 +392,29 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
     val resourceGroups = r.advanced?.resourceGroups.orEmpty()
     val playlists = r.advanced?.playlistDocuments.orEmpty()
     val currentPlaylist = playlists.firstOrNull { it.source == selectedPlaylistSource }
+
+    LaunchedEffect(dexRequest, r.projectId) {
+        val requested = dexRequest?.trim().orEmpty()
+        if (requested.isNotBlank()) {
+            val match = dexIndexes.asSequence().flatMap { dex ->
+                dex.classes.asSequence().flatMap { clazz ->
+                    sequenceOf(clazz to null) + clazz.methods.asSequence().map { method -> clazz to method }
+                }.map { (clazz, method) -> Triple(dex, clazz, method) }
+            }.firstOrNull { (_, clazz, method) ->
+                clazz.descriptor.contains(requested, ignoreCase = true) || clazz.name.contains(requested, ignoreCase = true) ||
+                    (method?.signature?.contains(requested, ignoreCase = true) == true) ||
+                    (method?.name?.contains(requested, ignoreCase = true) == true)
+            }
+            match?.let { (dex, clazz, method) ->
+                selectedDexSource = dex.source
+                selectedClassDescriptor = clazz.descriptor
+                selectedMethodSignature = method?.signature
+                explorerQuery = requested
+                openSection = "dex"
+            }
+            clearDexRequest()
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Text(r.name, color = Silver, fontWeight = FontWeight.Bold)

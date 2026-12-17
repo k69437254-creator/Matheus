@@ -5,6 +5,8 @@ import androidx.test.core.app.ApplicationProvider
 import android.content.Context
 import com.matheus.app.ai.AiProvider
 import com.matheus.app.ai.ApiKeyVault
+import com.matheus.app.ai.MatheuxSettingsStore
+import com.matheus.app.ai.MatheuxTaskRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -39,5 +41,17 @@ class ApiKeyVaultInstrumentationTest {
         assertNull("tampered ciphertext must not decrypt", vault.get(AiProvider.GROQ, "one"))
         vault.delete(AiProvider.GROQ, "one")
         vault.delete(AiProvider.GROQ, "two")
+    }
+
+    @Test fun settingsAndTaskPersistenceSurviveReopen() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        MatheuxSettingsStore(context).select(AiProvider.SAMBANOVA, "test-model", "key-1")
+        assertEquals(AiProvider.SAMBANOVA, MatheuxSettingsStore(context).provider())
+        assertEquals("test-model", MatheuxSettingsStore(context).model(AiProvider.SAMBANOVA))
+        val repository = MatheuxTaskRepository(context)
+        val created = repository.create("conversation-instrumentation", "check persistence")
+        repository.update(created, "succeeded")
+        assertEquals("succeeded", MatheuxTaskRepository(context).list("conversation-instrumentation").first { it.id == created.id }.status)
+        repository.delete(created.id)
     }
 }
