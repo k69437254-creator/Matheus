@@ -45,6 +45,7 @@ import com.matheus.app.crypto.CryptoReport
 import com.matheus.app.secrets.SecretScanReport
 import com.matheus.app.core.*
 import com.matheus.app.evidence.EvidenceRepository
+import com.matheus.app.ai.*
 import java.util.zip.ZipFile
 
 private val Ink = Color(0xFF090B0F)
@@ -94,7 +95,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class ApkReport(val projectId: String, val sha256: String, val name: String, val bytes: Long, val packageName: String, val version: String, val minSdk: String, val targetSdk: String, val permissions: List<String>, val dex: List<String>, val nativeLibs: List<String>, val indicators: StaticIndicators.Result, val advanced: ApkInventory?, val crypto: CryptoReport?, val api: ApiReport?, val secrets: SecretScanReport?, val analysis: UnifiedAnalysisReport, val apkFile: java.io.File)
+data class ApkReport(val projectId: String, val sha256: String, val name: String, val bytes: Long, val packageName: String, val version: String, val minSdk: String, val targetSdk: String, val permissions: List<String>, val dex: List<String>, val nativeLibs: List<String>, val indicators: StaticIndicators.Result, val advanced: ApkInventory?, val crypto: CryptoReport?, val api: ApiReport?, val secrets: SecretScanReport?, val analysis: UnifiedAnalysisReport, val apkFile: java.io.File)
 
 @Composable
 private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Unit) -> ApkReport, frida: FridaEngine) {
@@ -124,12 +125,16 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                 NavigationBarItem(active == 1, { active = 1 }, icon = { Icon(Icons.Default.FolderOpen, null) }, label = { Text("فحص APK") })
                 NavigationBarItem(active == 2, { active = 2 }, icon = { Icon(Icons.Default.Public, null) }, label = { Text("Web/API") })
                 NavigationBarItem(active == 3, { active = 3 }, icon = { Icon(Icons.Default.BugReport, null) }, label = { Text("Frida") })
+                NavigationBarItem(active == 4, { active = 4 }, icon = { Icon(Icons.Default.Chat, null) }, label = { Text("Matheux") })
+                NavigationBarItem(active == 5, { active = 5 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("الإعدادات") })
             }
         }) { pad ->
             when (active) {
                 2 -> WebApiDashboard(Modifier.padding(pad))
                 3 -> FridaDashboard(frida, Modifier.padding(pad))
                 1 -> ApkDashboard(picker, report, loading, message, analysisProgress, { cancellation.set(true); analysisJob?.cancel() }, Modifier.padding(pad))
+                4 -> MatheuxDashboard(report, Modifier.padding(pad))
+                5 -> AiProvidersDashboard(Modifier.padding(pad))
                 else -> HomeDashboard({ active = 1 }, { active = 2 }, { active = 3 }, Modifier.padding(pad))
             }
         }

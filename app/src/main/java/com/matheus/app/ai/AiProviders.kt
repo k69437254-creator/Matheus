@@ -1,0 +1,103 @@
+package com.matheus.app.ai
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** Provider metadata is intentionally separate from credentials; no key is bundled in the APK. */
+enum class AiProvider(val title: String, val baseUrl: String, val defaultModel: String, val nativeGemini: Boolean = false) {
+    GEMINI("Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash", true),
+    GROQ("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+    NVIDIA_NIM("NVIDIA NIM", "https://integrate.api.nvidia.com/v1", "meta/llama-3.3-70b-instruct"),
+    OPENROUTER("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
+    SAMBANOVA("SambaNova", "https://api.sambanova.ai/v1", "gpt-oss-120b")
+}
+
+data class ProviderConfig(val provider: AiProvider, val model: String, val keyId: String = "default", val enabled: Boolean = true)
+data class ProviderConnection(val ok: Boolean, val message: String, val models: List<String> = emptyList())
+data class AiReply(val provider: AiProvider?, val model: String?, val text: String, val groundedEvidenceIds: List<String>, val warning: String? = null)
+
+class ApiKeyVault(context: Context) {
+    private val prefs = context.getSharedPreferences("matheux_provider_keys", Context.MODE_PRIVATE)
+    private val alias = "matheux-api-key-aes"
+    private val key: SecretKey get() {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(alias, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build())
+        return generator.generateKey()
+    }
+    fun ids(provider: AiProvider): List<String> = prefs.all.keys.filter { it.startsWith("${provider.name}:") }.map { it.substringAfter(':') }.sorted()
+    fun put(provider: AiProvider, id: String, value: String) {
+        require(id.matches(Regex("[A-Za-z0-9_.-]{1,40}"))) { "معرّف المفتاح غير صالح" }
+        require(value.length in 8..4096) { "طول API Key غير صالح" }
+        val nonce = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce)) }
+        val blob = nonce + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        prefs.edit().putString("${provider.name}:$id", Base64.encodeToString(blob, Base64.NO_WRAP)).apply()
+    }
+    fun get(provider: AiProvider, id: String = "default"): String? = prefs.getString("${provider.name}:$id", null)?.let { encoded ->
+        runCatching {
+            val blob = Base64.decode(encoded, Base64.NO_WRAP); require(blob.size > 12)
+            Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, blob.copyOfRange(0, 12))) }
+                .doFinal(blob.copyOfRange(12, blob.size)).toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+    fun delete(provider: AiProvider, id: String = "default") = prefs.edit().remove("${provider.name}:$id").apply()
+}
+
+class AiProviderClient(private val vault: ApiKeyVault) {
+    fun test(config: ProviderConfig): ProviderConnection = runCatching {
+        val key = vault.get(config.provider, config.keyId) ?: return ProviderConnection(false, "لم يُحفظ مفتاح لهذا المزود")
+        val url = if (config.provider.nativeGemini) "${config.provider.baseUrl}/models?key=${enc(key)}" else "${config.provider.baseUrl}/models"
+        val response = request("GET", url, key, null)
+        if (response.code !in 200..299) ProviderConnection(false, "HTTP ${response.code}: ${safeError(response.body)}")
+        else ProviderConnection(true, "الاتصال ناجح؛ تم التحقق من endpoint", parseModels(response.body))
+    }.getOrElse { ProviderConnection(false, "فشل الاتصال: ${it.message ?: it.javaClass.simpleName}") }
+
+    fun complete(config: ProviderConfig, system: String, user: String): Result<String> = runCatching {
+        val key = vault.get(config.provider, config.keyId) ?: error("لم يُحفظ مفتاح للمزود المحدد")
+        val body = if (config.provider.nativeGemini) JSONObject().apply {
+            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+            put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user)))))
+            put("generationConfig", JSONObject().put("temperature", 0.1).put("maxOutputTokens", 1800))
+        }.toString() else JSONObject().apply {
+            put("model", config.model); put("temperature", 0.1); put("max_tokens", 1800)
+            put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", system)).put(JSONObject().put("role", "user").put("content", user)))
+        }.toString()
+        val url = if (config.provider.nativeGemini) "${config.provider.baseUrl}/models/${config.model}:generateContent?key=${enc(key)}" else "${config.provider.baseUrl}/chat/completions"
+        val response = request("POST", url, key, body)
+        require(response.code in 200..299) { "HTTP ${response.code}: ${safeError(response.body)}" }
+        val json = JSONObject(response.body)
+        if (config.provider.nativeGemini) json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")
+            ?: error("استجابة Gemini بلا نص")
+        else json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")?.takeIf { it.isNotBlank() }
+            ?: error("استجابة المزود بلا نص")
+    }
+
+    private data class Response(val code: Int, val body: String)
+    private fun request(method: String, rawUrl: String, key: String, body: String?): Response {
+        val connection = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = method; connectTimeout = 12_000; readTimeout = 30_000; useCaches = false
+            setRequestProperty("Accept", "application/json")
+            if (!rawUrl.contains("key=")) setRequestProperty("Authorization", "Bearer $key")
+            if (body != null) { doOutput = true; setRequestProperty("Content-Type", "application/json") }
+            if (rawUrl.contains("openrouter.ai")) { setRequestProperty("HTTP-Referer", "https://github.com/k69437254-creator/Matheus"); setRequestProperty("X-OpenRouter-Title", "Matheus Matheux") }
+        }
+        return try { if (body != null) connection.outputStream.use { it.write(body.toByteArray()) }; Response(connection.responseCode, (if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty().take(64_000)) } finally { connection.disconnect() }
+    }
+    private fun parseModels(body: String): List<String> = runCatching { val a = JSONObject(body).optJSONArray("data") ?: JSONObject(body).optJSONArray("models") ?: JSONArray(); (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("id")?.takeIf(String::isNotBlank) }.take(100) }.getOrDefault(emptyList())
+    private fun safeError(body: String) = body.replace(Regex("(?i)(key|token|authorization|secret|password)[^,}]*"), "[REDACTED]").take(500)
+    private fun enc(value: String) = java.net.URLEncoder.encode(value, "UTF-8")
+}
