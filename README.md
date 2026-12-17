@@ -8,35 +8,27 @@
 
 المحركات الجديدة التي تعمل offline قابلة لاختبارات JVM. أما VpnService الفعلي وSQLite/Keystore الخاص بـAndroid ومراقبة Crypto عبر Frida فتحتاج طبقات Android/instrumentation وجهاز اختبار؛ لا تُعرض كميزات مكتملة قبل اختبارها فعليًا. التفاصيل موجودة في `MATHEUS_2_IMPLEMENTATION_REPORT.md`.
 
-## Frida Engine
+### مساحة APK المحلية
 
-يفصل التطبيق بين Frida CLI Client و`frida-server` وFrida Gadget. لا تعني قراءة إصدار العميل أو العثور على ملف تنفيذي أو فتح TCP أن Backend جاهز. تظهر `BACKEND_VERIFIED` فقط بعد تشغيل أداة Frida الفعلية `frida-ps` بنجاح عبر endpoint؛ ولا يُستخدم Spawn للتحقق من جاهزية الخادم.
+استيراد APK من منتقي ملفات Android يحفظ نسخة أصلية في مساحة Matheus الخاصة قبل التحليل. تتحقق طبقة Workspace من ZIP ووجود `AndroidManifest.xml`، وتدعم البصمة SHA-256 وإزالة التكرار وقائمة المشاريع والتصدير والحذف من داخل التطبيق. الحدود الافتراضية 512 MiB للملف و2 GiB للمخزن، ولا تُطلب صلاحية تخزين عامة.
 
-يعرض Runtime حالات مستقلة مثل `CLIENT_MISSING` و`SERVER_MISSING` و`SERVER_REACHABLE_UNVERIFIED` و`VERSION_MISMATCH` و`CONNECTION_FAILED` و`BACKEND_VERIFIED`. عدم وجود هدف لا يُعرض كجلسة جاهزة؛ التحقق من الهدف الجاري يتم عبر تعداد عمليات Frida، بينما Spawn يحدث مرة واحدة فقط عند بدء جلسة حقيقية.
+## Frida Engine — embedded self-instrumentation phase
 
-من شاشة Frida يمكن استيراد Client وServer عبر Android Storage Access Framework. ينسخ التطبيق الملف إلى مساحة التطبيق، يمنحه صلاحية التنفيذ، ويتطلب أن يعرض إصدار Frida صالحًا. لا يفترض أن Termux مرئي تلقائيًا، ولا ينزّل أو يضمّن ثنائيات غير موثوقة.
+شاشة Frida الأساسية تعمل الآن دون Termux: تحتوي الحزمة على Frida Gadget 16.7.19 لأربع ABI، ويستخدم `LocalGadgetRuntime` التحقق من SHA-256 وABI، ثم يهيّئ Gadget لتحميل JavaScript داخل **عملية Matheus نفسها**. يربط `NativeGadgetBridge` عبر JNI/C++ محمّل Gadget في مساحة التطبيق، وتُحفظ السكربتات والأحداث في مخزن خاص محدود الحجم. يدعم السكربت `Matheus.emit(kind, message)` و`Matheus.track(handle)`؛ ويحوّل زر الإيقاف المحرك إلى سكربت خامل، بينما تبقى المكتبة محمّلة حتى إنهاء عملية Matheus لتجنب `dlclose` غير الآمن.
 
-يفصل فحص Gadget بين المكتبة التنفيذية وملف الإعداد، ويدعم `libfrida-gadget.so` و`libgadget.so` وأسماء الإعدادات الشائعة. يُحلّل JSON المتداخل `interaction.type/address/port`، ويتحقق من ABI، ويميز بين العثور على المكتبة، العثور على الإعداد، صلاحية الإعداد، الوصول إلى endpoint، والتحقق من بروتوكول Frida. إعداد `connect` لا يُعامل كـ endpoint `listen` قابل للاتصال من Matheus.
+هذه المرحلة لا تحقن تطبيقات أخرى ولا تتجاوز Sandbox أو قيود Android. تحليل تطبيق خارجي ما زال يتطلب Root وبيئة اختبار مصرحاً بها، أو Gadget مدمجاً في APK يحق للمستخدم تعديله. المحرك الداخلي هنا instrumented self-analysis داخل Matheus فقط. تفاصيل نسخة Frida وترخيصها وبصماتها في `FRIDA-GADGET-NOTICE.md` و`app/src/main/assets/frida/gadget-manifest.json`.
 
-دورة الجلسة صريحة: `IDLE → ATTACHED` أو `SPAWNING → CONNECTED → SCRIPT_LOADING → RUNNING → STOPPING → STOPPED` أو `FAILED`. تُقرأ stdout وstderr بشكل منفصل، ولا تُعد أسطر التشغيل العادية أحداث `send`، وتُحفظ الأحداث ورمز الخروج في JSON مع تصدير HTML.
-
-## القيود ومتطلبات التشغيل
-
-Android العادي لا يسمح بحقن عملية تطبيق آخر. لتشغيل جلسة حقيقية يلزم جهاز اختبار مملوك أو مصرح به بأحد المسارات التالية:
-
-- Root مصرح به، و`frida-server` متوافق مع Frida CLI Client وABI، ويستجيب على TCP المحلي.
-- APK اختباري مملوك مدمج فيه Frida Gadget، مع إعداد JSON صحيح وABI ومنفذ متاحين.
-
-لا يضمّن المشروع ثنائيات Frida، ولا يعيد توقيع أو يعدل APK للمستخدم، ولا يتجاوز DRM أو يستخرج أسرارًا. عند غياب Backend حقيقي يرفض التطبيق بدء الجلسة بدل عرض نجاح أو أحداث مختلقة.
+اختبار `LocalGadgetInstrumentationTest` يحمّل المكتبة الأصلية ويشغّل سكربتاً ثم ينتظر وصول event إلى مخزن التطبيق على Android Emulator أو جهاز. اختبارات JVM وحدها لا تثبت تحميل Gadget. لا يوجد جهاز Android فعلي متاح في بيئة التطوير هذه؛ لذلك يجب الإبلاغ عن emulator test منفصلاً عن real-device test.
 
 ## البناء والاختبار
 
 ```bash
 gradle --no-daemon testDebugUnitTest assembleDebug
+# على Emulator/جهاز متصل، بعد تثبيت Android NDK 27.2.12479018 وCMake 3.22.1:
+gradle --no-daemon connectedDebugAndroidTest
 ```
 
-تُشغّل GitHub Actions اختبارات الوحدة قبل `assembleDebug`، ثم تنشئ SHA-256 وترفع APK وبصمته فقط بعد نجاح الاختبارات والبناء. اختبار Frida الحي يتطلب جهاز Android فعليًا مجهزًا بـRoot أو Gadget؛ لا تُعد اختبارات الوحدة المحاكية دليلًا على اتصال حي.
-
+GitHub Actions تبني APK، تشغّل JVM tests، ثم تشغّل اختبار Frida Gadget instrumentation على Android Emulator x86_64. نجاح هذا المسار لا يُعرض كاختبار على هاتف فعلي.
 
 ## Web & API Intelligence
 

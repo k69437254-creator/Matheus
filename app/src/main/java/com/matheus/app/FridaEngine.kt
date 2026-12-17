@@ -16,12 +16,13 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 
-/** Frida integration. Discovery, backend verification, target selection and sessions are separate. */
+/** Frida integration with an embedded, in-process Gadget path for Matheus itself. */
 class FridaEngine(private val context: android.content.Context) {
     private val root = File(context.filesDir, "frida").apply { mkdirs() }
     val scripts = ScriptManager(File(root, "scripts"))
     val sessions = SessionManager(File(root, "sessions"))
     private val runtime = RuntimeManager(root)
+    private val localGadget = com.matheus.app.frida.LocalGadgetRuntime(context)
     val targets = TargetManager(context.packageManager, runtime)
     private var active: FridaSession? = null
 
@@ -32,6 +33,14 @@ class FridaEngine(private val context: android.content.Context) {
     fun deleteScript(name: String) = scripts.delete(name)
     fun loadScripts(): List<Script> = scripts.list()
     fun activeSession(): FridaSession? = active
+    fun localGadgetStatus() = localGadget.status()
+    fun downloadLocalGadget(onProgress: (com.matheus.app.frida.LocalGadgetRuntime.DownloadProgress) -> Unit = { _ -> }) = localGadget.downloadGadget(onProgress)
+    fun cancelLocalGadgetDownload() = localGadget.cancelDownload()
+    fun startLocalGadget(scriptName: String, source: String) = localGadget.start(scriptName, source)
+    fun stopLocalGadget() = localGadget.stop()
+    fun localGadgetEvents() = localGadget.events()
+    fun clearLocalGadgetEvents() = localGadget.clearEvents()
+    fun exportLocalGadgetDiagnostics() = localGadget.exportDiagnostics()
 
     @Synchronized
     fun start(target: Target, script: Script, listener: EventListener): Result<FridaSession> {
@@ -58,7 +67,7 @@ class FridaEngine(private val context: android.content.Context) {
         BACKEND_VERIFIED, TARGET_UNAVAILABLE, VERSION_MISMATCH, CONNECTION_FAILED,
         SESSION_RUNNING, READY, MISSING, INCOMPATIBLE, ERROR
     }
-    enum class SessionState(val isActive: Boolean) { IDLE(true), CONNECTING(true), ATTACHED(true), SPAWNING(true), CONNECTED(true), SCRIPT_LOADING(true), RUNNING(true), STOPPING(true), STOPPED(false), FAILED(false) }
+    enum class SessionState(val isActive: Boolean) { IDLE(false), CONNECTING(true), ATTACHED(true), SPAWNING(true), CONNECTED(true), SCRIPT_LOADING(true), RUNNING(true), STOPPING(true), STOPPED(false), FAILED(false) }
     data class BackendStatus(val name: String, val available: Boolean, val reason: String, val clientVersion: String? = null, val serverVersion: String? = null, val host: String? = null, val port: Int? = null, val rootGranted: Boolean = false)
     data class RuntimeStatus(val state: EngineState, val version: String?, val backend: String?, val message: String, val clientVersion: String? = version, val serverVersion: String? = null, val rootGranted: Boolean = false, val host: String? = null, val port: Int? = null, val protocolVerified: Boolean = false, val executable: String? = null, val abiCompatible: Boolean = true)
     data class GadgetInfo(
@@ -237,14 +246,25 @@ class FridaEngine(private val context: android.content.Context) {
                 if (library == null) return GadgetInfo(false, null, null, config?.name, null, null, null, "لم تُعثر مكتبة Gadget التنفيذية", false, config != null)
                 val abi = library.name.split('/').getOrNull(1)
                 val abiOk = abi != null && Build.SUPPORTED_ABIS.any { it.equals(abi, true) }
-                if (config == null) return GadgetInfo(true, abi, library.name.substringAfterLast('/'), null, null, null, null, "مكتبة Gadget موجودة لكن ملف الإعداد مستقل وغير موجود", true, false)
-                val json = runCatching { JSONObject(zip.getInputStream(config).bufferedReader().use { it.readText() }) }.getOrNull()
+                val json = if (config == null) null else runCatching { JSONObject(zip.getInputStream(config).bufferedReader().use { it.readText() }) }.getOrNull()
                 val interaction = json?.optJSONObject("interaction")
-                val type = interaction?.optString("type")?.lowercase()?.takeIf { it == "listen" || it == "connect" }
-                val address = interaction?.optString("address")?.takeIf(String::isNotBlank)
-                val port = interaction?.optInt("port", -1)?.takeIf { it in 1..65535 }
-                val valid = abiOk && type != null && address != null && port != null
-                GadgetInfo(true, abi, library.name.substringAfterLast('/'), config.name, type, address, port, when { !abiOk -> "ABI Gadget ($abi) لا يطابق ABI الجهاز"; !valid -> "إعداد Gadget غير صالح: interaction.type/address/port مطلوبة"; type == "connect" -> "إعداد connect صحيح بنيويًا لكنه ليس endpoint listen قابلاً للاتصال من Matheus"; else -> "مكتبة وإعداد Gadget صالحان مبدئيًا؛ يلزم تحقق البروتوكول" }, true, true, valid)
+                val rawType = interaction?.optString("type")?.lowercase()?.takeIf(String::isNotBlank)
+                val type = rawType?.takeIf { it in setOf("listen", "connect", "script", "scriptdirectory") }
+                    ?: if (config == null || (json != null && rawType == null)) "listen" else null
+                // Frida Gadget defaults to Listen on 127.0.0.1:27042 when no config is supplied.
+                val address = interaction?.optString("address")?.takeIf(String::isNotBlank) ?: if (type == "listen") "127.0.0.1" else null
+                val port = interaction?.optInt("port", -1)?.takeIf { it in 1..65535 } ?: if (type == "listen") 27042 else null
+                val valid = abiOk && type == "listen" && address != null && port != null
+                val reason = when {
+                    !abiOk -> "ABI Gadget ($abi) لا يطابق ABI الجهاز"
+                    config != null && json == null -> "ملف إعداد Gadget غير صالح JSON"
+                    type == "connect" -> "إعداد connect يحتاج Frida Portal؛ غير مدعوم كاتصال Gadget مباشر"
+                    type == "script" || type == "scriptdirectory" -> "Gadget مضبوط على وضع Script وليس Listen"
+                    !valid -> "إعداد Gadget غير صالح لمسار Listen"
+                    config == null -> "Gadget صالح مبدئيًا: إعداد Listen الافتراضي 127.0.0.1:27042؛ يلزم فحص اتصال حي"
+                    else -> "Gadget Listen صالح مبدئيًا؛ يلزم فحص اتصال حي"
+                }
+                GadgetInfo(true, abi, library.name.substringAfterLast('/'), config?.name, type, address, port, reason, true, config != null, valid)
             }
         } catch (e: Exception) { GadgetInfo(false, null, null, null, null, null, null, "تعذر فحص Gadget: ${e.message}") }
     }

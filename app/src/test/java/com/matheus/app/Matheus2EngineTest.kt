@@ -17,6 +17,14 @@ import java.util.zip.ZipOutputStream
 class Matheus2EngineTest {
     private fun fixture(): File { val f=Files.createTempFile("matheus2", ".apk").toFile(); ZipOutputStream(f.outputStream()).use { z -> fun add(n:String,s:String){z.putNextEntry(ZipEntry(n));z.write(s.toByteArray());z.closeEntry()}; add("classes.dex","https://api.example.com/v1 AES/ECB MessageDigest MD5"); add("classes2.dex","https://api.example.com/v2"); add("lib/arm64-v8a/libx.so","not elf") }; return f }
     @Test fun apkCryptoAndApiProduceEvidence() { val f=fixture(); val apk=AdvancedApkInspector().analyze(f).getOrThrow(); assertEquals(listOf("classes.dex","classes2.dex"),apk.dexEntries); assertTrue(apk.evidence.isNotEmpty()); assertTrue(CryptoLab().analyze(f).getOrThrow().findings.any { it.ruleId=="CRYPTO_ECB" }); assertEquals(2,ApiDiscovery().analyze(f).getOrThrow().endpoints.size) }
+    @Test fun apiDiscoveryPreservesFullRawUrlQueryValues() {
+        val file = Files.createTempFile("matheus-api-raw", ".apk").toFile()
+        val full = "https://api.example.test/v1?access_token=local-sensitive-value-123456&mode=full"
+        ZipOutputStream(file.outputStream()).use { zip -> zip.putNextEntry(ZipEntry("classes.dex")); zip.write(full.toByteArray()); zip.closeEntry() }
+        val report = ApiDiscovery().analyze(file).getOrThrow()
+        assertTrue(report.endpoints.any { it.value == full })
+    }
+
     @Test fun apiDiscoveryReportsPerDexAndAggregateReadLimits() {
         val file = Files.createTempFile("matheus-api-limits", ".apk").toFile()
         ZipOutputStream(file.outputStream()).use { zip ->

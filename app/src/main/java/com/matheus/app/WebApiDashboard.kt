@@ -1,5 +1,7 @@
 package com.matheus.app
 
+import com.matheus.app.io.StreamCompat
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -94,7 +96,7 @@ fun WebApiDashboard(modifier: Modifier = Modifier) {
                 try {
                     harReport = withContext(Dispatchers.IO) {
                         val text = context.contentResolver.openInputStream(uri)?.use { input ->
-                            val bytes = input.readNBytes(5 * 1024 * 1024 + 1)
+                            val bytes = StreamCompat.readUpTo(input, 5 * 1024 * 1024 + 1)
                             require(bytes.size <= 5 * 1024 * 1024) { "ملف HAR يتجاوز حد 5 MiB" }
                             bytes.toString(Charsets.UTF_8)
                         } ?: error("تعذر فتح ملف HAR")
@@ -135,7 +137,7 @@ fun WebApiDashboard(modifier: Modifier = Modifier) {
                     Surface(color = WebPanel, shape = RoundedCornerShape(16.dp)) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("اكتشاف مفاتيح API والأسرار", color = WebSilver, fontWeight = FontWeight.Bold)
-                            Text("يفحص APK/ZIP وDEX وJavaScript وHTML وJSON وملفات الإعداد التي تختارها. لا يتحقق من صلاحية المفاتيح ولا يحفظ قيمها الأصلية.", color = WebMuted, fontSize = 12.sp)
+                            Text("يفحص APK/ZIP وDEX وJavaScript وHTML وJSON وملفات الإعداد التي تختارها. تُحفظ القيم الأصلية كما عُثر عليها وتُعرض محلياً دون إخفاء أو تشفير؛ لا يتحقق التطبيق من صلاحية المفاتيح ولا يرسلها خارجياً.", color = WebMuted, fontSize = 12.sp)
                             Button(onClick = { secretPicker.launch(arrayOf("*/*")) }, enabled = !scanning) {
                                 Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(8.dp)); Text("اختيار APK أو ملف مصدر")
                             }

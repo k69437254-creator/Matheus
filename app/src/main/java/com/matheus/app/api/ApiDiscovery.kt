@@ -1,5 +1,7 @@
 package com.matheus.app.api
 
+import com.matheus.app.io.StreamCompat
+
 import com.matheus.app.core.*
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -9,7 +11,7 @@ data class ApiEndpoint(val value: String, val source: String, val confidence: Co
 data class ApiReport(val endpoints: List<ApiEndpoint>, val hosts: List<String>, val evidence: List<Evidence>, val findings: List<Finding>, val truncated: Boolean, val warnings: List<String>)
 
 class ApiDiscovery(
-    private val policy: RedactionPolicy = RedactionPolicy(),
+    private val policy: RedactionPolicy = RedactionPolicy(redactQuery = false, redactSecrets = false),
     private val maxEndpoints: Int = 1_000,
     private val maxBytesPerDex: Int = 32 * 1024 * 1024,
     private val maxTotalDexBytes: Int = 512 * 1024 * 1024,
@@ -37,7 +39,7 @@ class ApiDiscovery(
                     break
                 }
                 val readLimit = minOf(maxBytesPerDex, maxTotalDexBytes - totalRead)
-                val bytes = zip.getInputStream(entry).use { it.readNBytes(readLimit + 1) }
+                val bytes = zip.getInputStream(entry).use { StreamCompat.readUpTo(it, readLimit + 1) }
                 val scannedBytes = minOf(bytes.size, readLimit)
                 totalRead += scannedBytes
                 if (bytes.size > readLimit) {

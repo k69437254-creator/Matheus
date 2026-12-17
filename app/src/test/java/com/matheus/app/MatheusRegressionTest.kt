@@ -20,6 +20,102 @@ class MatheusRegressionTest {
         ZipOutputStream(file.outputStream()).use { out -> entries.forEach { (name, bytes) -> out.putNextEntry(ZipEntry(name)); out.write(bytes); out.closeEntry() } }
     }
     private fun text(value: String) = value.toByteArray(Charsets.ISO_8859_1)
+    private fun dexFixture(): ByteArray = requireNotNull(javaClass.classLoader?.getResourceAsStream("fixtures/matheus-network-classes.dex")).use { it.readBytes() }
+
+    /** Project-owned binary AXML fixture: string pool, start/end-element and typed string attributes. */
+    private fun binaryManifestFixture(): ByteArray {
+        val values = listOf("http://schemas.android.com/apk/res/android", "manifest", "package", "com.example.fixture", "versionCode", "7", "versionName", "Demo", "uses-sdk", "minSdkVersion", "26", "targetSdkVersion", "35", "uses-permission", "name", "android.permission.INTERNET", "application", "activity", ".MainActivity", "exported", "true", "intent-filter", "action", "android.intent.action.VIEW", "category", "android.intent.category.BROWSABLE", "data", "scheme", "https", "host", "example.test", "path", "/open", "meta-data", "com.example.flag", "value", "enabled")
+        val ids = values.withIndex().associate { it.value to it.index }
+        val data = java.io.ByteArrayOutputStream(); val offsets = mutableListOf<Int>()
+        values.forEach { value -> val bytes = value.toByteArray(Charsets.UTF_8); offsets += data.size(); data.write(value.length); data.write(bytes.size); data.write(bytes); data.write(0) }
+        val poolBytes = data.toByteArray()
+        val pool = java.nio.ByteBuffer.allocate(28 + values.size * 4 + poolBytes.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        pool.putShort(1.toShort()); pool.putShort(28.toShort()); pool.putInt(pool.capacity()); pool.putInt(values.size); pool.putInt(0); pool.putInt(0x100); pool.putInt(28 + values.size * 4); pool.putInt(0)
+        offsets.forEach { pool.putInt(it) }; pool.put(poolBytes)
+        val androidNs = values[0]
+        fun start(tag: String, attrs: List<Triple<String?, String, String>> = emptyList()): ByteArray {
+            val size = 36 + attrs.size * 20
+            return java.nio.ByteBuffer.allocate(size).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+                putShort(0x0102.toShort()); putShort(16.toShort()); putInt(size); putInt(1); putInt(-1); putInt(-1); putInt(ids.getValue(tag))
+                putShort(20); putShort(20); putShort(attrs.size.toShort()); putShort(0); putShort(0); putShort(0)
+                attrs.forEach { (ns, name, value) ->
+                    putInt(ns?.let(ids::getValue) ?: -1); putInt(ids.getValue(name)); putInt(ids.getValue(value))
+                    putShort(8.toShort()); put(0.toByte()); put(0x03.toByte()); putInt(ids.getValue(value))
+                }
+            }.array()
+        }
+        fun end(tag: String): ByteArray = java.nio.ByteBuffer.allocate(24).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(0x0103.toShort()); putShort(16.toShort()); putInt(24); putInt(1); putInt(-1); putInt(-1); putInt(ids.getValue(tag))
+        }.array()
+        val body = listOf(
+            start("manifest", listOf(Triple(null, "package", "com.example.fixture"), Triple(androidNs, "versionCode", "7"), Triple(androidNs, "versionName", "Demo"))),
+            start("uses-sdk", listOf(Triple(androidNs, "minSdkVersion", "26"), Triple(androidNs, "targetSdkVersion", "35"))), end("uses-sdk"),
+            start("uses-permission", listOf(Triple(androidNs, "name", "android.permission.INTERNET"))), end("uses-permission"),
+            start("application"),
+            start("activity", listOf(Triple(androidNs, "name", ".MainActivity"), Triple(androidNs, "exported", "true"))),
+            start("intent-filter"), start("action", listOf(Triple(androidNs, "name", "android.intent.action.VIEW"))), end("action"),
+            start("category", listOf(Triple(androidNs, "name", "android.intent.category.BROWSABLE"))), end("category"),
+            start("data", listOf(Triple(androidNs, "scheme", "https"), Triple(androidNs, "host", "example.test"), Triple(androidNs, "path", "/open"))), end("data"),
+            end("intent-filter"), end("activity"),
+            start("meta-data", listOf(Triple(androidNs, "name", "com.example.flag"), Triple(androidNs, "value", "enabled"))), end("meta-data"),
+            end("application"), end("manifest")
+        ).fold(java.io.ByteArrayOutputStream()) { out, chunk -> out.apply { write(chunk) } }.toByteArray()
+        val total = 8 + pool.capacity() + body.size
+        return java.nio.ByteBuffer.allocate(total).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(3.toShort()); putShort(8.toShort()); putInt(total); put(pool.array()); put(body)
+        }.array()
+    }
+
+    @Test fun binaryManifestFixtureDecodesPackageComponentsFiltersAndMetadata() {
+        val manifest = com.matheus.app.apk.BinaryAndroidManifestParser.parse(binaryManifestFixture())
+        assertEquals("com.example.fixture", manifest.packageName); assertEquals("7", manifest.versionCode); assertEquals("Demo", manifest.versionName)
+        assertEquals("26", manifest.minSdk); assertEquals("35", manifest.targetSdk)
+        assertEquals(listOf("android.permission.INTERNET"), manifest.permissions)
+        val activity = manifest.components.single()
+        assertEquals("com.example.fixture.MainActivity", activity.name); assertEquals(true, activity.exported)
+        val filter = activity.intentFilters.single()
+        assertEquals(listOf("android.intent.action.VIEW"), filter.actions)
+        assertEquals(listOf("android.intent.category.BROWSABLE"), filter.categories)
+        assertEquals(listOf("https://example.test/open"), filter.deepLinks)
+        assertEquals("enabled", manifest.metadata["com.example.flag"])
+    }
+
+    @Test fun dexlib2ReadsRealDexClassesMethodsFieldsStringsAndBaksmaliOutput() {
+        val bytes = dexFixture()
+        val dex = com.matheus.app.apk.DexExplorer.analyze("classes3.dex", bytes).getOrThrow()
+        assertEquals("classes3.dex", dex.source)
+        assertTrue(dex.classes.any { it.descriptor == "Lcom/matheus/app/network/Direction;" })
+        assertTrue(dex.classes.any { it.methods.isNotEmpty() })
+        assertTrue(dex.classes.any { it.fields.isNotEmpty() })
+        assertTrue(dex.classes.flatMap { it.methods }.any { it.methodReferences.isNotEmpty() })
+        assertTrue(dex.strings.isNotEmpty())
+        val withCode = dex.classes.first { cls -> cls.methods.any { it.instructionCount > 0 } }
+        val smali = com.matheus.app.apk.DexExplorer.disassemble(bytes, withCode.descriptor).getOrThrow()
+        assertTrue(smali.contains(".class")); assertTrue(smali.contains(".method")); assertTrue(smali.contains("#@"))
+    }
+
+    @Test fun apkInspectorIntegratesBinaryManifestAndCategorizedArchiveResources() {
+        val apk = zip(
+            "AndroidManifest.xml" to binaryManifestFixture(), "classes.dex" to dexFixture(), "classes2.dex" to dexFixture(),
+            "res/layout/main.xml" to text("compiled xml path"), "res/values/strings.xml" to text("strings path"),
+            "res/drawable/logo.png" to byteArrayOf(1, 2, 3), "assets/config.json" to text("{}"),
+            "assets/channels.m3u8" to text("#EXTM3U\n#EXTINF:-1,Demo\nhttps://stream.example/live?token=full-value\nhttps://stream.example/live?token=full-value\n")
+        )
+        val inventory = com.matheus.app.apk.AdvancedApkInspector().analyze(apk).getOrThrow()
+        assertEquals("com.example.fixture", inventory.manifest?.packageName)
+        assertEquals(listOf("classes.dex", "classes2.dex"), inventory.dexIndexes.map { it.source }.sorted())
+        assertEquals(2, inventory.evidence.count { it.kind == EvidenceKind.DEX_INDEX })
+        assertTrue(inventory.dexIndexes.flatMap { it.classes }.any { it.fields.isNotEmpty() })
+        assertTrue(inventory.dexIndexes.flatMap { it.classes }.any { it.methods.isNotEmpty() })
+        assertFalse(inventory.evidence.any { it.kind in setOf(EvidenceKind.DEX_CLASS, EvidenceKind.DEX_METHOD, EvidenceKind.DEX_FIELD, EvidenceKind.DEX_CALL, EvidenceKind.DEX_STRING) })
+        assertTrue(inventory.evidence.any { it.kind == EvidenceKind.PERMISSION && it.value == "android.permission.INTERNET" })
+        assertEquals(listOf("res/layout/main.xml"), inventory.resourceGroups["Layouts"])
+        assertEquals(listOf("res/values/strings.xml"), inventory.resourceGroups["Strings"])
+        assertEquals(listOf("assets/channels.m3u8", "assets/config.json"), inventory.resourceGroups["Assets"])
+        assertEquals(1, inventory.playlistDocuments.size)
+        assertEquals(2, inventory.playlistDocuments.single().entries.size)
+        assertTrue(inventory.playlistDocuments.single().originalText.contains("token=full-value"))
+    }
 
     @Test fun cryptoDoesNotConfuseGenericDigestOrShaAlgorithms() {
         val f = zip("classes.dex" to text("Ljava/security/MessageDigest; getInstance runtime choice"), "classes2.dex" to text("MessageDigest.getInstance(\"SHA-256\") SHA-1"))
@@ -170,7 +266,7 @@ class MatheusRegressionTest {
 
     @Test fun evidenceRoundTripPreservesAllFieldsAndSkipsCorruptReports() {
         val dir = Files.createTempDirectory("repository").toFile(); val repo = EvidenceRepository(dir)
-        val ev = Evidence(id = "e1", engine = EngineId.CRYPTO, kind = EvidenceKind.CRYPTO_REFERENCE, source = "classes2.dex", value = "MD5", confidence = Confidence.INFERRED, details = mapOf("context" to "getInstance"), collectedAtMs = 123)
+        val ev = Evidence(id = "e1", engine = EngineId.CRYPTO, kind = EvidenceKind.CRYPTO_REFERENCE, source = "classes2.dex", value = "MD5 \"raw\"\nسطر ثانٍ", confidence = Confidence.INFERRED, details = mapOf("context" to "getInstance", "raw" to "قيمة كاملة\nبلا إخفاء"), collectedAtMs = 123)
         val finding = Finding(id = "f1", engine = EngineId.CRYPTO, ruleId = "CRYPTO_MD5", title = "title", description = "desc", severity = Severity.HIGH, confidence = Confidence.INFERRED, evidenceIds = listOf("e1"), remediation = "replace algorithm")
         val original = AnalysisSession(id = "s1", sourceName = "app.apk", sourceSha256 = "abc", startedAt = 42, findings = listOf(finding), evidence = listOf(ev), warnings = listOf("warning"))
         assertTrue(repo.save(original)); assertEquals(original, repo.list().single())
@@ -178,13 +274,27 @@ class MatheusRegressionTest {
         val restored = repo.listWithWarnings(); assertEquals(1, restored.sessions.size); assertEquals(1, restored.warnings.size)
     }
 
+    @Test fun evidenceRepositoryStreamsLargeReportsAndPreservesFullUnicodeValues() {
+        val dir = Files.createTempDirectory("repository-large").toFile()
+        val repo = EvidenceRepository(dir, maxReportBytes = 8L * 1024 * 1024)
+        val items = (0 until 6_000).map { index ->
+            Evidence(id = "large-$index", engine = EngineId.APK, kind = EvidenceKind.DEX_INDEX,
+                source = "classes$index.dex", value = "قيمة خام-$index-" + "x".repeat(128), confidence = Confidence.CONFIRMED)
+        }
+        val session = AnalysisSession(id = "large-session", sourceName = "large.apk", startedAt = 99, evidence = items)
+        assertTrue(repo.save(session))
+        val restored = repo.list().single()
+        assertEquals(items.size, restored.evidence.size)
+        assertEquals(items.last(), restored.evidence.last())
+    }
+
     @Test fun coordinatorRunsOnlyApplicableApkEnginesAndLinksEvidence() {
-        val f = zip("AndroidManifest.xml" to byteArrayOf(1), "classes.dex" to text("MD5 AES/ECB"), "classes2.dex" to text("https://api.example.com/v1"), "resources.arsc" to byteArrayOf(1, 2), "res/raw/config.xml" to text("<config/>"), "lib/arm64-v8a/libvalid.so" to byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0xb7.toByte(), 0), "lib/arm64-v8a/libbad.so" to text("not an ELF"))
+        val f = zip("AndroidManifest.xml" to byteArrayOf(1), "classes.dex" to text("MD5 AES/ECB"), "classes2.dex" to text("https://api.example.com/v1"), "assets/config.json" to text("{\"api_key\":\"local-sensitive-value-123456\"}"), "resources.arsc" to byteArrayOf(1, 2), "res/raw/config.xml" to text("<config/>"), "lib/arm64-v8a/libvalid.so" to byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0xb7.toByte(), 0), "lib/arm64-v8a/libbad.so" to text("not an ELF"))
         val repository = EvidenceRepository(Files.createTempDirectory("coordinator").toFile())
         val coordinator = AnalysisCoordinator(repository)
         val report = coordinator.analyze(f)
-        assertTrue(report.saved); assertEquals(4, report.engines.count { it.status == EngineExecutionStatus.EXECUTED })
-        assertEquals(7, report.engines.size)
+        assertTrue(report.saved); assertEquals(5, report.engines.count { it.status == EngineExecutionStatus.EXECUTED })
+        assertEquals(8, report.engines.size)
         assertEquals(EngineExecutionStatus.SKIPPED, report.engines.single { it.engine == EngineId.STORAGE }.status)
         assertEquals(EngineExecutionStatus.EXECUTED, report.engines.single { it.engine == EngineId.EVIDENCE }.status)
         assertEquals(EngineExecutionStatus.UNAVAILABLE, report.engines.single { it.engine == EngineId.FRIDA }.status)
@@ -193,6 +303,9 @@ class MatheusRegressionTest {
         assertEquals(2, inventory.dexEntries.size); assertEquals(2, inventory.nativeLibraries.size)
         assertTrue(inventory.nativeLibraries.any { it.validElf }); assertTrue(inventory.nativeLibraries.any { !it.validElf }); assertTrue(inventory.resources.isNotEmpty())
         assertTrue(report.engines.single { it.engine == EngineId.API }.evidence.isNotEmpty())
+        val secretReport = report.engines.single { it.engine == EngineId.SECRETS }.payload as com.matheus.app.secrets.SecretScanReport
+        assertTrue(secretReport.candidates.any { it.rawValue == "local-sensitive-value-123456" })
+        assertTrue(report.session.evidence.any { it.engine == EngineId.SECRETS && it.value == "local-sensitive-value-123456" })
         assertTrue(report.session.findings.all { finding -> finding.evidenceIds.all { id -> report.session.evidence.any { it.id == id } } })
         assertEquals(report.session, repository.list().single())
     }
@@ -206,7 +319,7 @@ class MatheusRegressionTest {
             assertEquals(EngineExecutionStatus.SKIPPED, report.engines.single { it.engine == engine }.status)
         }
         assertEquals(EngineExecutionStatus.EXECUTED, report.engines.single { it.engine == EngineId.EVIDENCE }.status)
-        assertEquals(7, report.engines.size)
+        assertEquals(8, report.engines.size)
     }
 
     @Test fun coordinatorCancellationKeepsCompletedResultsAndDoesNotRunNetwork() {

@@ -9,6 +9,8 @@ import com.matheus.app.crypto.CryptoReport
 import com.matheus.app.evidence.EvidenceRepository
 import com.matheus.app.storage.StorageInspector
 import com.matheus.app.storage.StorageReport
+import com.matheus.app.secrets.SecretDiscovery
+import com.matheus.app.secrets.SecretScanReport
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
@@ -17,7 +19,7 @@ import java.util.zip.ZipFile
 enum class EngineId { APK, FRIDA, NETWORK, STORAGE, API, CRYPTO, EVIDENCE, SECRETS, WEB_API }
 enum class Severity { INFO, LOW, MEDIUM, HIGH, CRITICAL }
 enum class Confidence { CONFIRMED, INFERRED, POSSIBLE, UNKNOWN }
-enum class EvidenceKind { FILE_HASH, MANIFEST, DEX_STRING, NATIVE_LIBRARY, PERMISSION, NETWORK_FLOW, STORAGE_ITEM, CRYPTO_REFERENCE, FRIDA_EVENT, SECRET_CANDIDATE, HTTP_EXCHANGE }
+enum class EvidenceKind { FILE_HASH, MANIFEST, DEX_INDEX, DEX_CLASS, DEX_METHOD, DEX_FIELD, DEX_CALL, DEX_STRING, NATIVE_LIBRARY, PERMISSION, NETWORK_FLOW, STORAGE_ITEM, CRYPTO_REFERENCE, FRIDA_EVENT, SECRET_CANDIDATE, HTTP_EXCHANGE }
 
 data class Evidence(
     val id: String = UUID.randomUUID().toString(), val engine: EngineId, val kind: EvidenceKind,
@@ -71,6 +73,7 @@ class AnalysisCoordinator(
     private val crypto: AnalysisEngine<File, CryptoReport> = CryptoLab(),
     private val api: AnalysisEngine<File, ApiReport> = ApiDiscovery(),
     private val storage: AnalysisEngine<File, StorageReport> = StorageInspector(),
+    private val secrets: AnalysisEngine<File, SecretScanReport> = SecretDiscovery(),
     private val clock: () -> Long = System::currentTimeMillis
 ) {
     fun analyze(
@@ -83,10 +86,10 @@ class AnalysisCoordinator(
         val started = clock()
         val sourceHash = sha256(source)
         val isApk = isApkArchive(source)
-        val plan = if (isApk) listOf(EngineId.APK, EngineId.CRYPTO, EngineId.API) else listOf(EngineId.STORAGE)
+        val plan = if (isApk) listOf(EngineId.APK, EngineId.CRYPTO, EngineId.API, EngineId.SECRETS) else listOf(EngineId.STORAGE)
         val results = mutableListOf<EngineExecutionResult>()
         val warnings = mutableListOf<AnalysisWarning>()
-        val total = 7 // APK, CRYPTO, API, STORAGE, NETWORK, FRIDA and EVIDENCE
+        val total = 8 // APK, CRYPTO, API, SECRETS, STORAGE, NETWORK, FRIDA and EVIDENCE
         var completed = 0
         fun progress(engine: EngineId?, message: String) { onProgress(AnalysisProgress(completed, total, engine, message)) }
         progress(null, "بدء التحليل")
@@ -98,6 +101,7 @@ class AnalysisCoordinator(
                     EngineId.APK -> apk.analyze(source).fold({ EngineExecutionResult(engineId, EngineExecutionStatus.EXECUTED, it.findings, it.evidence, it.warnings, payload = it) }, { EngineExecutionResult(engineId, EngineExecutionStatus.FAILED, error = it.message ?: "APK engine failed") })
                     EngineId.CRYPTO -> crypto.analyze(source).fold({ EngineExecutionResult(engineId, EngineExecutionStatus.EXECUTED, it.findings, it.evidence, it.warnings, payload = it) }, { EngineExecutionResult(engineId, EngineExecutionStatus.FAILED, error = it.message ?: "Crypto engine failed") })
                     EngineId.API -> api.analyze(source).fold({ EngineExecutionResult(engineId, EngineExecutionStatus.EXECUTED, it.findings, it.evidence, it.warnings, payload = it) }, { EngineExecutionResult(engineId, EngineExecutionStatus.FAILED, error = it.message ?: "API engine failed") })
+                    EngineId.SECRETS -> secrets.analyze(source).fold({ EngineExecutionResult(engineId, EngineExecutionStatus.EXECUTED, it.findings, it.evidence, it.warnings, payload = it) }, { EngineExecutionResult(engineId, EngineExecutionStatus.FAILED, error = it.message ?: "Secrets engine failed") })
                     EngineId.STORAGE -> storage.analyze(source).fold({ EngineExecutionResult(engineId, EngineExecutionStatus.EXECUTED, it.findings, it.evidence, it.warnings, payload = it) }, { EngineExecutionResult(engineId, EngineExecutionStatus.FAILED, error = it.message ?: "Storage engine failed") })
                     else -> EngineExecutionResult(engineId, EngineExecutionStatus.SKIPPED)
                 }
@@ -110,7 +114,7 @@ class AnalysisCoordinator(
         }
         val cancelled = isCancelled()
         if (cancelled) warnings += AnalysisWarning("أُلغي التحليل؛ تم الاحتفاظ بنتائج المحركات المكتملة")
-        val applicable = listOf(EngineId.APK, EngineId.CRYPTO, EngineId.API, EngineId.STORAGE)
+        val applicable = listOf(EngineId.APK, EngineId.CRYPTO, EngineId.API, EngineId.SECRETS, EngineId.STORAGE)
         applicable.filter { candidate -> results.none { it.engine == candidate } }.forEach { skipped ->
             val reason = if (cancelled && skipped in plan) "أُلغي قبل تشغيل المحرك" else "غير ملائم لنوع المصدر"
             results += EngineExecutionResult(skipped, EngineExecutionStatus.SKIPPED, error = reason)
@@ -121,13 +125,23 @@ class AnalysisCoordinator(
         completed++; progress(EngineId.NETWORK, "Network غير متاح")
         results += EngineExecutionResult(EngineId.FRIDA, EngineExecutionStatus.UNAVAILABLE, error = unavailableReason)
         completed++; progress(EngineId.FRIDA, "Frida غير متاح")
-        val evidence = results.flatMap { it.evidence }.distinctBy { it.id }
-        val evidenceIds = evidence.map { it.id }.toSet()
-        val findings = results.flatMap { it.findings }.filter { finding ->
-            val valid = finding.evidenceIds.all { it in evidenceIds }
-            if (!valid) warnings += AnalysisWarning("Finding ${finding.ruleId} references missing evidence and was excluded", finding.engine)
-            valid
-        }.distinctBy { it.id }
+        // Avoid flatMap + distinctBy temporary collections on DEX-heavy reports.
+        val evidence = ArrayList<Evidence>()
+        val evidenceIds = HashSet<String>()
+        results.forEach { result ->
+            result.evidence.forEach { item ->
+                if (evidenceIds.add(item.id)) evidence += item
+            }
+        }
+        val findings = ArrayList<Finding>()
+        val seenFindingIds = HashSet<String>()
+        results.forEach { result ->
+            result.findings.forEach { finding ->
+                val valid = finding.evidenceIds.all { it in evidenceIds }
+                if (!valid) warnings += AnalysisWarning("Finding ${finding.ruleId} references missing evidence and was excluded", finding.engine)
+                else if (seenFindingIds.add(finding.id)) findings += finding
+            }
+        }
         val session = AnalysisSession(sourceName = sourceName, sourceSha256 = sourceHash, startedAt = started, findings = findings, evidence = evidence, warnings = warnings.map { it.message })
         val saved = runCatching { repository.save(session) }.getOrElse { warnings += AnalysisWarning("تعذر حفظ التقرير: ${it.message}", EngineId.EVIDENCE); false }
         if (!saved && warnings.none { it.engine == EngineId.EVIDENCE }) warnings += AnalysisWarning("تعذر تأكيد حفظ التقرير", EngineId.EVIDENCE)
