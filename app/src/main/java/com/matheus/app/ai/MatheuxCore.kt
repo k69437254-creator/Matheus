@@ -7,7 +7,7 @@ import com.matheus.app.apk.DexExplorer
 class MatheuxEvidenceRetriever {
     data class Match(val title: String, val source: String, val detail: String, val confidence: Confidence, val evidenceId: String)
     fun find(report: UnifiedAnalysisReport, query: String, limit: Int = 30): List<Match> {
-        val tokens = query.lowercase().split(Regex("[^\p{L}\p{N}_$]+" )).filter { it.length >= 3 }.distinct()
+        val tokens = query.lowercase().split(Regex("""[^\p{L}\p{N}_$]+""")).filter { it.length >= 3 }.distinct()
         if (tokens.isEmpty()) return emptyList()
         return report.session.evidence.asSequence().filter { it.kind != EvidenceKind.SECRET_CANDIDATE }.mapNotNull { evidence ->
             val haystack = (evidence.source + " " + evidence.value + " " + evidence.details.values.joinToString(" ")).lowercase()

@@ -6,7 +6,7 @@ import java.io.File
 import java.util.zip.ZipFile
 
 /** Local, heuristic APK indicators. This is triage, not a malware verdict. */
-internal object StaticIndicators {
+object StaticIndicators {
     data class Result(
         val urls: List<String>,
         val domains: List<String>,
