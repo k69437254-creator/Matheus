@@ -17,7 +17,27 @@ class ApiKeyVaultInstrumentationTest {
         vault.delete(AiProvider.GEMINI, "instrumentation")
         vault.put(AiProvider.GEMINI, "instrumentation", "test-key-123456789")
         assertEquals("test-key-123456789", vault.get(AiProvider.GEMINI, "instrumentation"))
+        assertEquals("test-key-123456789", ApiKeyVault(ApplicationProvider.getApplicationContext()).get(AiProvider.GEMINI, "instrumentation"))
         vault.delete(AiProvider.GEMINI, "instrumentation")
         assertNull(vault.get(AiProvider.GEMINI, "instrumentation"))
+    }
+
+    @Test fun multipleKeysAreIndependentAndTamperingIsRejected() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val vault = ApiKeyVault(context)
+        vault.delete(AiProvider.GROQ, "one")
+        vault.delete(AiProvider.GROQ, "two")
+        vault.put(AiProvider.GROQ, "one", "groq-key-one-123456")
+        vault.put(AiProvider.GROQ, "two", "groq-key-two-123456")
+        assertEquals("groq-key-one-123456", vault.get(AiProvider.GROQ, "one"))
+        assertEquals("groq-key-two-123456", vault.get(AiProvider.GROQ, "two"))
+        val prefs = context.getSharedPreferences("matheux_provider_keys", Context.MODE_PRIVATE)
+        val stored = prefs.getString("GROQ:one", null) ?: error("encrypted value missing")
+        val chars = stored.toCharArray()
+        chars[chars.lastIndex] = if (chars.last() == 'A') 'B' else 'A'
+        prefs.edit().putString("GROQ:one", String(chars)).commit()
+        assertNull("tampered ciphertext must not decrypt", vault.get(AiProvider.GROQ, "one"))
+        vault.delete(AiProvider.GROQ, "one")
+        vault.delete(AiProvider.GROQ, "two")
     }
 }

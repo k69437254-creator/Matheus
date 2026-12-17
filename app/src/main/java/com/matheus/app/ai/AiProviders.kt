@@ -30,6 +30,7 @@ data class AiReply(val provider: AiProvider?, val model: String?, val text: Stri
 class ApiKeyVault(context: Context) {
     private val prefs = context.getSharedPreferences("matheux_provider_keys", Context.MODE_PRIVATE)
     private val alias = "matheux-api-key-aes"
+    private val versionPrefix = "v2:"
     private val key: SecretKey get() {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(alias, null) as? SecretKey)?.let { return it }
@@ -42,16 +43,23 @@ class ApiKeyVault(context: Context) {
     fun put(provider: AiProvider, id: String, value: String) {
         require(id.matches(Regex("[A-Za-z0-9_.-]{1,40}"))) { "معرّف المفتاح غير صالح" }
         require(value.length in 8..4096) { "طول API Key غير صالح" }
-        val nonce = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce)) }
-        val blob = nonce + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        prefs.edit().putString("${provider.name}:$id", Base64.encodeToString(blob, Base64.NO_WRAP)).apply()
+        // Android Keystore owns IV generation for GCM. Supplying an IV here is rejected
+        // by real Keystore implementations with "Caller-provided IV not permitted".
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
+        val blob = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        prefs.edit().putString("${provider.name}:$id", versionPrefix + Base64.encodeToString(blob, Base64.NO_WRAP)).apply()
     }
     fun get(provider: AiProvider, id: String = "default"): String? = prefs.getString("${provider.name}:$id", null)?.let { encoded ->
         runCatching {
-            val blob = Base64.decode(encoded, Base64.NO_WRAP); require(blob.size > 12)
-            Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, blob.copyOfRange(0, 12))) }
+            val versioned = encoded.startsWith(versionPrefix)
+            val blob = Base64.decode(if (versioned) encoded.removePrefix(versionPrefix) else encoded, Base64.NO_WRAP)
+            require(blob.size > 12)
+            val plain = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, blob.copyOfRange(0, 12))) }
                 .doFinal(blob.copyOfRange(12, blob.size)).toString(Charsets.UTF_8)
+            // Legacy entries used the same payload layout but lacked an explicit version.
+            // Re-encrypt after a successful read so users keep their keys without data loss.
+            if (!versioned) put(provider, id, plain)
+            plain
         }.getOrNull()
     }
     fun delete(provider: AiProvider, id: String = "default") = prefs.edit().remove("${provider.name}:$id").apply()
