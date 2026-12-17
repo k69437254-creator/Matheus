@@ -401,7 +401,8 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                     sequenceOf(clazz to null) + clazz.methods.asSequence().map { method -> clazz to method }
                 }.map { (clazz, method) -> Triple(dex, clazz, method) }
             }.firstOrNull { (_, clazz, method) ->
-                clazz.descriptor.contains(requested, ignoreCase = true) || clazz.name.contains(requested, ignoreCase = true) ||
+                clazz.descriptor.contains(requested, ignoreCase = true) ||
+                    clazz.descriptor.removePrefix("L").removeSuffix(";").replace('/', '.').contains(requested, ignoreCase = true) ||
                     (method?.signature?.contains(requested, ignoreCase = true) == true) ||
                     (method?.name?.contains(requested, ignoreCase = true) == true)
             }

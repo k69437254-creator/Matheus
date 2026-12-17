@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.matheus.app.ai.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -124,6 +125,7 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                     } catch (error: CancellationException) {
                         taskRepository.update(task, "cancelled", "تم إلغاء المهمة")
                         status = "أُلغيت المهمة"
+                        throw error
                     } catch (error: Exception) {
                         taskRepository.update(task, "failed", error.message ?: "خطأ غير معروف")
                         status = error.message ?: "فشلت المهمة"
