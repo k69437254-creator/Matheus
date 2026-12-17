@@ -19,7 +19,7 @@ class MatheuxEvidenceRetriever {
 }
 
 data class HookCandidate(val className: String, val methodSignature: String, val reason: String, val confidence: Confidence, val source: String)
-data class MatheuxPlan(val intent: String, val evidence: List<MatheuxEvidenceRetriever.Match>, val hooks: List<HookCandidate>, val canExecuteFrida: Boolean, val executionNote: String)
+data class MatheuxPlan(val intent: String, val evidence: List<MatheuxEvidenceRetriever.Match>, val hooks: List<HookCandidate>, val canExecuteFrida: Boolean, val executionNote: String, val generatedFridaScript: String = "")
 
 class MatheuxPlanner {
     private val retriever = MatheuxEvidenceRetriever()
@@ -32,7 +32,8 @@ class MatheuxPlanner {
         val frida = report.engines.firstOrNull { it.engine == EngineId.FRIDA }
         return MatheuxPlan(if (wantsHook) "FRIDA_HOOK" else "EVIDENCE_SEARCH", matches, hooks,
             frida?.status == EngineExecutionStatus.EXECUTED,
-            frida?.error ?: "Frida غير متاح في جلسة التحليل الحالية؛ إنشاء السكربت لا يثبت التنفيذ")
+            frida?.error ?: "Frida غير متاح في جلسة التحليل الحالية؛ إنشاء السكربت لا يثبت التنفيذ",
+            generateScript(hooks))
     }
 
     fun systemPrompt(): String = """
@@ -49,6 +50,29 @@ class MatheuxPlanner {
             plan.hooks.forEach { appendLine("- ${it.className} :: ${it.methodSignature} (${it.confidence}) source=${it.source}") }
         }
         appendLine("حالة Frida: ${plan.executionNote}")
+        if (plan.generatedFridaScript.isNotBlank()) appendLine("سكربت Frida مولّد للمراجعة فقط:\n${plan.generatedFridaScript}")
         appendLine("أجب بالعربية أو لغة المستخدم، واذكر الأدلة ومعرّفاتها.")
+    }
+
+    private fun generateScript(hooks: List<HookCandidate>): String = buildString {
+        appendLine("// Matheux generated draft — review before authorized execution")
+        appendLine("Java.perform(function () {")
+        hooks.forEach { hook ->
+            val match = Regex("^(L[^;]+;)->([^ (]+)").find(hook.methodSignature)
+            val className = match?.groupValues?.getOrNull(1)?.removePrefix("L")?.removeSuffix(";")?.replace('/', '.')
+            val methodName = match?.groupValues?.getOrNull(2)
+            if (className != null && methodName != null) {
+                appendLine("  try {")
+                appendLine("    const C = Java.use('${className.replace("'", "\\'")}');")
+                appendLine("    C.${methodName}.overloads.forEach(function (overload) {")
+                appendLine("      overload.implementation = function () {")
+                appendLine("        console.log('[Matheux] ${className}.${methodName} called');")
+                appendLine("        return overload.apply(this, arguments);")
+                appendLine("      };")
+                appendLine("    });")
+                appendLine("  } catch (e) { console.error('[Matheux] hook unavailable: ' + e); }")
+            }
+        }
+        appendLine("});")
     }
 }

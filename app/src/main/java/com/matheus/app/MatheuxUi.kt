@@ -83,6 +83,7 @@ fun MatheuxDashboard(report: ApkReport?, modifier: Modifier = Modifier) {
                     val contextText = planner.userContext(plan, query)
                     val result = withContext(Dispatchers.IO) { AiProviderClient(vault).complete(ProviderConfig(provider, model), planner.systemPrompt(), contextText) }
                     answer = result.getOrElse { "لم يُستخدم مزود خارجي: ${it.message ?: "خطأ غير معروف"}\n\nالأدلة المسترجعة: ${plan.evidence.size}\n${plan.evidence.joinToString("\n") { "- ${it.title}: ${it.source} (${it.confidence})" }}" }
+                    if (plan.generatedFridaScript.isNotBlank()) answer += "\n\n--- سكربت Frida للمراجعة فقط ---\n${plan.generatedFridaScript}"
                     status = "تم الاسترجاع من ${plan.evidence.size} دليل؛ Frida: ${plan.executionNote}"
                     busy = false
                 }

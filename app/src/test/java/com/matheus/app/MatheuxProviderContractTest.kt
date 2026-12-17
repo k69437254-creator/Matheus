@@ -33,6 +33,8 @@ class MatheuxProviderContractTest {
         val plan = MatheuxPlanner().plan(report, "أنشئ Frida hook لدالة login")
         assertFalse(plan.canExecuteFrida)
         assertTrue(plan.executionNote.contains("no backend"))
+        assertTrue(plan.generatedFridaScript.contains("com.example.Auth"))
+        assertTrue(plan.generatedFridaScript.contains("overloads"))
         assertTrue(MatheuxPlanner().systemPrompt().contains("لا تخترع"))
     }
 }
