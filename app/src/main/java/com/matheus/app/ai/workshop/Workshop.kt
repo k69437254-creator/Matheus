@@ -1037,6 +1037,108 @@ object DirectiveParser {
     """.trimIndent()
 }
 
+
+/**
+ * Message quality gate (pure, unit-testable): agents must not repeat
+ * themselves or each other, must not open with repeated greetings, and
+ * must stay direct and human-length. Similarity is token-set based so a
+ * paraphrase of the same point is caught, not only verbatim copies.
+ */
+object MessageQuality {
+    private val greetingStart = Regex(
+        "^(?:مرحباً?|أهلاً(?: وسهلاً)?|هلا|السلام عليكم|صباح الخير|مساء الخير|hello|hi|hey)" +
+            "[^.!؟\n]{0,60}[.!؟،:]?\\s*",
+        RegexOption.IGNORE_CASE
+    )
+    private val welcomeFiller = Regex(
+        "^(?:يسعدني|سعيد|شكراً(?: لكم| لك)? على|أشكركم|ممتن)[^.!؟\n]{0,80}[.!؟]\\s*"
+    )
+
+    /** Normalised content tokens (Arabic/Latin/digits), stopwords dropped. */
+    fun tokens(text: String): Set<String> {
+        val stop = setOf(
+            "في", "من", "إلى", "على", "أن", "إن", "ما", "لا", "هو", "هي", "مع",
+            "هذا", "هذه", "ذلك", "كان", "يكون", "أو", "و", "ثم", "قد", "لقد",
+            "the", "a", "an", "is", "are", "to", "of", "and", "in", "on", "for"
+        )
+        return text.lowercase(Locale.ROOT)
+            .replace(Regex("[ً-ٰٟ]"), "")
+            .split(Regex("[^\\p{L}\\p{N}]+"))
+            .map { token ->
+                // Light Arabic normalisation so paraphrases match:
+                // unify hamza/taa-marbuta/alef-maqsura, drop the definite
+                // article («الحقن» ~ «حقن», «التعديل» ~ «تعديل»).
+                var t = token.replace('أ', 'ا').replace('إ', 'ا')
+                    .replace('آ', 'ا').replace('ة', 'ه').replace('ى', 'ي')
+                if (t.length > 4 && t.startsWith("ال")) t = t.drop(2)
+                t
+            }
+            .filter { (it.length > 1 || it.all(Char::isDigit)) && it !in stop }
+            .toSet()
+    }
+
+    /** Stable fingerprint of a message's content tokens. */
+    fun fingerprint(text: String): String =
+        tokens(text).sorted().joinToString(" ").hashCode().toString(16)
+
+    /** 0..1 semantic-ish similarity: Jaccard blended with containment. */
+    fun similarity(a: String, b: String): Double {
+        val ta = tokens(a); val tb = tokens(b)
+        if (ta.isEmpty() || tb.isEmpty()) return 0.0
+        val inter = ta.intersect(tb).size.toDouble()
+        val jaccard = inter / ta.union(tb).size
+        val containment = inter / minOf(ta.size, tb.size)
+        return maxOf(jaccard, containment * 0.92)
+    }
+
+    /** True when [candidate] repeats any of [previous] (verbatim or paraphrase). */
+    fun isDuplicate(candidate: String, previous: List<String>): Boolean {
+        if (tokens(candidate).size < 4) return false
+        val fp = fingerprint(candidate)
+        return previous.any { prev ->
+            fingerprint(prev) == fp || similarity(candidate, prev) >= 0.82
+        }
+    }
+
+    /**
+     * Strip a leading greeting/welcome filler when real content follows,
+     * so agents go straight to the point instead of re-greeting every turn.
+     * A message that is only a greeting is returned unchanged.
+     */
+    fun stripRepeatedGreeting(text: String): String {
+        var out = text.trim()
+        repeat(2) {
+            val stripped = out.replaceFirst(greetingStart, "")
+                .replaceFirst(welcomeFiller, "").trim()
+            if (stripped.length >= 12) out = stripped else return out
+        }
+        return out
+    }
+
+    /** Human length cap by message kind, cut at a sentence boundary. */
+    fun capLength(text: String, discussion: Boolean, hardLimit: Int): String {
+        val cap = minOf(hardLimit, if (discussion) 2_400 else 3_000)
+        if (text.length <= cap) return text
+        val cut = text.take(cap)
+        val boundary = maxOf(
+            cut.lastIndexOf('.'), cut.lastIndexOf('؟'),
+            cut.lastIndexOf('!'), cut.lastIndexOf('\n')
+        )
+        return if (boundary > cap / 2) cut.take(boundary + 1).trim()
+        else cut.trimEnd() + "…"
+    }
+
+    /** Shared rules injected into every agent prompt. */
+    fun promptRules(): String = """
+        قواعد رسالتك (إلزامية):
+        - ادخل في صلب الموضوع مباشرة: لا ترحيب ولا مقدمات ولا شكر متكرر.
+        - لا تكرر ما قاله زميل ولا ما قلته سابقاً ولو بصياغة أخرى؛ ابنِ عليه أو اعترض أو أضف جديداً، وتعلّم من زملائك واذكر ما أخذته منهم عند الحاجة.
+        - رسالة بشرية واضحة: ليست طويلة جداً ولا غامضة؛ فكرة رئيسية واحدة مدعومة بدليل أو مثال، بجمل قصيرة.
+        - فكّر كإنسان عاقل لا آلة: قرار مدروس، فكرة خارج الصندوق عند الحاجة، واعترض على قرار زميل إن كان غير صحيح أو وجدت أفضل منه — مع تبرير وبديل عملي، لا اعتراض لمجرد الاعتراض.
+        - السياق مشترك: أنتم فريق واحد بأدوار متسقة؛ كل أدوات الورشة متاحة للمتاحين منكم حتى لو صاحبها غير متوفر، وإن غاب وكيل أكملوا دوره وغطّوا تخصصه ضمن الأقفال والأذونات دون تعطيل المهمة.
+    """.trimIndent()
+}
+
 data class WorkshopLimits(
     val maxRounds: Int = 3,
     val maxMessages: Int = 24,
@@ -1264,15 +1366,52 @@ class WorkshopEngine(
                 if (agent.id !in unavailable) unavailable += agent.id
                 systemNote(
                     "${agent.displayName} (@${agent.handle}) لم يرد: " +
-                        (error.message ?: "خطأ غير معروف"),
+                        (error.message ?: "خطأ غير معروف") +
+                        " — سيكمل الباقون دوره ويغطّون تخصصه بأدوات الورشة حتى لا تتعطل المهمة.",
                     round
                 )
             }
-            val raw = reply.getOrNull() ?: return null
-            val directives = DirectiveParser.parse(raw, agent.id, messages.map { it.id }.toSet())
+            var raw = reply.getOrNull() ?: return null
+            var directives = DirectiveParser.parse(raw, agent.id, messages.map { it.id }.toSet())
             // Strict identity: never let an agent speak as / claim to be Aram.
-            val guarded = IdentityGuard.sanitize(directives.cleanText, agent)
-            val text = labelPrefix + guarded.text.take(limits.maxCharsPerMessage)
+            var guarded = IdentityGuard.sanitize(
+                MessageQuality.stripRepeatedGreeting(directives.cleanText), agent
+            )
+            // Anti-repetition: a verbatim/paraphrased repeat of a recent
+            // agent message is regenerated once with a corrective prompt,
+            // and suppressed if it still repeats — never posted twice.
+            val recentAgentTexts = messages.filter { it.agent != null }
+                .takeLast(30).map { it.text }
+            if (MessageQuality.isDuplicate(guarded.text, recentAgentTexts)) {
+                val retry = callAgent(
+                    agent,
+                    buildPrompt(
+                        topicForPrompt, messages, agent, round, extraContext,
+                        maxRounds, discussion, participants = participants,
+                        socialState = socialState, availability = availability
+                    ) + "\nمسودتك السابقة كرّرت كلاماً قيل فعلاً في المحادثة، فحُذفت. " +
+                        "اكتب الآن مساهمة جديدة مباشرة مختلفة: اعتراض مبرر أو إضافة أو دليل جديد، " +
+                        "دون ترحيب ودون إعادة صياغة ما قيل."
+                )
+                val retryRaw = retry.getOrNull()
+                if (retryRaw != null) {
+                    raw = retryRaw
+                    directives = DirectiveParser.parse(
+                        raw, agent.id, messages.map { it.id }.toSet()
+                    )
+                    guarded = IdentityGuard.sanitize(
+                        MessageQuality.stripRepeatedGreeting(directives.cleanText), agent
+                    )
+                }
+                if (MessageQuality.isDuplicate(guarded.text, recentAgentTexts)) {
+                    // Still a repeat: suppress quietly, do not mark the
+                    // agent unavailable and do not count a done vote.
+                    return directives.copy(agreesDone = false)
+                }
+            }
+            val text = labelPrefix + MessageQuality.capLength(
+                guarded.text, discussion, limits.maxCharsPerMessage
+            )
             totalChars += text.length
             agentMessagesThisRun++
             spokeAgentIds += agent.id
@@ -1447,11 +1586,13 @@ class WorkshopEngine(
                 )
                 val raw = reply.getOrNull()
                 if (raw != null) {
-                    val clean = IdentityGuard.sanitize(
-                        DirectiveParser.parse(
-                            raw, coordinator.id, messages.map { it.id }.toSet()
-                        ).cleanText, coordinator
-                    ).text.take(limits.maxCharsPerMessage)
+                    val clean = MessageQuality.capLength(
+                        IdentityGuard.sanitize(
+                            DirectiveParser.parse(
+                                raw, coordinator.id, messages.map { it.id }.toSet()
+                            ).cleanText, coordinator
+                        ).text, discussion = true, hardLimit = limits.maxCharsPerMessage
+                    )
                     summary = WorkshopMessage(
                         authorId = coordinator.id,
                         text = "🧭 خلاصة المنسّق (${coordinator.displayName} @${coordinator.handle}):\n$clean",
@@ -1488,6 +1629,7 @@ class WorkshopEngine(
         appendLine("أنت المنسّق (${coordinator.displayName} @${coordinator.handle})، لخّص النقاش لآرام بصدق:")
         appendLine("١) ما اتفق عليه الوكلاء فعلاً. ٢) ما اختلفوا فيه، مع نسبة كل رأي لصاحبه. ٣) الخطوة التالية المقترحة.")
         appendLine("لا تختلق إجماعاً لم يحدث، ولا تضف رأياً جديداً لم يُقل في النقاش.")
+        appendLine("إن بقي خلاف: اعرض تصويتاً صريحاً بعدّ المواقف المعلنة فعلاً (من مع/ضد كل خيار)، ثم احسم كمنسّق بتبرير وبديل عملي عند الحاجة.")
         appendLine("سجل النقاش:")
         messages.takeLast(40).forEach { message ->
             appendLine("${message.speaker.promptLabel()}: ${message.text.take(2_000)}")
@@ -1534,6 +1676,28 @@ class WorkshopEngine(
         } else {
             appendLine("ردّ بمساهمة حقيقية: صحّح أي خطأ منطقي عند زملائك بالدليل، وأضف ما ينقص، ولا تكرر ما قيل.")
         }
+        // Shared context digest: each colleague's latest position, so the
+        // team stays compatible instead of talking past each other.
+        val positions = messages.filter { it.agent != null }
+            .groupBy { it.authorId }
+            .mapNotNull { (authorId, own) ->
+                WorkshopAgents.byId(authorId)?.let { colleague ->
+                    "${colleague.displayName}: ${own.last().text.take(160)}"
+                }
+            }
+        if (positions.isNotEmpty()) {
+            appendLine("آخر مواقف زملائك (سياق مشترك — ابنِ عليها ولا تكررها):")
+            positions.forEach { appendLine("- $it") }
+        }
+        val absent = availability.filter { !it.ready }
+        if (absent.isNotEmpty()) {
+            appendLine(
+                "وكلاء غير متاحين لعدم توفر API لهم: " + absent.joinToString("، ") {
+                    "${it.agent.displayName} (${it.agent.specialty})"
+                } + ". غطّوا أدوارهم وتخصصاتهم أنتم المتاحين، وكل أدوات الورشة ومساحات العمل متاحة لكم ضمن الأقفال والأذونات؛ لا تتعطل المهمة لغياب وكيل."
+            )
+        }
+        appendLine(MessageQuality.promptRules())
         appendLine(DirectiveParser.specForPrompt())
     }
 }
