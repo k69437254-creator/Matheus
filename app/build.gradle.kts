@@ -86,6 +86,8 @@ dependencies {
     implementation("com.android.tools.smali:smali-baksmali:3.0.10")
     implementation("org.tukaani:xz:1.9")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // Real SSH client for the optional per-agent remote computer (mwiede JSch fork, BSD).
+    implementation("com.github.mwiede:jsch:0.2.21")
     // On-device OCR for screenshots sent to Matheux (no cloud upload).
     implementation("com.google.mlkit:text-recognition:16.0.1")
     debugImplementation("androidx.compose.ui:ui-tooling")

@@ -3,6 +3,7 @@ package com.matheus.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,6 +58,8 @@ import com.matheus.app.ai.workshop.WorkshopLimits
 import com.matheus.app.ai.workshop.WorkshopMessage
 import com.matheus.app.ai.workshop.WorkshopPlanExecutor
 import com.matheus.app.ai.workshop.WorkshopRepository
+import com.matheus.app.ai.workshop.WorkshopPromptEnrichment
+import com.matheus.app.ai.workshop.parallelWorkshopExecutor
 import com.matheus.app.ai.workshop.workshopAvailability
 import com.matheus.app.background.AssistantNotifications
 import com.matheus.app.buildInternetRunner
@@ -104,6 +107,8 @@ fun WorkshopScreen(
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var pinnedTask by remember { mutableStateOf<MatheuxTask?>(null) }
+    // Agent whose live computer screen overlays the workshop (null = chat).
+    var computerAgentId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         val (loadedMessages, loadedAvailability, loadedPinned) = withContext(Dispatchers.IO) {
@@ -143,7 +148,7 @@ fun WorkshopScreen(
         }
         busy = true
         stopFlag.set(false)
-        status = "جارٍ تنفيذ الخطة بأدوات Matheus الحقيقية…"
+        status = if (readyAgents.isNotEmpty()) "الوكلاء يقسّمون المهام ويعملون بالتوازي على كمبيوتراتهم…" else "جارٍ تنفيذ الخطة بأدوات Matheus الحقيقية…"
         scope.launch {
             val reportResult = withContext(Dispatchers.IO) {
                 val executor = WorkshopPlanExecutor(
@@ -161,15 +166,33 @@ fun WorkshopScreen(
                     }
                 )
                 runCatching {
-                    executor.execute(
-                        plan, WORKSHOP_ID,
-                        saveTask = { task ->
-                            val saved = taskRepository.save(task)
-                            pinnedTask = saved
-                            saved
-                        },
-                        shouldStop = { stopFlag.get() }
-                    )
+                    // With keyed agents, execution is a shared parallel
+                    // project: agents split tasks, work simultaneously on
+                    // their own computers, review each other, and report.
+                    // Without keys, real local commands still run directly.
+                    if (readyAgents.isNotEmpty()) {
+                        parallelWorkshopExecutor(context, vault, settings, readyAgents)
+                            .execute(
+                                plan, WORKSHOP_ID,
+                                saveTask = { task ->
+                                    val saved = taskRepository.save(task)
+                                    pinnedTask = saved
+                                    saved
+                                },
+                                shouldStop = { stopFlag.get() },
+                                onEvent = { event -> status = event }
+                            )
+                    } else {
+                        executor.execute(
+                            plan, WORKSHOP_ID,
+                            saveTask = { task ->
+                                val saved = taskRepository.save(task)
+                                pinnedTask = saved
+                                saved
+                            },
+                            shouldStop = { stopFlag.get() }
+                        )
+                    }
                 }
             }
             busy = false
@@ -236,9 +259,10 @@ fun WorkshopScreen(
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 val engine = WorkshopEngine(
-                    ProviderWorkshopRunner(AiProviderClient(vault), settings),
+                    ProviderWorkshopRunner(AiProviderClient(vault), settings, context = context),
                     WorkshopLimits(maxRounds = 3),
-                    shouldStop = { stopFlag.get() }
+                    shouldStop = { stopFlag.get() },
+                    promptEnricher = WorkshopPromptEnrichment.enricher(context)
                 )
                 runCatching {
                     engine.discuss(
@@ -274,8 +298,11 @@ fun WorkshopScreen(
         }
     }
 
+    // The chat stays composed underneath; an agent's live computer
+    // overlays it so discussion state (draft/reply) survives the trip.
+    Box(modifier.fillMaxSize().background(WsBg)) {
     Column(
-        modifier.fillMaxSize().background(WsBg).padding(horizontal = 14.dp, vertical = 12.dp),
+        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -360,6 +387,11 @@ fun WorkshopScreen(
             }
         }
 
+        // Live agent status: running tabs stay pinned, done/question
+        // popups auto-dismiss, permission/question cards wait for an
+        // answer; tapping any of them opens that agent's computer.
+        AgentActivityStrip(onOpenAgent = { computerAgentId = it })
+
         WorkshopPanel(
             availability = availability,
             messages = messages,
@@ -375,5 +407,14 @@ fun WorkshopScreen(
         if (status.isNotBlank()) {
             Text(status, color = Color(0xFFFFD08A), fontSize = 11.sp, lineHeight = 15.sp)
         }
+    }
+
+    computerAgentId?.let { agentId ->
+        AgentComputerScreen(
+            agentId = agentId,
+            onBack = { computerAgentId = null },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
     }
 }

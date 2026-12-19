@@ -47,6 +47,17 @@ data class AgentPersona(
         appendLine("ناقش زملاءك الوكلاء باحترام وصحّح أخطاءهم المنطقية بالدليل، واعترف بخطئك إن صحّحك أحدهم.")
         appendLine("لا تعيد تعريف نفسك كل مرة؛ ادخل في صلب النقاش.")
     }.trimEnd()
+
+    /** System prompt enriched with the agent's saved profile and recalled memory. */
+    fun enrichedSystemPrompt(profilePrompt: String = "", memoryContext: String = ""): String =
+        buildString {
+            appendLine(systemPrompt())
+            if (profilePrompt.isNotBlank()) appendLine(profilePrompt)
+            if (memoryContext.isNotBlank()) {
+                appendLine("من ذاكرتك السابقة (دروس ونتائج):")
+                appendLine(memoryContext)
+            }
+        }.trimEnd()
 }
 
 /** One agent per provider that can carry a key in settings. */
@@ -279,7 +290,14 @@ fun interface WorkshopAgentRunner {
 class WorkshopEngine(
     private val runner: WorkshopAgentRunner,
     private val limits: WorkshopLimits = WorkshopLimits(),
-    private val shouldStop: () -> Boolean = { false }
+    private val shouldStop: () -> Boolean = { false },
+    /**
+     * Extra per-agent system-prompt context (saved profile + recalled
+     * memory). Defaults to the agent's profile prompt; the UI can pass
+     * WorkshopPromptEnrichment.enricher(context) to add memory recall too.
+     */
+    private val promptEnricher: (AgentPersona) -> String =
+        { agent -> AgentBridge.profilePrompt(agent.id) }
 ) {
     fun discuss(
         topic: String,
@@ -318,7 +336,17 @@ class WorkshopEngine(
                     stoppedReason = "بلغ حد الكلفة (${limits.maxTotalChars} حرفاً)"; break@roundLoop
                 }
                 val prompt = buildPrompt(topic, messages, agent, round, extraContext)
-                val reply = runner.reply(agent, agent.systemPrompt(), prompt)
+                val system = agent.enrichedSystemPrompt(
+                    profilePrompt = runCatching { promptEnricher(agent) }.getOrDefault("")
+                )
+                ActivityBridge.publish(agent.id, "AGENT_THINKING", topic.take(120), true)
+                val reply = runner.reply(agent, system, prompt)
+                ActivityBridge.publish(
+                    agent.id,
+                    if (reply.isSuccess) "AGENT_MESSAGE" else "AGENT_UNAVAILABLE",
+                    reply.exceptionOrNull()?.message ?: topic.take(120),
+                    false
+                )
                 reply.onFailure { error ->
                     if (agent.id !in unavailable) unavailable += agent.id
                     val note = WorkshopMessage(
