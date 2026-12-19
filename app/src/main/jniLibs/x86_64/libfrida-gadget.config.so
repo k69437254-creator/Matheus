@@ -1,0 +1,8 @@
+{
+  "interaction": {
+    "type": "script",
+    "path": "/data/user/0/com.matheus.app/files/frida/local-gadget/agent.js",
+    "on_change": "reload"
+  },
+  "teardown": "minimal"
+}

@@ -35,7 +35,7 @@ class GadgetHostService : Service() {
                 val result = (runtime ?: LocalGadgetRuntime(this).also { runtime = it }).stop()
                 GadgetProcessClient.writeResult(
                     this, intent.getStringExtra(GadgetProcessClient.EXTRA_REQUEST_ID).orEmpty(),
-                    result.isSuccess,
+                    result.isSuccess && result.getOrNull()?.state == LocalGadgetRuntime.State.STOPPED,
                     result.fold({ it.state.name }, { "SCRIPT_FAILED" }),
                     result.fold({ it.message }, { it.message ?: "فشل إيقاف Gadget" })
                 )
@@ -60,15 +60,18 @@ class GadgetHostService : Service() {
                     activeRuntime.start(request.scriptName, request.source)
                 }
                 GadgetProcessClient.clearLoadingMarker(this)
+                // Truthful result: a loaded Gadget whose script event never
+                // arrived is a failure the user must see, not a success.
+                val scriptRunning = result.getOrNull()?.state == LocalGadgetRuntime.State.SCRIPT_RUNNING
                 GadgetProcessClient.writeResult(
-                    this, request.id, result.isSuccess,
+                    this, request.id, result.isSuccess && scriptRunning,
                     result.fold({ it.state.name }, { "SCRIPT_FAILED" }),
                     result.fold({ it.message }, { it.message ?: "فشل تشغيل Gadget" })
                 )
                 FridaEventStore.record(
                     "runtime",
-                    if (result.isSuccess) "اكتمل تشغيل Gadget في العملية المعزولة: ${result.getOrNull()?.state}"
-                    else "فشل تشغيل Gadget في العملية المعزولة: ${result.exceptionOrNull()?.message}"
+                    if (result.isSuccess && scriptRunning) "اكتمل تشغيل Gadget في العملية المعزولة ووصل حدث السكربت: ${result.getOrNull()?.state}"
+                    else "فشل تشغيل Gadget في العملية المعزولة: state=${result.getOrNull()?.state} ${result.exceptionOrNull()?.message ?: result.getOrNull()?.message} lastStage=${GadgetProcessClient.readStage(this)}"
                 )
             }
         }
@@ -95,6 +98,13 @@ object GadgetProcessClient {
     private fun requestFile(context: Context) = File(directory(context), "gadget-request.json")
     private fun resultFile(context: Context) = File(directory(context), "gadget-result.json")
     private fun markerFile(context: Context) = File(directory(context), "gadget-loading.marker")
+    private fun stageFile(context: Context) =
+        File(directory(context), LocalGadgetRuntime.STAGE_FILE_NAME)
+
+    /** Last load stage recorded before a possible native death, or null. */
+    fun readStage(context: Context): String? =
+        runCatching { stageFile(context).readText(Charsets.UTF_8).trim().replace('\n', ' ') }
+            .getOrNull()?.takeIf { it.isNotBlank() }
 
     private fun writeAtomically(file: File, text: String) {
         val temp = File(file.parentFile, file.name + ".tmp-${android.os.Process.myPid()}")
@@ -146,7 +156,10 @@ object GadgetProcessClient {
         val requestId = lines.getOrNull(0).orEmpty()
         val result = readResult(context)
         if (result != null && result.id == requestId) return null
-        return "انهارت عملية Gadget الأصلية أثناء التحميل في المحاولة السابقة (طلب $requestId)؛ بقي التطبيق الرئيسي يعمل بفضل العزل. انسخ التشخيص وراجع أحداث Frida."
+        val stage = readStage(context)
+        return "انهارت عملية Gadget الأصلية أثناء التحميل في المحاولة السابقة (طلب $requestId)؛ بقي التطبيق الرئيسي يعمل بفضل العزل." +
+            (stage?.let { " آخر مرحلة مسجلة قبل الانهيار: $it." } ?: "") +
+            " انسخ التشخيص وراجع أحداث Frida."
     }
 
     fun gadgetProcessAlive(context: Context): Boolean {

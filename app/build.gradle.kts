@@ -95,3 +95,19 @@ dependencies {
     androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
+
+// The pinned official Frida Gadget binaries are fetched (SHA-256 verified
+// against gadget-manifest.json) before any build/test, so the repository
+// itself only carries text: config, java-bridge script and this fetcher.
+val fetchFridaGadget = tasks.register<Exec>("fetchFridaGadget") {
+    workingDir = rootProject.projectDir
+    commandLine("python3", "tools/fetch_frida_gadget.py")
+    inputs.file(rootProject.file("app/src/main/assets/frida/gadget-manifest.json"))
+    inputs.file(rootProject.file("tools/fetch_frida_gadget.py"))
+    outputs.files(
+        listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64").map {
+            file("src/main/jniLibs/$it/libfrida-gadget.so")
+        }
+    )
+}
+tasks.named("preBuild") { dependsOn(fetchFridaGadget) }

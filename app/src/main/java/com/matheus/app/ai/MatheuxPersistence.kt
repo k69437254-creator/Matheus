@@ -16,13 +16,30 @@ data class MatheuxMessage(
     /** Emoji reaction placed by Matheux on this (user) message. */
     val reaction: String? = null,
     /** Attachment display names/paths attached to this message. */
-    val attachments: List<String> = emptyList()
+    val attachments: List<String> = emptyList(),
+    /** Workshop author: "user" or an agent id from WorkshopAgents (null = legacy Matheux). */
+    val authorId: String? = null,
+    /** Id of the message this one replies to, if any. */
+    val replyToId: String? = null,
+    /** Agent ids @-mentioned in this message. */
+    val mentions: List<String> = emptyList(),
+    /** Reactions as "agentId:emoji" entries placed by workshop agents. */
+    val reactions: List<String> = emptyList(),
+    /** Pinned task/message stays visible at the top of the chat. */
+    val pinned: Boolean = false
 )
 data class MatheuxConversation(
     val id: String = UUID.randomUUID().toString(), val title: String = "محادثة جديدة", val projectId: String?, val sessionId: String?,
     val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = createdAt, val messages: List<MatheuxMessage> = emptyList()
 )
-data class MatheuxTask(val id: String = UUID.randomUUID().toString(), val conversationId: String, val status: String, val query: String, val createdAt: Long = System.currentTimeMillis(), val error: String? = null)
+data class MatheuxTask(
+    val id: String = UUID.randomUUID().toString(), val conversationId: String, val status: String,
+    val query: String, val createdAt: Long = System.currentTimeMillis(), val error: String? = null,
+    /** Ordered tasks the user asked to keep pinned in the chat. */
+    val pinned: Boolean = false,
+    /** Real execution result summary, filled only after the task actually ran. */
+    val resultSummary: String? = null
+)
 
 object MatheuxConversationCodec {
     fun encode(conversation: MatheuxConversation): JSONObject = JSONObject().apply {
@@ -31,6 +48,8 @@ object MatheuxConversationCodec {
         put("createdAt", conversation.createdAt); put("updatedAt", conversation.updatedAt)
         put("messages", JSONArray().apply { conversation.messages.forEach { message -> put(JSONObject().apply {
             put("id", message.id); put("role", message.role); put("text", message.text); put("evidenceIds", JSONArray(message.evidenceIds)); put("createdAt", message.createdAt); put("reaction", message.reaction ?: JSONObject.NULL); put("attachments", JSONArray(message.attachments))
+            put("authorId", message.authorId ?: JSONObject.NULL); put("replyToId", message.replyToId ?: JSONObject.NULL)
+            put("mentions", JSONArray(message.mentions)); put("reactions", JSONArray(message.reactions)); put("pinned", message.pinned)
         }) } })
     }
     fun decode(json: JSONObject): MatheuxConversation {
@@ -44,12 +63,19 @@ object MatheuxConversationCodec {
             messages = (0 until messages.length()).mapNotNull { index -> runCatching {
                 val item = messages.getJSONObject(index); val ids = item.optJSONArray("evidenceIds") ?: JSONArray()
                 val atts = item.optJSONArray("attachments") ?: JSONArray()
+                val mentions = item.optJSONArray("mentions") ?: JSONArray()
+                val reactions = item.optJSONArray("reactions") ?: JSONArray()
                 // Full message text is preserved; no display/storage truncation.
                 MatheuxMessage(
                     item.getString("id"), item.getString("role"), item.getString("text"),
                     (0 until ids.length()).map(ids::getString), item.optLong("createdAt", 0L),
                     reaction = if (item.isNull("reaction")) null else item.optString("reaction").takeIf(String::isNotBlank),
-                    attachments = (0 until atts.length()).map(atts::getString)
+                    attachments = (0 until atts.length()).map(atts::getString),
+                    authorId = if (item.isNull("authorId")) null else item.optString("authorId").takeIf(String::isNotBlank),
+                    replyToId = if (item.isNull("replyToId")) null else item.optString("replyToId").takeIf(String::isNotBlank),
+                    mentions = (0 until mentions.length()).map(mentions::getString),
+                    reactions = (0 until reactions.length()).map(reactions::getString),
+                    pinned = item.optBoolean("pinned", false)
                 )
             }.getOrNull() }
         )
@@ -60,10 +86,13 @@ object MatheuxTaskCodec {
     fun encode(task: MatheuxTask): JSONObject = JSONObject().apply {
         put("schemaVersion", MATHEUX_SCHEMA_VERSION); put("id", task.id); put("conversationId", task.conversationId)
         put("status", task.status); put("query", task.query); put("createdAt", task.createdAt); put("error", task.error ?: JSONObject.NULL)
+        put("pinned", task.pinned); put("resultSummary", task.resultSummary ?: JSONObject.NULL)
     }
     fun decode(json: JSONObject): MatheuxTask {
         val schema = json.optInt("schemaVersion", 0); require(schema in 0..MATHEUX_SCHEMA_VERSION) { "unsupported Matheux task schema $schema" }
-        return MatheuxTask(json.getString("id"), json.getString("conversationId"), json.optString("status", "pending").take(32), json.optString("query"), json.optLong("createdAt", System.currentTimeMillis()), if (json.isNull("error")) null else json.optString("error").take(500))
+        return MatheuxTask(json.getString("id"), json.getString("conversationId"), json.optString("status", "pending").take(32), json.optString("query"), json.optLong("createdAt", System.currentTimeMillis()), if (json.isNull("error")) null else json.optString("error").take(500),
+            pinned = json.optBoolean("pinned", false),
+            resultSummary = if (json.isNull("resultSummary")) null else json.optString("resultSummary").take(8_000))
     }
 }
 
@@ -89,6 +118,12 @@ class MatheuxTaskRepository(context: Context, private val maxTasks: Int = 200, p
     fun save(task: MatheuxTask): MatheuxTask { require(task.id.matches(Regex("[A-Za-z0-9_-]{1,100}"))); atomicWrite(directory, task.id, MatheuxTaskCodec.encode(task), maxBytes); trimOld(); return task }
     fun create(conversationId: String, query: String): MatheuxTask = MatheuxTask(conversationId = conversationId, status = "pending", query = query).also(::save)
     fun update(task: MatheuxTask, status: String, error: String? = null): MatheuxTask = task.copy(status = status, error = error).also(::save)
+    /** Pin an ordered task so the UI keeps it visible; returns the saved copy. */
+    fun pin(task: MatheuxTask, pinned: Boolean = true): MatheuxTask = task.copy(pinned = pinned).also(::save)
+    fun pinned(conversationId: String): List<MatheuxTask> = list(conversationId).filter { it.pinned }
+    /** Close a task with its real result summary (never a fabricated one). */
+    fun finish(task: MatheuxTask, resultSummary: String): MatheuxTask =
+        task.copy(status = "succeeded", resultSummary = resultSummary.take(8_000), error = null).also(::save)
     fun delete(id: String) { File(directory, "$id.json").delete() }
     private fun trimOld() { directory.listFiles { file -> file.extension == "json" }.orEmpty().sortedByDescending { it.lastModified() }.drop(maxTasks).forEach { it.delete() } }
 }

@@ -27,7 +27,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.AttachFile
@@ -63,11 +67,22 @@ import com.matheus.app.apk.ApkEditor
 import com.matheus.app.apk.DexExplorer
 import com.matheus.app.apk.FunctionExplainer
 import com.matheus.app.crypto.FileDecryptor
-import com.matheus.app.background.AssistantEventBus
 import com.matheus.app.background.AssistantNotifications
 import com.matheus.app.background.MatheusBackgroundService
 import com.matheus.app.security.SecurityTools
 import com.matheus.app.security.AppTranslator
+import com.matheus.app.ai.catalog.AppCatalog
+import com.matheus.app.ai.internet.InternetAgentRunner
+import com.matheus.app.ai.internet.InternetCommandParser
+import com.matheus.app.ai.internet.InternetIntent
+import com.matheus.app.ai.internet.InternetLimits
+import com.matheus.app.ai.internet.InternetScope
+import com.matheus.app.ui.AgentSpeaker
+import com.matheus.app.ui.AppScreen
+import com.matheus.app.ui.CatalogQuestionDetector
+import com.matheus.app.ui.InternetScopeNeed
+import com.matheus.app.ui.TaskIntentDetector
+import com.matheus.app.ui.VoiceInputController
 import java.io.File
 import java.util.zip.ZipFile
 import kotlinx.coroutines.CancellationException
@@ -109,7 +124,7 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
     val savedState: ApiKeyVault.KeyState = remember(selected, keyId, refresh) { runCatching { vault.state(selected, keyId.ifBlank { "default" }) }.getOrDefault(ApiKeyVault.KeyState.UNREADABLE) }
     LazyColumn(modifier.fillMaxSize().background(ChatBg).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
         item { Text("MATHEUX", color = ChatMuted, fontSize = 12.sp); Text("مزودو الذكاء الاصطناعي", color = Color.White, fontSize = 24.sp) }
-        item { Text("تُحفظ المفاتيح مشفّرة محلياً (Android Keystore + AES-GCM) بكتابة متزامنة على القرص، وتبقى بعد إغلاق التطبيق. لا تُكتب في السجلات ولا تظهر كاملة.", color = ChatMuted, fontSize = 12.sp) }
+        item { Text("تُحفظ المفاتيح مشفّرة محلياً (Android Keystore + AES-GCM) بكتابة متزامنة على القرص، وتبقى بعد إغلاق التطبيق. لا تُكتب في السجلات ولا تظهر كاملة. كل مزود بمفتاح محفوظ يظهر وكيلاً جاهزاً في ورشة الوكلاء.", color = ChatMuted, fontSize = 12.sp) }
         item { FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) { AiProvider.values().forEach { provider -> FilterChip(selected == provider, { selected = provider }, label = { Text(provider.title) }) } } }
         item {
             Surface(color = ChatPanel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
@@ -187,10 +202,63 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
     }
 }
 
-private data class CommandOutcome(val text: String, val evidenceIds: List<String> = emptyList(), val suggestions: List<String> = emptyList())
+internal data class CommandOutcome(
+    val text: String,
+    val evidenceIds: List<String> = emptyList(),
+    val suggestions: List<String> = emptyList(),
+    /** Catalogue navigation target offered as a button under the chat. */
+    val navScreen: AppScreen? = null,
+    val navLabel: String? = null
+)
+
+/** An internet order waiting for explicit authorized-scope confirmation. */
+internal data class PendingScopeConfirmation(
+    val intent: InternetIntent,
+    val host: String,
+    val originalText: String
+)
+
+/** Local commands that actually execute a tool (pin-worthy tasks). */
+internal fun isExecutableCommand(command: MatheuxCommand?): Boolean = when (command) {
+    null, MatheuxCommand.Help, MatheuxCommand.ExplainLast,
+    MatheuxCommand.ShowMemory, MatheuxCommand.ClearMemory,
+    MatheuxCommand.SecurityToolsCatalog -> false
+    else -> true
+}
+
+/** Internet order for this message, or null for natural discussion.
+ *  A bare URL inside a question ("ما رأيك في https://…؟") stays a
+ *  discussion; explicit search/open/download/inspect orders and
+ *  browsing tasks route to the internet agent before the provider. */
+internal fun resolveInternetIntent(text: String): InternetIntent? {
+    val intent = InternetCommandParser.parse(text) ?: return null
+    if (intent is InternetIntent.Task && text.contains("http")) {
+        val question = Regex("(?i)^\\s*(كيف|ما|ماذا|لماذا|هل|what|why|how|is|are)\\b")
+            .containsMatchIn(text.trim())
+        if (question) return null
+    }
+    return intent
+}
+
+/** Internet runner bound to the provider chosen in Settings. */
+internal fun buildInternetRunner(
+    context: android.content.Context,
+    vault: ApiKeyVault,
+    settings: MatheuxSettingsStore,
+    scope: InternetScope = InternetScope()
+): InternetAgentRunner {
+    val provider = settings.provider()
+    return InternetAgentRunner(
+        AiProviderClient(vault),
+        ProviderConfig(provider, settings.model(provider), settings.keyId(provider)),
+        File(context.filesDir, "internet-downloads"),
+        InternetLimits(),
+        scope
+    )
+}
 
 /** تنفيذ حقيقي للأوامر عبر محركات التطبيق الحالية. */
-private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: FridaEngine?, workDir: File): CommandOutcome = when (command) {
+internal fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: FridaEngine?, workDir: File): CommandOutcome = when (command) {
     MatheuxCommand.Help -> CommandOutcome(MatheuxCommandParser.helpText, suggestions = listOf("افحص التطبيق", "استخرج API", "حالة فريدا"))
     is MatheuxCommand.Decode -> MatheuxTextTools.decode(command.kind, command.input)
         .fold({ CommandOutcome("نتيجة فك ${command.kind}:\n$it") }, { CommandOutcome("تعذّر الفك: ${it.message}") })
@@ -452,7 +520,7 @@ private fun executeAuthorizedIntent(
             )
         }
     )
-    steps.appendLine("بدأ التشغيل في عملية Gadget المعزولة :gadget؛ ستصلك النتيجة الحقيقية بإشعار وبانر، وتظهر الأحداث في شاشة Frida.")
+    steps.appendLine("بدأ التشغيل في عملية Gadget المعزولة :gadget؛ ستصلك النتيجة الحقيقية هنا، وبإشعار إن كنت خارج المحادثة، وتظهر الأحداث في شاشة Frida.")
     if (report != null && intent.targetApp != null &&
         !intent.targetApp.contains(report.packageName) && !intent.targetApp.contains(report.name)
     ) {
@@ -463,7 +531,13 @@ private fun executeAuthorizedIntent(
 }
 
 @Composable
-fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: (String) -> Unit = {}, modifier: Modifier = Modifier) {
+fun MatheuxDashboard(
+    report: ApkReport?,
+    frida: FridaEngine? = null,
+    onOpenDex: (String) -> Unit = {},
+    onNavigate: (AppScreen) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     val vault = remember(context) { ApiKeyVault(context) }
     val settings = remember(context) { MatheuxSettingsStore(context) }
@@ -486,7 +560,43 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
     val attachmentStore = remember(context) { AttachmentStore(context) }
     var pendingAttachments by remember { mutableStateOf<List<StoredAttachment>>(emptyList()) }
     var pendingIntent by remember { mutableStateOf<IntentState?>(null) }
-    val banner by AssistantEventBus.banner.collectAsState()
+    // Item 4: no in-chat banner at all; AssistantPresence suppresses
+    // banner/overlay/heads-up while this conversation is on screen.
+    var navSuggestion by remember { mutableStateOf<Pair<AppScreen, String>?>(null) }
+    var pinnedTaskText by remember { mutableStateOf<String?>(null) }
+    var pinnedTaskStatus by remember { mutableStateOf("") }
+    var pendingScope by remember { mutableStateOf<PendingScopeConfirmation?>(null) }
+    var showAttachMenu by remember { mutableStateOf(false) }
+    var listening by remember { mutableStateOf(false) }
+    var ttsEnabled by remember { mutableStateOf(false) }
+    val speaker = remember(context) { AgentSpeaker(context) }
+    val sendHolder = remember { arrayOf<(String) -> Unit>({}) }
+    val voiceInput = remember(context) {
+        VoiceInputController(
+            context = context,
+            onPartial = { partial -> if (partial.isNotBlank()) query = partial },
+            onFinal = { finalText ->
+                query = finalText
+                ttsEnabled = true
+                status = "سمعتك: «$finalText» — أرسلها الآن، وسيُقرأ الرد صوتياً"
+                sendHolder[0](finalText)
+            },
+            onError = { message -> status = message },
+            onListeningChanged = { value -> listening = value }
+        )
+    }
+    DisposableEffect(context) {
+        onDispose {
+            voiceInput.destroy()
+            speaker.shutdown()
+        }
+    }
+    val audioPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) voiceInput.start()
+        else status = "لا إذن للميكروفون؛ اسمح لـ Matheus باستخدام الميكروفون من إعدادات التطبيق لتفعيل المحادثة الصوتية."
+    }
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* result reflected in system settings; chat works either way */ }
@@ -528,6 +638,31 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
     }
     val active = conversations.firstOrNull { it.id == activeId }
     val messages = active?.messages.orEmpty()
+    // Item 7: a pinned ordered task survives reopening the conversation.
+    LaunchedEffect(activeId) {
+        val conversationId = activeId ?: return@LaunchedEffect
+        val restored = withContext(Dispatchers.IO) {
+            runCatching { taskRepository.pinned(conversationId).firstOrNull() }.getOrNull()
+        }
+        val pinnedMessage = conversations.firstOrNull { it.id == conversationId }
+            ?.messages?.firstOrNull { it.pinned }
+        if (restored != null) {
+            pinnedTaskText = restored.query
+            pinnedTaskStatus = when (restored.status) {
+                "running" -> "قيد التنفيذ"
+                "succeeded" -> "اكتملت"
+                "failed" -> "فشلت"
+                "cancelled" -> "أُلغيت"
+                else -> restored.status
+            }
+        } else if (pinnedMessage != null) {
+            pinnedTaskText = pinnedMessage.text
+            pinnedTaskStatus = "مثبّتة"
+        } else if (!busy) {
+            pinnedTaskText = null
+            pinnedTaskStatus = ""
+        }
+    }
     LaunchedEffect(messages.size, busy) {
         val target = messages.size + if (busy) 1 else 0
         if (target > 0) runCatching { listState.animateScrollToItem(target - 1) }
@@ -542,14 +677,35 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
         val conversation = active ?: runCatching { repository.new(report?.projectId, report?.analysis?.session?.id) }.getOrNull()
         if (conversation == null) { status = "تعذّر إنشاء محادثة"; return }
         query = ""; pendingAttachments = emptyList(); busy = true; status = ""
+        navSuggestion = null
         playSendSound()
         MatheusBackgroundService.start(context)
+        // Routing decided up front so an execution order can pin its task
+        // message before any work starts (item 7).
+        val parsedCommand = MatheuxCommandParser.parse(text)
+        val internetIntent = resolveInternetIntent(text)
+        val confirmingAuthorization = (pendingIntent?.stage == IntentStage.READY_FOR_AUTHORIZATION &&
+            Regex("(?i)^(نعم|اي|أي|مصرح|مصرّح|مسموح|نفذ|نفّذ|تابع|yes|authorized|go)\\b")
+                .containsMatchIn(text.trim())) ||
+            (pendingScope != null && InternetScopeNeed.isConfirmation(text))
+        val pinTask = TaskIntentDetector.isTaskOrder(
+            text,
+            hasExecutableCommand = isExecutableCommand(parsedCommand),
+            hasInternetIntent = internetIntent != null,
+            confirmingAuthorization = confirmingAuthorization
+        )
         scope.launch {
-            val task = runCatching { taskRepository.update(taskRepository.create(conversation.id, text), "running") }.getOrNull()
+            var task = runCatching { taskRepository.update(taskRepository.create(conversation.id, text), "running") }.getOrNull()
+            if (pinTask) {
+                task = task?.let { runCatching { taskRepository.pin(it) }.getOrDefault(it) }
+                pinnedTaskText = text
+                pinnedTaskStatus = "جارٍ التنفيذ"
+            }
             try {
                 val userMessage = MatheuxMessage(
                     role = "user", text = text,
-                    attachments = attachments.map { it.name }
+                    attachments = attachments.map { it.name },
+                    pinned = pinTask
                 )
                 val withUser = conversation.copy(
                     title = if (conversation.messages.isEmpty()) text.take(60) else conversation.title,
@@ -564,8 +720,44 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                 val knownApps = listOfNotNull(report?.name, report?.packageName)
                 val outcome: CommandOutcome
                 val role: String
-                val parsed = MatheuxCommandParser.parse(text)
+                val parsed = parsedCommand
+                suspend fun runInternet(intent: InternetIntent, scope: InternetScope): CommandOutcome {
+                    val currentProvider = settings.provider()
+                    if (intent is InternetIntent.Task &&
+                        !vault.has(currentProvider, settings.keyId(currentProvider))
+                    ) {
+                        return CommandOutcome(
+                            "مهمة الإنترنت متعددة الخطوات تحتاج مفتاح مزود ${currentProvider.title} المحفوظ في الإعدادات ليخطط الوكيل وينفّذ بالأدوات. " +
+                                "الأوامر المباشرة تعمل دون مفتاح: «ابحث في الإنترنت عن …» أو «افتح https://…» أو «نزّل https://…».",
+                            suggestions = listOf("مساعدة"),
+                            navScreen = AppScreen.SETTINGS, navLabel = "فتح الإعدادات لحفظ المفتاح"
+                        )
+                    }
+                    val result = withContext(Dispatchers.IO) {
+                        buildInternetRunner(context, vault, settings, scope)
+                            .runIntent(intent, AppCatalog.contextForAgent(text)) { step ->
+                                status = "خطوة ${step.index}: ${step.tool} — ${step.summary.take(90)}"
+                            }
+                    }
+                    return CommandOutcome(
+                        result.render(),
+                        suggestions = listOf("اشرح لي", "مساعدة")
+                    )
+                }
                 when {
+                    // Authorized-scope confirmation for a waiting internet order.
+                    pendingScope != null && InternetScopeNeed.isCancellation(text) -> {
+                        val host = pendingScope!!.host
+                        pendingScope = null
+                        outcome = CommandOutcome("أُلغي الفحص النشط على $host؛ لم يُنفَّذ شيء. القراءة والبحث العامان ما زالا متاحين دون تأكيد.")
+                        role = "assistant"
+                    }
+                    pendingScope != null && InternetScopeNeed.isConfirmation(text) -> {
+                        val pending = pendingScope!!
+                        pendingScope = null
+                        outcome = runInternet(pending.intent, InternetScope.confirmed(pending.host))
+                        role = "tool"
+                    }
                     // Deterministic developer identity, any phrasing.
                     DeveloperIdentity.isDeveloperQuestion(text) -> {
                         outcome = CommandOutcome(DeveloperIdentity.answer())
@@ -587,6 +779,47 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                         withContext(Dispatchers.IO) { memoryStore.clear() }
                         outcome = CommandOutcome("تم مسح ذاكرة التفضيلات المحلية بالكامل.")
                         role = "assistant"
+                    }
+                    // Item 8: where/how questions answered from the app catalogue,
+                    // with a navigation button to the exact screen.
+                    CatalogQuestionDetector.isCatalogQuestion(text) -> {
+                        val catalogQuery = CatalogQuestionDetector.query(text)
+                        val hits = AppCatalog.search(catalogQuery, 3)
+                        outcome = if (hits.isEmpty()) {
+                            CommandOutcome(
+                                "لم أجد في كتالوج التطبيق ما يطابق «$catalogQuery». الشاشات: الرئيسية (أقسام Frida وWeb/API وفحص APK والأدوات العشر)، Matheux، ورشة الوكلاء، الإعدادات (مفاتيح المزودين).",
+                                suggestions = listOf("مساعدة", "أدوات الأمن"),
+                                navScreen = AppScreen.HOME, navLabel = "فتح الرئيسية"
+                            )
+                        } else {
+                            val first = hits.first()
+                            CommandOutcome(
+                                AppCatalog.whereIs(catalogQuery) ?: first.howTo,
+                                suggestions = listOf("مساعدة"),
+                                navScreen = AppScreen.fromCatalog(first.id, first.tabIndex),
+                                navLabel = "افتح: ${first.titleAr}"
+                            )
+                        }
+                        role = "assistant"
+                    }
+                    // Item 1: internet orders run through the real agent loop
+                    // (steps + sources) before any provider discussion.
+                    internetIntent != null -> {
+                        val scopeHost = InternetScopeNeed.hostNeedingConfirmation(text)
+                        if (scopeHost != null && !InternetScopeNeed.alreadyConfirmedIn(text)) {
+                            pendingScope = PendingScopeConfirmation(internetIntent, scopeHost, text)
+                            outcome = CommandOutcome(
+                                "هذا فحص نشط أعمق على $scopeHost، ويعمل فقط على نطاق مصرّح. أكّد صراحة أن $scopeHost لك أو مصرّح لك باختباره بكتابة «مصرّح، نفّذ» وسأعيد التشغيل بالنطاق المؤكد، أو اكتب «إلغاء».",
+                                suggestions = listOf("مصرّح، نفّذ", "إلغاء")
+                            )
+                            role = "assistant"
+                        } else {
+                            outcome = runInternet(
+                                internetIntent,
+                                if (scopeHost != null) InternetScope.confirmed(scopeHost) else InternetScope()
+                            )
+                            role = "tool"
+                        }
                     }
                     // Agent intent flow: clarify -> authorize -> execute.
                     else -> {
@@ -671,7 +904,8 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                                     outcome = CommandOutcome(
                                         "لا يوجد مفتاح محفوظ لمزود ${provider.title}. احفظه مرة واحدة من تبويب الإعدادات وسيبقى محفوظاً، أو استخدم أوامري المحلية (اكتب: مساعدة)." +
                                             if (attachmentContext.isNotBlank()) "\n\n$attachmentContext" else "",
-                                        suggestions = listOf("مساعدة", "أدوات الأمن", "افحص التطبيق")
+                                        suggestions = listOf("مساعدة", "أدوات الأمن", "افحص التطبيق"),
+                                        navScreen = AppScreen.SETTINGS, navLabel = "فتح الإعدادات لحفظ المفتاح"
                                     )
                                     role = "assistant"
                                 } else {
@@ -694,6 +928,9 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                                         runCatching { memoryStore.relevantSummary(text) }.getOrDefault("")
                                     }
                                     val contextText = buildString {
+                                        // Item 8: the agent knows the whole app catalogue.
+                                        appendLine(AppCatalog.contextForAgent(text))
+                                        appendLine()
                                         if (history.isNotBlank()) appendLine("سجل المحادثة:\n$history\n")
                                         append(evidencePlan?.let { planner.userContext(it, ask) }
                                             ?: "طلب المستخدم: $ask\nلا توجد جلسة تحليل APK مفتوحة حالياً؛ ناقش واشرح دون اختراع نتائج فحص.")
@@ -723,25 +960,92 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                     }
                 }
                 val reaction = ReactionEngine.choose(text, assistantUnderstood = true)
+                // Keep the pin while clarification / authorization / scope
+                // confirmation is still pending; unpin on finish or cancel,
+                // keeping the result message in the conversation.
+                val keepPinned = pendingIntent != null || pendingScope != null
                 val finalConversation = withUser.copy(
                     messages = withUser.messages.map { message ->
-                        if (message.id == userMessage.id && reaction != null) message.copy(reaction = reaction) else message
+                        if (message.id == userMessage.id) {
+                            message.copy(
+                                reaction = reaction ?: message.reaction,
+                                pinned = if (keepPinned) message.pinned else false
+                            )
+                        } else message
                     } + MatheuxMessage(role = role, text = outcome.text, evidenceIds = outcome.evidenceIds),
                     updatedAt = System.currentTimeMillis()
                 )
                 conversations = withContext(Dispatchers.IO) { repository.save(finalConversation); repository.list() }
                 activeId = conversation.id
                 if (outcome.suggestions.isNotEmpty()) suggestions = outcome.suggestions
-                // Phone notification + in-app banner + optional overlay.
+                navSuggestion = outcome.navScreen?.let { screen ->
+                    screen to (outcome.navLabel ?: "افتح: ${screen.titleAr}")
+                }
+                if (ttsEnabled) speaker.speak(outcome.text)
+                // Suppressed automatically while this chat is on screen;
+                // outside it, phone notification + banner + overlay as usual.
                 AssistantNotifications.notifyAssistantMessage(context, "Matheux", outcome.text)
-                task?.let { runCatching { taskRepository.update(it, "succeeded") } }
+                if (keepPinned && pinTask) {
+                    pinnedTaskStatus = if (pendingScope != null) "بانتظار تأكيد النطاق المصرّح"
+                        else "بانتظار التأكيد"
+                    task?.let { runCatching { taskRepository.update(it, "awaiting_confirmation") } }
+                } else {
+                    task?.let {
+                        runCatching {
+                            val finished = taskRepository.finish(it, outcome.text)
+                            taskRepository.pin(finished, pinned = false)
+                        }
+                    }
+                    if (pinTask || confirmingAuthorization || InternetScopeNeed.isCancellation(text)) {
+                        // Also release the original awaiting task record.
+                        runCatching {
+                            taskRepository.pinned(conversation.id)
+                                .forEach { taskRepository.pin(it, pinned = false) }
+                        }
+                        pinnedTaskText = null
+                        pinnedTaskStatus = ""
+                    }
+                }
             } catch (error: CancellationException) {
-                task?.let { runCatching { taskRepository.update(it, "cancelled", "أُلغيت") } }
+                task?.let {
+                    runCatching {
+                        val cancelled = taskRepository.update(it, "cancelled", "أُلغيت")
+                        taskRepository.pin(cancelled, pinned = false)
+                    }
+                }
+                if (pinTask) { pinnedTaskText = null; pinnedTaskStatus = "" }
                 throw error
             } catch (error: Exception) {
-                task?.let { runCatching { taskRepository.update(it, "failed", error.message) } }
+                task?.let {
+                    runCatching {
+                        val failed = taskRepository.update(it, "failed", error.message)
+                        taskRepository.pin(failed, pinned = false)
+                    }
+                }
+                if (pinTask) { pinnedTaskText = null; pinnedTaskStatus = "" }
                 status = "حدث خطأ دون إغلاق التطبيق: ${error.message ?: error.javaClass.simpleName}"
             } finally { busy = false }
+        }
+    }
+
+    sendHolder[0] = { spoken -> send(spoken) }
+    fun toggleVoice() {
+        if (listening) {
+            voiceInput.stop()
+            status = "أُوقف الاستماع؛ عدّل النص في الحقل أو أرسله كما هو."
+            return
+        }
+        if (!voiceInput.isAvailable()) {
+            status = "خدمة التعرف على الصوت غير متاحة على هذا الجهاز؛ اكتب رسالتك نصياً أو فعّل خدمة صوت Google من إعدادات النظام."
+            return
+        }
+        if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            status = "أستمع… تحدث بالعربية أو الإنجليزية"
+            voiceInput.start()
+        } else {
+            audioPermission.launch(android.Manifest.permission.RECORD_AUDIO)
         }
     }
 
@@ -781,34 +1085,46 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                         )
                     }
                     IconButton(onClick = {
+                        ttsEnabled = !ttsEnabled
+                        if (!ttsEnabled) speaker.stop()
+                        status = if (ttsEnabled) "سيُقرأ رد الوكيل صوتياً" else "أُوقف الرد الصوتي"
+                    }, modifier = Modifier.border(1.dp, ChatGoldSoft, CircleShape)) {
+                        Icon(
+                            if (ttsEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                            if (ttsEnabled) "إيقاف الرد الصوتي" else "تشغيل الرد الصوتي",
+                            tint = if (ttsEnabled) ChatAccent else ChatGold
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    IconButton(onClick = {
                         runCatching { val created = repository.new(report?.projectId, report?.analysis?.session?.id); conversations = repository.list(); activeId = created.id }
                             .onFailure { status = it.message ?: "تعذّر إنشاء محادثة" }
-                    }, modifier = Modifier.border(1.dp, ChatGoldSoft, CircleShape)) { Icon(Icons.Default.Add, "محادثة جديدة", tint = ChatGold) }
+                    }, modifier = Modifier.border(1.dp, ChatGoldSoft, CircleShape)) { Icon(Icons.Default.Edit, "محادثة جديدة", tint = ChatGold) }
+                    Spacer(Modifier.width(6.dp))
                     OutlinedButton(onClick = { showConversations = !showConversations },
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = ChatGold),
                         border = androidx.compose.foundation.BorderStroke(1.dp, ChatGoldSoft)) { Text("المحادثات", fontSize = 12.sp) }
                 }
             }
-            AnimatedVisibility(
-                visible = banner != null,
-                enter = slideInVertically { -it } + fadeIn(),
-                exit = slideOutVertically { -it } + fadeOut()
-            ) {
-                banner?.let { current ->
-                    Surface(
-                        color = Color(0xFF0B2E22), shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
-                            .border(1.dp, ChatGold, RoundedCornerShape(14.dp))
-                    ) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("🐦‍⬛", fontSize = 18.sp)
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(current.title, color = ChatGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                Text(current.text, color = ChatSilver, fontSize = 12.sp, maxLines = 3)
-                            }
-                            TextButton(onClick = { AssistantEventBus.dismiss() }) { Text("إغلاق", color = ChatGold) }
+            // Item 7: pinned ordered task stays visible above the chat
+            // with its progress until it finishes or is cancelled.
+            pinnedTaskText?.let { pinnedText ->
+                Surface(
+                    color = Color(0xFF0B2E22), shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+                        .border(1.dp, ChatGold, RoundedCornerShape(14.dp))
+                ) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.PushPin, null, tint = ChatGold, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("مهمة مثبّتة • $pinnedTaskStatus", color = ChatGold,
+                                fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            Text(pinnedText, color = ChatSilver, fontSize = 12.sp, maxLines = 2)
                         }
+                        if (busy) CircularProgressIndicator(
+                            Modifier.size(16.dp), color = ChatAccent, strokeWidth = 2.dp
+                        )
                     }
                 }
             }
@@ -836,7 +1152,7 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                 if (messages.isEmpty()) item {
                     Surface(color = BubbleTool, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            "جرّب: «افحص التطبيق» أو «أدوات الأمن» أو «احقن تطبيق …» أو أرفق صورة/ملفاً من زر +.",
+                            "جرّب: «افحص التطبيق» أو «ابحث في الإنترنت عن …» أو «أين أجد Frida؟» أو أرفق صورة/ملفاً من أيقونة المشبك، أو تحدث من الميكروفون.",
                             color = ChatSilver, fontSize = 12.sp, modifier = Modifier.padding(12.dp)
                         )
                     }
@@ -855,6 +1171,14 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                 }
             }
             if (status.isNotBlank()) Text(status, color = Color(0xFFFFD08A), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp))
+            navSuggestion?.let { (screen, label) ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp)) {
+                    AssistChip(
+                        onClick = { navSuggestion = null; onNavigate(screen) },
+                        label = { Text("🧭 $label", fontSize = 11.sp) }
+                    )
+                }
+            }
             // اقتراحات قابلة للضغط تنفّذ فعلاً
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 suggestions.take(4).forEach { suggestion ->
@@ -875,29 +1199,73 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                     }
                 }
             }
-            // شريط إدخال سفلي
+            // شريط إدخال سفلي: مشبك إرفاق شامل + ميكروفون حقيقي، دون علامة +
             Row(
                 Modifier.fillMaxWidth().background(ChatBg).padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { attachmentPicker.launch(arrayOf("*/*")) },
-                    modifier = Modifier.size(44.dp).border(1.dp, ChatGoldSoft, CircleShape)) {
-                    Icon(Icons.Default.Add, "إرفاق صورة أو ملف", tint = ChatGold)
+                Box {
+                    IconButton(
+                        onClick = { showAttachMenu = true },
+                        modifier = Modifier.size(44.dp).border(1.dp, ChatGoldSoft, CircleShape)
+                    ) {
+                        Icon(Icons.Default.AttachFile, "إرفاق صورة أو ملف", tint = ChatGold)
+                    }
+                    DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("🖼 صور (تُقرأ OCR)") },
+                            onClick = {
+                                showAttachMenu = false
+                                attachmentPicker.launch(arrayOf("image/*"))
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("📄 ملفات ومستندات") },
+                            onClick = {
+                                showAttachMenu = false
+                                attachmentPicker.launch(arrayOf("application/*", "text/*"))
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("📎 أي نوع ملف") },
+                            onClick = {
+                                showAttachMenu = false
+                                attachmentPicker.launch(arrayOf("*/*"))
+                            }
+                        )
+                    }
                 }
                 Spacer(Modifier.width(6.dp))
                 OutlinedTextField(
                     value = query, onValueChange = { query = it },
-                    placeholder = { Text("اكتب أمراً أو سؤالاً…", color = ChatMuted) },
-                    leadingIcon = { Icon(Icons.Default.AttachFile, null, tint = ChatMuted, modifier = Modifier.size(19.dp)) },
-                    trailingIcon = { Icon(Icons.Default.Mic, null, tint = ChatMuted, modifier = Modifier.size(19.dp)) },
+                    placeholder = {
+                        Text(
+                            if (listening) "أستمع… تحدث الآن" else "اكتب أمراً أو سؤالاً…",
+                            color = if (listening) ChatAccent else ChatMuted
+                        )
+                    },
                     modifier = Modifier.weight(1f), maxLines = 4,
                     shape = RoundedCornerShape(26.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = ChatPanel, unfocusedContainerColor = ChatPanel,
-                        focusedBorderColor = ChatGold, unfocusedBorderColor = ChatGoldSoft,
+                        focusedBorderColor = if (listening) ChatAccent else ChatGold,
+                        unfocusedBorderColor = if (listening) ChatAccent else ChatGoldSoft,
                         focusedTextColor = ChatSilver, unfocusedTextColor = ChatSilver
                     )
                 )
+                Spacer(Modifier.width(6.dp))
+                IconButton(
+                    onClick = { toggleVoice() },
+                    modifier = Modifier.size(44.dp)
+                        .background(if (listening) Color(0xFF7A1F1F) else ChatPanel, CircleShape)
+                        .border(1.dp, if (listening) Color(0xFFFF8A8A) else ChatGoldSoft, CircleShape)
+                ) {
+                    Icon(
+                        if (listening) Icons.Default.Stop else Icons.Default.Mic,
+                        if (listening) "إيقاف الاستماع" else "تحدث صوتياً",
+                        tint = if (listening) Color(0xFFFFB3B3) else ChatGold
+                    )
+                }
                 Spacer(Modifier.width(8.dp))
                 FloatingActionButton(
                     onClick = { send(query) },
@@ -962,6 +1330,7 @@ private fun ChatBubble(message: MatheuxMessage) {
         ) {
             Column(Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
                 if (tool) Text("⚙ نتيجة تنفيذ", color = ChatGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                if (message.pinned) Text("📌 مهمة مثبّتة قيد التنفيذ", color = ChatGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 if (message.attachments.isNotEmpty()) {
                     message.attachments.forEach { name ->
                         Text("📎 $name", color = ChatGold, fontSize = 11.sp)

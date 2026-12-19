@@ -22,12 +22,18 @@ class LocalGadgetInstrumentationTest {
         runtime.clearEvents()
         val source = "Matheus.emit('android-instrumentation', 'GADGET_JS_EXECUTED_IN_MATHEUS');"
 
-        android.util.Log.i("MatheusGadgetTest", "CALLING_GADGET_DOWNLOAD")
-        val download = runtime.downloadGadget { progress ->
+        android.util.Log.i("MatheusGadgetTest", "CALLING_GADGET_ENSURE_READY")
+        // Embedded Gadget is preferred: verified in place and loaded from
+        // nativeLibraryDir, with no download and no writable copy.
+        val download = runtime.ensureReady { progress ->
             android.util.Log.i("MatheusGadgetTest", "GADGET_DOWNLOAD_PROGRESS=${progress.downloaded}/${progress.total}")
         }
-        android.util.Log.i("MatheusGadgetTest", "GADGET_DOWNLOAD_RETURNED success=${download.isSuccess}")
-        assertTrue("Official Gadget download/validation failed: ${download.exceptionOrNull()?.message}", download.isSuccess)
+        android.util.Log.i("MatheusGadgetTest", "GADGET_ENSURE_READY_RETURNED success=${download.isSuccess} plan=${runtime.loadPlan()}")
+        assertTrue("Embedded Gadget preparation failed: ${download.exceptionOrNull()?.message}", download.isSuccess)
+        assertTrue(
+            "Diagnostics must name the load plan and stage",
+            runtime.exportDiagnostics().contains("loadPlan=")
+        )
         assertTrue("Gadget did not reach a ready state: ${download.getOrNull()?.state}", download.getOrNull()?.ready == true)
 
         android.util.Log.i("MatheusGadgetTest", "CALLING_GADGET_START")

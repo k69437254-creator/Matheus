@@ -9,9 +9,12 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,11 +24,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -46,6 +51,10 @@ import com.matheus.app.secrets.SecretScanReport
 import com.matheus.app.core.*
 import com.matheus.app.evidence.EvidenceRepository
 import com.matheus.app.ai.*
+import com.matheus.app.background.AssistantPresence
+import com.matheus.app.ui.AppScreen
+import com.matheus.app.ui.SecurityToolsPanel
+import com.matheus.app.ui.WorkshopScreen
 import java.util.zip.ZipFile
 
 private val Ink = Color(0xFF090B0F)
@@ -103,6 +112,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        AssistantPresence.setForeground(true)
+    }
+
+    override fun onPause() {
+        AssistantPresence.setForeground(false)
+        super.onPause()
+    }
+
     companion object { const val EXTRA_CRASH_MESSAGE = "matheus_crash_message" }
     private fun inspectApk(uri: Uri, isCancelled: () -> Boolean, onProgress: (AnalysisProgress) -> Unit): ApkReport {
         val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
@@ -142,7 +161,7 @@ data class ApkReport(val projectId: String, val sha256: String, val name: String
 
 @Composable
 private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Unit) -> ApkReport, frida: FridaEngine) {
-    var active by remember { mutableIntStateOf(0) }
+    var screen by remember { mutableStateOf(AppScreen.HOME) }
     var report by remember { mutableStateOf<ApkReport?>(null) }
     var dexRequest by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -162,6 +181,10 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
             }
         }
     }
+    // Item 4: track the real current screen so chat pop-ups are
+    // suppressed exactly while Matheux/workshop is on screen.
+    LaunchedEffect(screen) { AssistantPresence.setScreen(screen) }
+    BackHandler(enabled = screen != AppScreen.HOME) { screen = AppScreen.HOME }
     MaterialTheme(colorScheme = darkColorScheme(background = Ink, surface = Panel, primary = Silver, secondary = BlueGrey)) {
         Scaffold(containerColor = Ink, bottomBar = {
             val navColors = NavigationBarItemDefaults.colors(
@@ -170,35 +193,213 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                 indicatorColor = Color(0xFF1D2B1F)
             )
             NavigationBar(containerColor = NavBg) {
-                NavigationBarItem(active == 0, { active = 0 }, icon = { Icon(Icons.Default.Dashboard, null) }, label = { Text("الرئيسية") }, colors = navColors)
-                NavigationBarItem(active == 1, { active = 1 }, icon = { Icon(Icons.Default.FolderOpen, null) }, label = { Text("فحص APK") }, colors = navColors)
-                NavigationBarItem(active == 2, { active = 2 }, icon = { Icon(Icons.Default.Public, null) }, label = { Text("Web/API") }, colors = navColors)
-                NavigationBarItem(active == 3, { active = 3 }, icon = { Icon(Icons.Default.BugReport, null) }, label = { Text("Frida") }, colors = navColors)
-                NavigationBarItem(active == 4, { active = 4 }, icon = { Icon(Icons.Default.Chat, null) }, label = { Text("Matheux") }, colors = navColors)
-                NavigationBarItem(active == 5, { active = 5 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("الإعدادات") }, colors = navColors)
+                val bottom = screen.bottomBarScreen
+                NavigationBarItem(bottom == AppScreen.HOME, { screen = AppScreen.HOME }, icon = { Icon(Icons.Default.Dashboard, null) }, label = { Text("الرئيسية") }, colors = navColors)
+                NavigationBarItem(bottom == AppScreen.MATHEUX, { screen = AppScreen.MATHEUX }, icon = { Icon(Icons.Default.Chat, null) }, label = { Text("Matheux") }, colors = navColors)
+                NavigationBarItem(bottom == AppScreen.WORKSHOP, { screen = AppScreen.WORKSHOP }, icon = { Icon(Icons.Default.Groups, null) }, label = { Text("ورشة الوكلاء") }, colors = navColors)
+                NavigationBarItem(bottom == AppScreen.SETTINGS, { screen = AppScreen.SETTINGS }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("الإعدادات") }, colors = navColors)
             }
         }) { pad ->
-            when (active) {
-                2 -> WebApiDashboard(Modifier.padding(pad))
-                3 -> FridaDashboard(frida, Modifier.padding(pad))
-                1 -> ApkDashboard(picker, report, loading, message, analysisProgress, { cancellation.set(true); analysisJob?.cancel() }, dexRequest, { dexRequest = null }, Modifier.padding(pad))
-                4 -> MatheuxDashboard(report, frida, { query -> dexRequest = query; active = 1 }, Modifier.padding(pad))
-                5 -> AiProvidersDashboard(Modifier.padding(pad))
-                else -> HomeDashboard({ active = 1 }, { active = 2 }, { active = 3 }, Modifier.padding(pad))
+            when (screen) {
+                AppScreen.WEB_API -> SubSection(screen.titleAr, { screen = AppScreen.HOME }, Modifier.padding(pad)) {
+                    WebApiDashboard(Modifier.weight(1f))
+                }
+                AppScreen.FRIDA -> SubSection(screen.titleAr, { screen = AppScreen.HOME }, Modifier.padding(pad)) {
+                    FridaDashboard(frida, Modifier.weight(1f))
+                }
+                AppScreen.APK -> SubSection(screen.titleAr, { screen = AppScreen.HOME }, Modifier.padding(pad)) {
+                    ApkDashboard(picker, report, loading, message, analysisProgress, { cancellation.set(true); analysisJob?.cancel() }, dexRequest, { dexRequest = null }, Modifier.weight(1f))
+                }
+                AppScreen.MATHEUX -> MatheuxDashboard(
+                    report, frida,
+                    onOpenDex = { query -> dexRequest = query; screen = AppScreen.APK },
+                    onNavigate = { target -> screen = target },
+                    modifier = Modifier.padding(pad)
+                )
+                AppScreen.WORKSHOP -> WorkshopScreen(
+                    report, frida,
+                    onOpenSettings = { screen = AppScreen.SETTINGS },
+                    modifier = Modifier.padding(pad)
+                )
+                AppScreen.SETTINGS -> AiProvidersDashboard(Modifier.padding(pad))
+                AppScreen.HOME -> HomeDashboard(
+                    openApk = { screen = AppScreen.APK },
+                    openWebApi = { screen = AppScreen.WEB_API },
+                    openFrida = { screen = AppScreen.FRIDA },
+                    openMatheux = { screen = AppScreen.MATHEUX },
+                    openWorkshop = { screen = AppScreen.WORKSHOP },
+                    modifier = Modifier.padding(pad)
+                )
             }
         }
     }
 }
 
-@Composable private fun HomeDashboard(openApk: () -> Unit, openWebApi: () -> Unit, openFrida: () -> Unit, modifier: Modifier) {
-    LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp), contentPadding = PaddingValues(top = 26.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
+/** Sub-section wrapper: the three lab sections open from Home and always
+ *  show a clear back button to it (items 3+9+10). */
+@Composable
+private fun SubSection(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(modifier.fillMaxSize().background(Ink)) {
+        Surface(color = NavBg, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("رجوع للرئيسية", fontSize = 12.sp)
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(title, color = NavGold, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        content()
+    }
+}
+
+@Composable
+private fun HomeDashboard(
+    openApk: () -> Unit,
+    openWebApi: () -> Unit,
+    openFrida: () -> Unit,
+    openMatheux: () -> Unit,
+    openWorkshop: () -> Unit,
+    modifier: Modifier
+) {
+    LazyColumn(
+        modifier.fillMaxSize().background(Ink).padding(horizontal = 18.dp),
+        contentPadding = PaddingValues(top = 24.dp, bottom = 30.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
         item { Header() }
-        item { Surface(color = Panel, shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(19.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Text("مساحة التحليل", color = Muted); Text("افهم التطبيق من الداخل", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.SemiBold); Text("فحص APK ثابت أو جلسة Frida حقيقية ضمن بيئة اختبار مصرح بها.", color = Muted, fontSize = 13.sp, lineHeight = 21.sp) } } }
-        item { Text("الأدوات", color = Silver, fontWeight = FontWeight.Bold) }
-        item { ToolRow(Icons.Default.Apps, "تحليل APK", "معلومات الحزمة والصلاحيات وملفات DEX", openApk) }
-        item { ToolRow(Icons.Default.Public, "Web & API Intelligence", "اكتشاف الأسرار وفحص طلبات واستجابات HTTPS", openWebApi) }
-        item { ToolRow(Icons.Default.BugReport, "Frida / Dynamic", "Gadget مضمّن لتحليل Matheus نفسه؛ لا يحقن تطبيقاً آخر", openFrida) }
-        item { Text("لا يحقن التطبيق في تطبيقات عشوائية ولا يعلن نجاحًا دون Runtime فعلي.", color = Muted, fontSize = 11.sp) }
+        // Hero
+        item {
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .border(1.dp, NavGold, RoundedCornerShape(26.dp))
+            ) {
+                Column(
+                    Modifier.background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF0B2E22), Color(0xFF07120E), Color(0xFF14231A))
+                        )
+                    ).padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("مختبر Matheus الأمني", color = NavGold, fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                    Text("افهم التطبيق من الداخل", color = Color.White, fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold, lineHeight = 34.sp)
+                    Text(
+                        "فحص APK ثابت، تحليل Web/API، جلسات Frida حقيقية، وكيل إنترنت يعمل بأوامرك، " +
+                            "وورشة وكلاء تناقش ثم تنفّذ — كل ذلك ضمن بيئة اختبار مصرّح بها.",
+                        color = Color(0xFFC8D6CC), fontSize = 13.sp, lineHeight = 21.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HeroChip("Frida 17.32.1")
+                        HeroChip("10 أدوات أمن")
+                        HeroChip("وكيل إنترنت")
+                        HeroChip("ورشة وكلاء")
+                    }
+                }
+            }
+        }
+        item { SectionTitle("أقسام المختبر", "تُفتح من هنا وتعود بزر رجوع واضح") }
+        item {
+            ToolRow(
+                Icons.Default.BugReport, "Frida / Dynamic",
+                "Gadget معزول العملية، سكربتات وأحداث حية، خادم وأهداف مصرّحة",
+                openFrida
+            )
+        }
+        item {
+            ToolRow(
+                Icons.Default.Public, "Web & API Intelligence",
+                "فحص موقع مصرّح، ترويسات وTLS وCORS، استخراج API وHTTP Workbench",
+                openWebApi
+            )
+        }
+        item {
+            ToolRow(
+                Icons.Default.Apps, "فحص APK",
+                "الحزمة والصلاحيات وDEX والأسرار والتشفير والأدلة وإعادة البناء والتوقيع",
+                openApk
+            )
+        }
+        item { SectionTitle("الوكيل والورشة", "نقاش طبيعي، وأوامر تنفيذ تُثبَّت حتى تنتهي") }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                AgentCard(
+                    Icons.Default.SmartToy, "Matheux",
+                    "وكيلك: أوامر حقيقية، بحث وتصفح وتنزيل، صوت وإرفاق",
+                    Modifier.weight(1f), openMatheux
+                )
+                AgentCard(
+                    Icons.Default.Groups, "ورشة الوكلاء",
+                    "كل النماذج تناقش وتصحح بعضها، ثم تنفّذ الخطة",
+                    Modifier.weight(1f), openWorkshop
+                )
+            }
+        }
+        item { SecurityToolsPanel() }
+        item {
+            Text(
+                "لا يحقن التطبيق في تطبيقات عشوائية ولا يعلن نجاحاً دون Runtime فعلي؛ " +
+                    "الفحص النشط الأعمق لنطاق مصرّح مؤكد فقط، ولا تجاوز لتسجيل دخول أو CAPTCHA أو حواجز مدفوعة.",
+                color = Muted, fontSize = 11.sp, lineHeight = 16.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun HeroChip(text: String) {
+    Surface(
+        color = Color(0xFF10201A), shape = RoundedCornerShape(50),
+        modifier = Modifier.border(1.dp, Color(0xFF8A7134), RoundedCornerShape(50))
+    ) {
+        Text(text, color = NavGold, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+    }
+}
+
+@Composable
+private fun SectionTitle(title: String, subtitle: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, color = Silver, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text(subtitle, color = Muted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun AgentCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = Color(0xFF10201A), shape = RoundedCornerShape(20.dp),
+        modifier = modifier.border(1.dp, Color(0xFF8A7134), RoundedCornerShape(20.dp))
+            .clickable { onClick() }
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(icon, null, tint = NavGold, modifier = Modifier.size(30.dp))
+            Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("افتح", color = NavGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Icon(Icons.Default.ChevronRight, null, tint = NavGold, modifier = Modifier.size(16.dp))
+            }
+        }
     }
 }
 
@@ -429,7 +630,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
         Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("٢ • الإعداد — Gadget الرسمي", color = NavGold, fontWeight = FontWeight.Bold)
-                Text("التنزيل مباشر من أصل Frida الرسمي المثبّت للإصدار 16.7.19 دون الاعتماد على API البيانات الوصفية؛ يتحقق Matheus من الحجم وXZ وELF قبل التثبيت. عند الفشل تظهر رسالة الشبكة الفعلية في الحالة والتشخيص.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+                Text("التنزيل مباشر من أصل Frida الرسمي المثبّت للإصدار 17.32.1 دون الاعتماد على API البيانات الوصفية؛ يتحقق Matheus من الحجم وXZ وELF قبل التثبيت. عند الفشل تظهر رسالة الشبكة الفعلية في الحالة والتشخيص.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (status.needsDownload) Button(enabled = !busy && !status.loaded, onClick = {
                         scope.launch {
@@ -536,7 +737,31 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
 @Composable private fun StatusCard(status: FridaEngine.RuntimeStatus, refresh: () -> Unit) { Surface(color = Panel, shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("حالة Frida Engine", color = Silver, fontWeight = FontWeight.Bold); Text(status.state.name, color = if (status.state == FridaEngine.EngineState.BACKEND_VERIFIED || status.state == FridaEngine.EngineState.READY) Color(0xFF8FE0A7) else Color(0xFFFFA0A0), fontWeight = FontWeight.Bold); Text(status.message, color = Muted, fontSize = 12.sp); status.version?.let { Text("الإصدار: $it", color = Muted, fontSize = 11.sp) }; status.serverVersion?.let { Text("إصدار Server: $it", color = Muted, fontSize = 11.sp) }; status.host?.let { Text("Endpoint: $it:${status.port}", color = Muted, fontSize = 11.sp) }; TextButton(onClick = refresh) { Text("إعادة الفحص") } } } }
 @Composable private fun TargetRow(target: FridaEngine.Target, selected: Boolean, click: () -> Unit) { Surface(color = if (selected) Color(0xFF253246) else Panel, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable { click() }) { Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Android, null, tint = BlueGrey); Spacer(Modifier.width(10.dp)); Column(Modifier.weight(1f)) { Text(target.label, color = Color.White); Text(target.packageName, color = Muted, fontSize = 11.sp) }; Text(if (target.gadget) "Gadget" else if (target.running) "قيد التشغيل" else "متوقف", color = if (target.gadget || target.running) Color(0xFF8FE0A7) else Muted, fontSize = 10.sp) } } }
 @Composable private fun Header() { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Column { Text("MATHEUS", color = Silver, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp); Text("مختبر التحليل", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold) }; Icon(Icons.Default.Visibility, null, tint = Silver, modifier = Modifier.size(30.dp)) } }
-@Composable private fun ToolRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) { Surface(color = Panel, shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth().clickable { onClick() }) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, tint = BlueGrey, modifier = Modifier.size(27.dp)); Spacer(Modifier.width(13.dp)); Column(Modifier.weight(1f)) { Text(title, color = Color.White, fontWeight = FontWeight.SemiBold); Text(subtitle, color = Muted, fontSize = 11.sp) }; Icon(Icons.Default.ChevronRight, null, tint = Muted) } } }
+@Composable private fun ToolRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    Surface(
+        color = Color(0xFF10201A), shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth()
+            .border(1.dp, Color(0xFF2A3B30), RoundedCornerShape(20.dp))
+            .clickable { onClick() }
+    ) {
+        Row(Modifier.padding(17.dp), verticalAlignment = Alignment.CenterVertically) {
+            Surface(
+                color = Color(0xFF0B2E22), shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.size(52.dp).border(1.dp, Color(0xFF8A7134), RoundedCornerShape(14.dp))
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(icon, null, tint = NavGold, modifier = Modifier.size(27.dp))
+                }
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(subtitle, color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+            }
+            Icon(Icons.Default.ChevronRight, null, tint = NavGold)
+        }
+    }
+}
 @Composable private fun ReportPanel(r: ApkReport, dexRequest: String? = null, clearDexRequest: () -> Unit = {}) {
     var openSection by remember(r.projectId) { mutableStateOf("overview") }
     var explorerQuery by remember(r.projectId) { mutableStateOf("") }

@@ -49,12 +49,12 @@ class FridaTargetsAndDownloadTest {
 
     @Test fun pinnedServerAssetsUseOfficialNamesAndSizes() {
         val arm64 = OfficialGadgetDownloader.pinnedServerAsset("arm64-v8a")
-        assertEquals("frida-server-16.7.19-android-arm64.xz", arm64.name)
-        assertEquals(15_972_776L, arm64.size)
+        assertEquals("frida-server-17.32.1-android-arm64.xz", arm64.name)
+        assertEquals(25_046_768L, arm64.size)
         assertEquals(OfficialGadgetDownloader.Kind.SERVER, arm64.kind)
         assertEquals(
-            "frida-server-16.7.19-android-arm.xz",
-            OfficialGadgetDownloader.serverAssetName("16.7.19", "armeabi-v7a")
+            "frida-server-17.32.1-android-arm.xz",
+            OfficialGadgetDownloader.serverAssetName("17.32.1", "armeabi-v7a")
         )
     }
 

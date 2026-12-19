@@ -19,6 +19,8 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.matheus.app.MainActivity
+import com.matheus.app.ui.AppScreen
+import com.matheus.app.ui.NotificationGate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -30,6 +32,37 @@ object AssistantEventBus {
     val banner: StateFlow<AssistantBanner?> = _banner
     fun show(title: String, text: String) { _banner.value = AssistantBanner(System.currentTimeMillis(), title, text) }
     fun dismiss() { _banner.value = null }
+}
+
+/**
+ * Live presence of the user inside the app: which screen is showing and
+ * whether the app is in the foreground. MainActivity updates the screen
+ * on every navigation change and the foreground flag from
+ * onResume/onPause, so notification suppression (item 4) tracks the
+ * real current screen instead of guessing.
+ */
+object AssistantPresence {
+    @Volatile
+    var currentScreen: AppScreen = AppScreen.HOME
+        private set
+
+    @Volatile
+    var appInForeground: Boolean = false
+        private set
+
+    fun setScreen(screen: AppScreen) {
+        currentScreen = screen
+        // Entering a chat clears any banner queued from another screen.
+        if (screen.isChat) AssistantEventBus.dismiss()
+    }
+
+    fun setForeground(foreground: Boolean) {
+        appInForeground = foreground
+    }
+
+    /** True while the user is looking at the Matheux/workshop chat. */
+    fun shouldSuppressPopups(): Boolean =
+        NotificationGate.shouldSuppress(currentScreen, appInForeground)
 }
 
 /**
@@ -83,6 +116,11 @@ object AssistantNotifications {
     }
 
     fun notifyAssistantMessage(context: Context, title: String, text: String) {
+        // Item 4: inside the Matheux/workshop conversation there are no
+        // pop-ups at all — no in-app banner, no overlay, no heads-up.
+        // The reply is already on screen in the chat. Outside the chat
+        // (other screens or app backgrounded) everything works as usual.
+        if (AssistantPresence.shouldSuppressPopups()) return
         ensureChannels(context)
         AssistantEventBus.show(title, text)
         val notification = Notification.Builder(context, CHANNEL_MESSAGES)

@@ -10,8 +10,13 @@ import java.security.MessageDigest
 
 /** Downloads the pinned official Frida asset; verifies a published digest when GitHub provides one. */
 object OfficialGadgetDownloader {
-    /** Frida 17+ no longer bundles language bridges; keep Java.perform compatible with the runtime shipped by Matheus. */
-    const val SUPPORTED_GADGET_VERSION = "16.7.19"
+    /**
+     * Frida 17.32.1: current line, 16 KiB-aligned 64-bit Gadget builds, and
+     * Android/ART fixes the EOL 16.7.x line no longer receives. Frida 17 does
+     * not bundle the Java bridge, so Matheus ships frida-java-bridge itself
+     * (see GadgetScriptWrapper) instead of pinning an old Gadget for it.
+     */
+    const val SUPPORTED_GADGET_VERSION = "17.32.1"
     private const val MAX_ARCHIVE_BYTES = 200L * 1024 * 1024
     private const val MAX_EXTRACTED_BYTES = 100L * 1024 * 1024
 
@@ -20,10 +25,10 @@ object OfficialGadgetDownloader {
 
     /** SHA-256 of the extracted gadget .so, pinned from the bundled gadget-manifest.json. */
     val PINNED_GADGET_SHA256: Map<String, String> = mapOf(
-        "arm64-v8a" to "61be4bbeae285bb19164dc9eebee58669f6ad2ab4b4d64422ea0a779731b0898",
-        "armeabi-v7a" to "ffa00a56ca8e3eafd3642acec1e569e3c1e0f6a30383344d2b44d1364eacc544",
-        "x86" to "446adadc87345310c465fa98c2c0878e7c00ef2316b757da9d4cff0773aca1db",
-        "x86_64" to "66fd1cba961a99bb98e8bfd2a1399c6a35bb46b82f8793ef2353b0abbfced8b9"
+        "arm64-v8a" to "37d92d00036db71a97ad5998e3ede9219b45d762ef13c8e9524ff090a5a62f8e",
+        "armeabi-v7a" to "16e2deb7eb76e490d48915ec8ae62f7b376be4edac7ee2699b3f24894f9fb149",
+        "x86" to "8cffdef8d416c3cd39b8de3255d8ae110982b45a8f0122357cf09b5e8ef8bd8b",
+        "x86_64" to "25c6c528e71ac2687febdb156794e76a701be600ac38c8ebbd73a6b5c5f786c1"
     )
 
     fun serverAssetName(version: String, abi: String): String = "frida-server-$version-${when (abi) {
@@ -36,10 +41,10 @@ object OfficialGadgetDownloader {
 
     fun pinnedServerAsset(abi: String): Asset {
         val size = when (abi) {
-            "arm64-v8a" -> 15_972_776L
-            "armeabi-v7a" -> 7_109_424L
-            "x86" -> 16_053_348L
-            "x86_64" -> 32_815_140L
+            "arm64-v8a" -> 25_046_768L
+            "armeabi-v7a" -> 10_109_268L
+            "x86" -> 23_423_340L
+            "x86_64" -> 45_684_704L
             else -> throw IllegalArgumentException("Unsupported Android ABI: $abi")
         }
         val name = serverAssetName(SUPPORTED_GADGET_VERSION, abi)
@@ -60,10 +65,10 @@ object OfficialGadgetDownloader {
 
     fun pinnedAsset(abi: String): Asset {
         val size = when (abi) {
-            "arm64-v8a" -> 7_005_552L
-            "armeabi-v7a" -> 6_200_800L
-            "x86" -> 8_084_680L
-            "x86_64" -> 7_737_292L
+            "arm64-v8a" -> 10_157_296L
+            "armeabi-v7a" -> 7_964_984L
+            "x86" -> 11_152_704L
+            "x86_64" -> 10_326_684L
             else -> throw IllegalArgumentException("Unsupported Android ABI: $abi")
         }
         val name = assetName(SUPPORTED_GADGET_VERSION, abi)
@@ -91,13 +96,13 @@ object OfficialGadgetDownloader {
                 }
                 val size = item.optLong("size", -1L)
                 val pinnedSize = when (abi) {
-                    "arm64-v8a" -> 7_005_552L
-                    "armeabi-v7a" -> 6_200_800L
-                    "x86" -> 8_084_680L
-                    "x86_64" -> 7_737_292L
+                    "arm64-v8a" -> 10_157_296L
+                    "armeabi-v7a" -> 7_964_984L
+                    "x86" -> 11_152_704L
+                    "x86_64" -> 10_326_684L
                     else -> throw IllegalArgumentException("Unsupported Android ABI: $abi")
                 }
-                require(size == pinnedSize) { "Official Gadget size does not match the pinned Frida 16.7.19 asset" }
+                require(size == pinnedSize) { "Official Gadget size does not match the pinned Frida $SUPPORTED_GADGET_VERSION asset" }
                 val url = item.getString("browser_download_url")
                 val expectedUrl = "https://github.com/frida/frida/releases/download/$version/${assetName(version, abi)}"
                 require(url == expectedUrl && isOfficialHttpsUrl(url)) { "Official asset URL does not match the pinned Frida release" }

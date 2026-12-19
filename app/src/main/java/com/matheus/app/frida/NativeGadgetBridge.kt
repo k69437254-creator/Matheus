@@ -23,10 +23,15 @@ class NativeGadgetBridge private constructor() {
             }
         }
 
-        /** Returns null only when dlopen succeeds; otherwise returns the native linker error. */
+        /**
+         * Returns null only when dlopen succeeds; otherwise returns the
+         * native linker error (dlerror) verbatim. [stageFilePath] receives
+         * native stage markers (before/after dlopen, failure) so a native
+         * death inside Gadget's constructor still leaves evidence.
+         */
         @JvmStatic
-        fun loadGadget(libraryPath: String, allowedDirectory: String): String? =
-            ensureLoaded() ?: runCatching { nativeLoadGadget(libraryPath, allowedDirectory) }
+        fun loadGadget(libraryPath: String, allowedDirectory: String, stageFilePath: String): String? =
+            ensureLoaded() ?: runCatching { nativeLoadGadget(libraryPath, allowedDirectory, stageFilePath) }
                 .getOrElse { "فشل استدعاء JNI لتحميل Gadget: ${it.message ?: it.javaClass.simpleName}" }
 
         @JvmStatic
@@ -35,7 +40,7 @@ class NativeGadgetBridge private constructor() {
             return runCatching { nativeAbiImpl() }.getOrDefault("unknown")
         }
 
-        @JvmStatic private external fun nativeLoadGadget(libraryPath: String, allowedDirectory: String): String?
+        @JvmStatic private external fun nativeLoadGadget(libraryPath: String, allowedDirectory: String, stageFilePath: String): String?
         @JvmStatic private external fun nativeAbiImpl(): String
     }
 }

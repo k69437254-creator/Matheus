@@ -49,6 +49,9 @@ object FridaEventStore {
                         raf.channel.lock().use {
                             raf.seek(raf.length())
                             raf.write(bytes)
+                            // Stage/diagnostic events must survive a native
+                            // death of the :gadget process that wrote them.
+                            runCatching { raf.channel.force(false) }
                         }
                     }
                 }
