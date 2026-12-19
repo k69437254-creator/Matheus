@@ -1,7 +1,9 @@
 package com.matheus.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,23 +11,26 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,7 +41,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.matheus.app.ApkReport
@@ -46,6 +54,8 @@ import com.matheus.app.ai.ApiKeyVault
 import com.matheus.app.ai.MatheuxSettingsStore
 import com.matheus.app.ai.MatheuxTask
 import com.matheus.app.ai.MatheuxTaskRepository
+import com.matheus.app.ai.WorkshopGroupAvatar
+import com.matheus.app.ai.WorkshopGroupInfo
 import com.matheus.app.ai.WorkshopPanel
 import com.matheus.app.ai.catalog.AppCatalog
 import com.matheus.app.ai.internet.InternetScope
@@ -76,16 +86,20 @@ private val WsGoldSoft = Color(0xFF8A7134)
 private val WsSilver = Color(0xFFF2EFE6)
 private val WsMuted = Color(0xFF9DB4A8)
 private val WsAccent = Color(0xFF1DBE8B)
+private val WsWarn = Color(0xFFFFD08A)
 
 private const val WORKSHOP_ID = "main-workshop"
 
 /**
- * Item 11: full-screen agents workshop. [WorkshopPanel] is bound to the
- * real discussion engine, file persistence, and plan execution through
- * the app's actual tools; the ordered task is pinned and the execution
- * report lands back in the conversation. Agents without a saved key
- * show their real state and the user is routed to Settings — keys are
- * added there, where every AiProvider (including the new ones) appears.
+ * Agents workshop as a WhatsApp-style group chat: one compact group
+ * header (tap it for group info — members, readiness, models, and
+ * each agent's computer/memory), clean bubbles, a slim pinned-task
+ * bar, floating activity chips, and a pill composer. [WorkshopPanel]
+ * stays bound to the real discussion engine, file persistence, and
+ * plan execution through the app's actual tools; the ordered task is
+ * pinned and the execution report lands back in the conversation.
+ * Agents without a saved key show their real state in group info and
+ * the user is routed to Settings — no invented replies.
  */
 @Composable
 fun WorkshopScreen(
@@ -109,12 +123,20 @@ fun WorkshopScreen(
     var pinnedTask by remember { mutableStateOf<MatheuxTask?>(null) }
     // Agent whose live computer screen overlays the workshop (null = chat).
     var computerAgentId by remember { mutableStateOf<String?>(null) }
+    // Group-info overlay (members/readiness) above the chat.
+    var showGroupInfo by remember { mutableStateOf(false) }
+    // Live «فلان يستعمل الكمبيوتر…» line for the group header,
+    // reported by the activity strip; null when nobody is working.
+    var activitySummary by remember { mutableStateOf<String?>(null) }
+    // Agent writing right now, reported by the discussion engine.
+    var typingAgent by remember { mutableStateOf<com.matheus.app.ai.workshop.AgentPersona?>(null) }
+    var dismissedStatus by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         val (loadedMessages, loadedAvailability, loadedPinned) = withContext(Dispatchers.IO) {
             Triple(
                 repository.load(WORKSHOP_ID),
-                workshopAvailability(vault, settings),
+                workshopAvailability(context, vault, settings),
                 runCatching { taskRepository.pinned(WORKSHOP_ID).firstOrNull() }.getOrNull()
             )
         }
@@ -245,7 +267,7 @@ fun WorkshopScreen(
         if (readyAgents.isEmpty()) {
             val userMessage = WorkshopMessage(authorId = "user", text = text, replyToId = replyToId)
             appendSystem(
-                "لا وكيل جاهزاً بعد: لم يُحفظ مفتاح لأي مزود. أضف مفاتيح المزودين من الإعدادات — تظهر هناك كل المزودين — وسيظهر كل وكيل بمفتاحه هنا دون اختلاق ردود.",
+                "لا وكيل بمفتاح محفوظ بعد: لم يُحفظ مفتاح لأي مزود. أضف مفاتيح المزودين من الإعدادات — تظهر هناك كل المزودين — وسيظهر كل وكيل بمفتاحه هنا دون اختلاق ردود.",
                 messages + userMessage
             )
             status = "لا مفاتيح محفوظة؛ افتح الإعدادات لإضافة مفتاح مزود"
@@ -254,7 +276,7 @@ fun WorkshopScreen(
 
         busy = true
         stopFlag.set(false)
-        status = "الوكلاء يتناقشون (${readyAgents.size} جاهز)…"
+        status = "الوكلاء يتناقشون (${readyAgents.size} بمفتاح محفوظ)…"
         val history = messages
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -262,7 +284,8 @@ fun WorkshopScreen(
                     ProviderWorkshopRunner(AiProviderClient(vault), settings, context = context),
                     WorkshopLimits(maxRounds = 3),
                     shouldStop = { stopFlag.get() },
-                    promptEnricher = WorkshopPromptEnrichment.enricher(context)
+                    promptEnricher = WorkshopPromptEnrichment.enricher(context),
+                    onTyping = { agent -> typingAgent = agent }
                 )
                 runCatching {
                     engine.discuss(
@@ -281,6 +304,7 @@ fun WorkshopScreen(
                 }
             }
             busy = false
+            typingAgent = null
             result.fold(
                 { discussion ->
                     persist(discussion.messages)
@@ -298,123 +322,255 @@ fun WorkshopScreen(
         }
     }
 
-    // The chat stays composed underneath; an agent's live computer
-    // overlays it so discussion state (draft/reply) survives the trip.
-    Box(modifier.fillMaxSize().background(WsBg)) {
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Groups, null, tint = WsGold, modifier = Modifier.size(28.dp))
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text("ورشة الوكلاء", color = WsSilver, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "نقاش جماعي أو @tag لوكيل محدد، ثم «نفّذ» لتنفيذ الخطة بأدوات حقيقية",
-                    color = WsMuted, fontSize = 11.sp, lineHeight = 15.sp
-                )
-            }
-            OutlinedButton(onClick = onOpenSettings) {
-                Icon(Icons.Default.Settings, null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(5.dp))
-                Text("المفاتيح", fontSize = 11.sp)
-            }
-        }
-
-        if (availability.isNotEmpty() && readyAgents.isEmpty()) {
-            Surface(
-                color = WsPanel, shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth().border(1.dp, WsGoldSoft, RoundedCornerShape(16.dp))
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("لا مفاتيح محفوظة بعد", color = WsGold, fontWeight = FontWeight.Bold)
-                    Text(
-                        "كل وكيل هنا هو مزود AI بمفتاحه المحفوظ. أضف مفتاحاً واحداً على الأقل من الإعدادات — تظهر هناك كل المزودين — وسيبدأ النقاش فعلياً.",
-                        color = WsMuted, fontSize = 12.sp, lineHeight = 17.sp
-                    )
-                    Button(
-                        onClick = onOpenSettings,
-                        colors = ButtonDefaults.buttonColors(containerColor = WsAccent, contentColor = Color.White)
-                    ) { Text("فتح الإعدادات لإضافة مفتاح", fontWeight = FontWeight.Bold) }
-                }
-            }
-        }
-
-        pinnedTask?.let { task ->
-            Surface(
-                color = Color(0xFF0B2E22), shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().border(1.dp, WsGold, RoundedCornerShape(14.dp))
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.PushPin, null, tint = WsGold, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "مهمة مثبّتة • ${task.status}" +
-                                (task.resultSummary?.let { " • $it" } ?: ""),
-                            color = WsGold, fontWeight = FontWeight.Bold, fontSize = 11.sp
-                        )
-                        Text(task.query, color = WsSilver, fontSize = 12.sp, maxLines = 2)
-                    }
-                    if (busy) CircularProgressIndicator(
-                        Modifier.size(16.dp), color = WsAccent, strokeWidth = 2.dp
-                    ) else OutlinedButton(onClick = {
-                        scope.launch(Dispatchers.IO) {
-                            runCatching { taskRepository.pin(task, pinned = false) }
-                        }
-                        pinnedTask = null
-                    }) { Text("إلغاء التثبيت", fontSize = 11.sp) }
-                }
-            }
-        }
-
-        if (!busy && executableSteps > 0) {
-            Button(
-                onClick = { executePlan(discussionPlan, messages) },
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = WsAccent, contentColor = Color.White)
-            ) {
-                Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(19.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    "تنفيذ خطة النقاش ($executableSteps خطوات قابلة للتنفيذ من ${discussionPlan.steps.size})",
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        // Live agent status: running tabs stay pinned, done/question
-        // popups auto-dismiss, permission/question cards wait for an
-        // answer; tapping any of them opens that agent's computer.
-        AgentActivityStrip(onOpenAgent = { computerAgentId = it })
-
-        WorkshopPanel(
-            availability = availability,
-            messages = messages,
-            busy = busy,
-            onSend = { text, replyToId -> onSend(text, replyToId) },
-            onStop = {
-                stopFlag.set(true)
-                status = "طلبت الإيقاف؛ سيتوقف النقاش/التنفيذ عند الخطوة التالية"
-            },
-            modifier = Modifier.weight(1f)
-        )
-
-        if (status.isNotBlank()) {
-            Text(status, color = Color(0xFFFFD08A), fontSize = 11.sp, lineHeight = 15.sp)
-        }
+    val testedCount = availability.count { it.testedReady }
+    // The engine streams each agent message as it lands; while busy,
+    // the last agent to speak names who is writing now.
+    val lastAgent = messages.lastOrNull()?.agent
+    val typingLabel = when {
+        typingAgent != null -> "${typingAgent!!.displayName} يكتب الآن…"
+        busy && lastAgent != null -> "${lastAgent.displayName} يكتب الآن…"
+        else -> "الوكلاء يكتبون…"
+    }
+    fun stopWork() {
+        stopFlag.set(true)
+        status = "طلبت الإيقاف؛ سيتوقف النقاش/التنفيذ عند الخطوة التالية"
+    }
+    val headerStatus = activitySummary ?: when {
+        busy -> typingLabel
+        availability.isEmpty() -> "جارٍ تحميل الأعضاء…"
+        readyAgents.isEmpty() -> "لا مفاتيح محفوظة — اضغط للتفاصيل"
+        else -> "${availability.size} وكيلاً • $testedCount جاهز" +
+            if (readyAgents.size > testedCount)
+                " • ${readyAgents.size - testedCount} بمفتاح لم يُختبر" else ""
     }
 
-    computerAgentId?.let { agentId ->
-        AgentComputerScreen(
-            agentId = agentId,
-            onBack = { computerAgentId = null },
-            modifier = Modifier.fillMaxSize()
-        )
+    BackHandler(enabled = computerAgentId != null) { computerAgentId = null }
+    BackHandler(enabled = computerAgentId == null && showGroupInfo) {
+        showGroupInfo = false
+    }
+
+    // The chat stays composed underneath; group info and an agent's
+    // live computer overlay it so draft/reply survive the trip.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+    Box(modifier.fillMaxSize().background(WsBg)) {
+        Column(Modifier.fillMaxSize()) {
+            // Compact group header — tap for group info / members.
+            Surface(color = WsPanel, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { showGroupInfo = true }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    WorkshopGroupAvatar(42)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "ورشة الوكلاء", color = WsSilver,
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            headerStatus,
+                            color = if (activitySummary != null || busy) WsAccent else WsMuted,
+                            fontSize = 11.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (busy) {
+                        IconButton(
+                            onClick = { stopWork() },
+                            modifier = Modifier.size(38.dp)
+                                .background(Color(0xFF7A1F1F), CircleShape)
+                                .border(1.dp, Color(0xFFFF8A8A), CircleShape)
+                        ) {
+                            Icon(
+                                Icons.Default.Stop, "إيقاف النقاش",
+                                tint = Color(0xFFFFB3B3), modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    IconButton(
+                        onClick = { showGroupInfo = true },
+                        modifier = Modifier.size(38.dp)
+                            .border(1.dp, WsGoldSoft, CircleShape)
+                    ) {
+                        Icon(
+                            Icons.Default.Groups, "معلومات المجموعة والأعضاء",
+                            tint = WsGold, modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.size(38.dp)
+                            .border(1.dp, WsGoldSoft, CircleShape)
+                    ) {
+                        Icon(
+                            Icons.Default.Settings, "إعدادات المفاتيح",
+                            tint = WsGold, modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            // No keys yet: one slim tappable strip, not a big card.
+            if (availability.isNotEmpty() && readyAgents.isEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .background(Color(0xFF2A2110))
+                        .clickable { onOpenSettings() }
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "لا مفاتيح محفوظة بعد — اضغط لإضافة مفتاح مزود وبدء النقاش فعلياً",
+                        color = WsWarn, fontSize = 11.5.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        Icons.Default.Settings, null, tint = WsWarn,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            // Pinned ordered task: one slim bar.
+            pinnedTask?.let { task ->
+                Surface(
+                    color = Color(0xFF0B2E22),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.PushPin, null, tint = WsGold,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            "مهمة مثبّتة • ${task.status} • " +
+                                (task.resultSummary?.takeIf { it.isNotBlank() }
+                                    ?.let { "$it • " } ?: "") + task.query,
+                            color = WsSilver, fontSize = 11.5.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (busy) {
+                            CircularProgressIndicator(
+                                Modifier.size(15.dp), color = WsAccent, strokeWidth = 2.dp
+                            )
+                        } else {
+                            IconButton(
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching { taskRepository.pin(task, pinned = false) }
+                                    }
+                                    pinnedTask = null
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Close, "إلغاء التثبيت",
+                                    tint = WsMuted, modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Executable discussion plan: one slim action bar.
+            if (!busy && executableSteps > 0) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .background(WsAccent)
+                        .clickable { executePlan(discussionPlan, messages) }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        Icons.Default.PlayArrow, null, tint = Color.White,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "تنفيذ خطة النقاش ($executableSteps خطوات قابلة للتنفيذ " +
+                            "من ${discussionPlan.steps.size})",
+                        color = Color.White, fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Transient status line (dismissible, one line).
+            if (status.isNotBlank() && status != dismissedStatus) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        status, color = WsWarn, fontSize = 11.sp, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { dismissedStatus = status },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Close, "إخفاء الحالة",
+                            tint = WsMuted, modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
+
+            // Messages + composer, with live activity chips floating
+            // over the top of the conversation (no agent list here).
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                WorkshopPanel(
+                    availability = availability,
+                    messages = messages,
+                    busy = busy,
+                    onSend = { text, replyToId -> onSend(text, replyToId) },
+                    onStop = { stopWork() },
+                    onOpenGroupInfo = { showGroupInfo = true },
+                    // Members list is where each agent's computer opens.
+                    onOpenComputers = { showGroupInfo = true },
+                    modifier = Modifier.fillMaxSize()
+                )
+                AgentActivityStrip(
+                    onOpenAgent = { computerAgentId = it },
+                    onActivitySummary = { activitySummary = it },
+                    modifier = Modifier.align(Alignment.TopCenter)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        if (showGroupInfo) {
+            WorkshopGroupInfo(
+                availability = availability,
+                onBack = { showGroupInfo = false },
+                onOpenAgent = { computerAgentId = it },
+                onOpenSettings = onOpenSettings,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        computerAgentId?.let { agentId ->
+            AgentComputerScreen(
+                agentId = agentId,
+                onBack = { computerAgentId = null },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
     }
 }

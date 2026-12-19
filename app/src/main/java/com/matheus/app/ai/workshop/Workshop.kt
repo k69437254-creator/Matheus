@@ -4,6 +4,8 @@ import com.matheus.app.ai.AiProvider
 import com.matheus.app.ai.ApiKeyVault
 import com.matheus.app.ai.MatheuxSettingsStore
 import com.matheus.app.ai.MatheuxTask
+import com.matheus.app.ai.ProviderReadiness
+import com.matheus.app.ai.ProviderReadinessStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -129,11 +131,16 @@ object WorkshopAgents {
 data class AgentAvailability(
     val agent: AgentPersona,
     val keyState: ApiKeyVault.KeyState,
-    val model: String
+    val model: String,
+    /** Real connection-test readiness; null when no context was available. */
+    val readiness: ProviderReadiness? = null
 ) {
+    /** Has a usable saved key (may still be untested — see [statusAr]). */
     val ready: Boolean get() = keyState == ApiKeyVault.KeyState.SAVED
-    val statusAr: String get() = when (keyState) {
-        ApiKeyVault.KeyState.SAVED -> "جاهز • $model"
+    /** Only true after a real successful connection test for this key+model. */
+    val testedReady: Boolean get() = readiness?.isReady == true
+    val statusAr: String get() = readiness?.arabicLabel() ?: when (keyState) {
+        ApiKeyVault.KeyState.SAVED -> "مفتاح محفوظ لم يُختبر • $model"
         ApiKeyVault.KeyState.MISSING -> "لا مفتاح — أضفه من الإعدادات"
         ApiKeyVault.KeyState.UNREADABLE -> "المفتاح المحفوظ غير قابل للقراءة"
     }
@@ -145,6 +152,23 @@ fun workshopAvailability(vault: ApiKeyVault, settings: MatheuxSettingsStore): Li
         AgentAvailability(agent, vault.state(agent.provider, settings.keyId(agent.provider)),
             settings.model(agent.provider))
     }
+
+/** Same, with real tested-readiness labels from [ProviderReadinessStore]. */
+fun workshopAvailability(
+    context: android.content.Context,
+    vault: ApiKeyVault,
+    settings: MatheuxSettingsStore
+): List<AgentAvailability> {
+    val store = ProviderReadinessStore(context)
+    return WorkshopAgents.all.map { agent ->
+        val keyId = settings.keyId(agent.provider)
+        val model = settings.model(agent.provider)
+        AgentAvailability(
+            agent, vault.state(agent.provider, keyId), model,
+            runCatching { store.readiness(agent.provider, model, keyId, vault) }.getOrNull()
+        )
+    }
+}
 
 /** @tag parsing and autocomplete for the workshop composer. */
 object MentionParser {
@@ -182,6 +206,176 @@ object MentionParser {
         val inserted = "@${agent.handle} "
         val updated = text.substring(0, start) + inserted + text.substring(cursor)
         return updated to (start + inserted.length)
+    }
+}
+
+/**
+ * A real group-discussion request detected in Aram's message: the topic to
+ * debate, an explicitly requested round count (null = engine default), and
+ * the @handles named in the message (known agents only — they restrict the
+ * participants when present).
+ */
+data class DiscussionRequest(
+    val topic: String,
+    val rounds: Int? = null,
+    val mentionedHandles: List<String> = emptyList()
+)
+
+/**
+ * Pure Arabic discussion-intent detection. Fires only on an explicit group
+ * ask — «ناقشوا/تناقشوا/نقاش حول/تناقشوا فيما بينكم/رأيكم جميعاً/كل واحد
+ * يقول رأيه…» — never on an ordinary question («ما رأيك؟»، «اشرح…») or an
+ * execution order («نفّذ…») or a request to summarise a past discussion
+ * («لخّص النقاش حول…»). Matching runs on a normalised copy (diacritics and
+ * tatweel dropped, إ/أ/آ→ا, ة→ه, ى→ي, Arabic-Indic digits→Western) with an
+ * index map back to the original, so the extracted topic keeps Aram's own
+ * wording.
+ */
+object DiscussionIntent {
+
+    /** Plural imperative / group-opinion asks: unambiguously a discussion. */
+    private val strongTriggers = listOf(
+        Regex("""(?<![\p{L}])[وف]?(?:تتناقشوا|يتناقشوا|تناقشوا|تناقشو|ناقشوا|ناقشو|تتحاوروا|تحاوروا|تحاورو)(?![\p{L}])"""),
+        Regex("""(?<![\p{L}])[وفب]?(?:رايكم|اراءكم)(?![\p{L}])"""),
+        Regex("""(?<![\p{L}])كل\s+واحد\s+(?:يقول|يعطي|يذكر|يطرح)\s+(?:رايه|وجهه\s+نظره)(?![\p{L}])"""),
+        Regex("""(?<![\p{L}])(?:افتحوا|اعملوا|سووا|اجروا)\s+(?:نقاشا?|حوارا?)(?![\p{L}])"""),
+        Regex("""(?<![a-z])(?:discuss|debate)(?![a-z])""")
+    )
+
+    /** «نقاش حول…»-style asks: a discussion unless the prefix asks for
+     *  something else about a discussion (summarise / execute it). */
+    private val weakTriggers = listOf(
+        Regex("""(?<![\p{L}])[وف]?(?:نقاشا?|حوارا?)\s+(?:حول|عن|بخصوص)(?![\p{L}])"""),
+        Regex("""(?<![\p{L}])(?:نقاشا?|حوارا?)\s+(?:جماعي|بينكم|بين\s+الوكلاء)(?![\p{L}])"""),
+        Regex("""(?<![\p{L}])(?:ناقش|تناقش)\s+(?:حول|بخصوص)(?![\p{L}])"""),
+        Regex("""(?<![\p{L}])بينكم\s+(?:حول|عن)(?![\p{L}])""")
+    )
+
+    private val notDiscussionPrefix =
+        Regex("""(?<![\p{L}])(?:لخص|لخصوا|ملخص|اختصر|نفذ|نفذوا|طبق|طبقوا)(?![\p{L}])""")
+
+    private val roundsDigitRegex = Regex("""(\d+)\s*(?:جولات|جوله|rounds?)(?![\p{L}])""")
+    private val roundsWordRegex =
+        Regex("""(?<![\p{L}])(ثلاث|اربع|خمس|ست|سبع|اثنتين|ثنتين)\s+(?:جولات|جوله)(?![\p{L}])""")
+    private val roundsWordValues = mapOf(
+        "اثنتين" to 2, "ثنتين" to 2, "ثلاث" to 3, "اربع" to 4,
+        "خمس" to 5, "ست" to 6, "سبع" to 7
+    )
+
+    /** Connectors stripped from the front of an extracted topic. */
+    private val topicLeadingConnectors = listOf(
+        "فيما بينكم", "مع بعضكم", "مع بعض", "لو سمحتم", "من فضلكم",
+        "يا شباب", "يا وكلاء", "ايها الوكلاء", "جميعا", "جميعاً", "كلكم",
+        "بينكم", "حول", "بخصوص", "موضوع", "عن", "في", "فيه", "فيها", "حوله"
+    )
+
+    private val roundsPhraseRegex = Regex(
+        """(?:في|خلال|على)?\s*(?:[0-9٠-٩۰-۹]+\s*(?:جولات|جولة)|جولتين|جولة\s+واحدة|""" +
+            """(?:ثلاث|أربع|اربع|خمس|ست|سبع)\s+(?:جولات|جولة)|(?:in\s+)?[0-9]+\s+rounds?)"""
+    )
+
+    fun detect(text: String): DiscussionRequest? {
+        if (text.isBlank()) return null
+        val (normalized, indexMap) = normalizeWithMap(text)
+
+        var best: MatchResult? = null
+        var bestIsStrong = false
+        for ((triggers, strong) in listOf(strongTriggers to true, weakTriggers to false)) {
+            for (regex in triggers) {
+                val match = regex.find(normalized) ?: continue
+                val current = best
+                if (current == null || match.range.first < current.range.first ||
+                    (match.range.first == current.range.first &&
+                        match.range.last > current.range.last)
+                ) {
+                    best = match
+                    bestIsStrong = strong
+                }
+            }
+        }
+        val match = best ?: return null
+        if (!bestIsStrong &&
+            notDiscussionPrefix.containsMatchIn(normalized.substring(0, match.range.first))
+        ) return null
+
+        val afterStart = if (match.range.last + 1 < indexMap.size) {
+            indexMap[match.range.last + 1]
+        } else text.length
+        var topic = cleanTopic(text.substring(afterStart))
+        if (topic.isBlank()) {
+            // «موضوع أمان Frida، تناقشوا فيه» — the topic precedes the ask.
+            val beforeEnd = indexMap.getOrElse(match.range.first) { 0 }
+            topic = cleanTopic(text.substring(0, beforeEnd))
+        }
+        return DiscussionRequest(
+            topic = topic,
+            rounds = extractRounds(normalized),
+            mentionedHandles = MentionParser.agentsIn(text).map { it.handle }
+        )
+    }
+
+    private fun extractRounds(normalized: String): Int? {
+        roundsDigitRegex.find(normalized)?.let {
+            return it.groupValues[1].toIntOrNull()?.coerceIn(1, 6)
+        }
+        roundsWordRegex.find(normalized)?.let {
+            return roundsWordValues[it.groupValues[1]]?.coerceIn(1, 6)
+        }
+        if (Regex("""(?<![\p{L}])جولتين(?![\p{L}])""").containsMatchIn(normalized)) return 2
+        if (Regex("""(?<![\p{L}])جوله\s+واحده(?![\p{L}])""").containsMatchIn(normalized)) return 1
+        return null
+    }
+
+    /** Strip @tags, the rounds phrase, and leading connectors/punctuation. */
+    private fun cleanTopic(raw: String): String {
+        var topic = raw
+            .replace(Regex("""[\u064B-\u0652\u0670\u0640]"""), "")
+            .replace(Regex("""@[\p{L}\p{N}_.-]+"""), " ")
+            .replace(roundsPhraseRegex, " ")
+        var changed = true
+        while (changed) {
+            changed = false
+            val trimmed = topic.trim().trimStart(':', '：', '،', ',', '.', '؛', ';', '-', '–', '—')
+                .trim()
+            if (trimmed != topic) { topic = trimmed; changed = true }
+            for (connector in topicLeadingConnectors) {
+                if (topic == connector) { topic = ""; changed = true; break }
+                if (topic.startsWith("$connector ") || topic.startsWith("$connector:") ||
+                    topic.startsWith("$connector،")
+                ) {
+                    topic = topic.removePrefix(connector).trim()
+                    changed = true
+                    break
+                }
+            }
+        }
+        return topic.replace(Regex("""\s+"""), " ").trim()
+            .trimEnd('؟', '?', '.', '،', ',').trim()
+    }
+
+    /**
+     * Normalised copy plus, for each normalised character, its index in the
+     * original string — so a match position maps back to Aram's wording.
+     */
+    private fun normalizeWithMap(text: String): Pair<String, IntArray> {
+        val builder = StringBuilder(text.length)
+        val map = mutableListOf<Int>()
+        text.forEachIndexed { index, ch ->
+            val mapped: Char? = when {
+                ch in '\u064B'..'\u0652' || ch == '\u0670' || ch == '\u0640' -> null
+                ch == 'إ' || ch == 'أ' || ch == 'آ' || ch == 'ٱ' -> 'ا'
+                ch == 'ى' || ch == 'ئ' -> 'ي'
+                ch == 'ة' -> 'ه'
+                ch in '٠'..'٩' -> '0' + (ch - '٠')
+                ch in '۰'..'۹' -> '0' + (ch - '۰')
+                else -> ch.lowercaseChar()
+            }
+            if (mapped != null) {
+                builder.append(mapped)
+                map += index
+            }
+        }
+        return builder.toString() to map.toIntArray()
     }
 }
 
@@ -274,7 +468,11 @@ data class WorkshopResult(
     val roundsUsed: Int,
     val stoppedReason: String,
     val participants: List<String>,
-    val unavailable: List<String>
+    val unavailable: List<String>,
+    /** Coordinator summary message closing a group discussion, if produced. */
+    val summary: WorkshopMessage? = null,
+    /** True when this run was a real group discussion (DiscussionIntent). */
+    val discussion: Boolean = false
 )
 
 /** Runs one agent turn; failure (e.g. missing key) must be a Result failure, never fake text. */
@@ -283,9 +481,32 @@ fun interface WorkshopAgentRunner {
 }
 
 /**
- * Group discussion engine: tagged agents speak first, tags/replies/reactions
- * are honoured, agents correct each other across bounded rounds, and the
- * run stops on round/message/cost limits, consensus, or user stop.
+ * Group discussion engine.
+ *
+ * [discuss] keeps its original signature: it detects a real discussion ask
+ * itself ([DiscussionIntent]) and, when Aram asked the agents to discuss,
+ * runs genuine multi-round debate — every ready agent reads what the others
+ * said, replies/corrects/adds, speaking order rotates between rounds, the
+ * run stops on the round limit (default [WorkshopLimits.maxRounds], or the
+ * count Aram asked for), on real consensus (every participant voting done
+ * in the same round, never before round 2), on message/cost limits, or on
+ * [shouldStop] — and closes with a coordinator summary (agreed / disagreed /
+ * next step, no invented consensus). An @tag inside a discussion request
+ * restricts the participants to the tagged agents. A failing/keyless agent
+ * is reported honestly as a system note and never stops the others. With a
+ * single ready agent there is no fake self-discussion: an honest note plus
+ * that agent's clearly-labelled solo opinion. With none, an honest note
+ * pointing at Settings.
+ *
+ * Non-discussion messages keep the previous behaviour (tagged agents lead,
+ * agent tags pull colleagues in) so existing UI routing keeps working; the
+ * UI should still use [DiscussionIntent.detect] itself to route ordinary
+ * questions/execution orders away from group discussion, and pass
+ * [onTyping] to show «من يكتب الآن» in the group header (null = nobody).
+ * The same typing signal is also published on the activity bus as
+ * AGENT_THINKING (running) → AGENT_MESSAGE / AGENT_UNAVAILABLE.
+ *
+ * Every message is streamed through onMessage the moment it is produced.
  */
 class WorkshopEngine(
     private val runner: WorkshopAgentRunner,
@@ -297,7 +518,9 @@ class WorkshopEngine(
      * WorkshopPromptEnrichment.enricher(context) to add memory recall too.
      */
     private val promptEnricher: (AgentPersona) -> String =
-        { agent -> AgentBridge.profilePrompt(agent.id) }
+        { agent -> AgentBridge.profilePrompt(agent.id) },
+    /** «من يكتب الآن»: called with the agent about to reply, then null. */
+    private val onTyping: (AgentPersona?) -> Unit = {}
 ) {
     fun discuss(
         topic: String,
@@ -307,98 +530,338 @@ class WorkshopEngine(
         extraContext: String = "",
         onMessage: (WorkshopMessage) -> Unit = {}
     ): WorkshopResult {
-        require(participants.isNotEmpty()) { "لا وكلاء مشاركين" }
+        val request = DiscussionIntent.detect(topic)
+        return if (request != null) {
+            discussRequest(request, topic, participants, history, replyToId, extraContext, onMessage)
+        } else {
+            run(
+                topicForPrompt = topic, userText = topic, participants = participants,
+                history = history, replyToId = replyToId, extraContext = extraContext,
+                onMessage = onMessage, discussion = false,
+                maxRounds = limits.maxRounds, blockedNote = null
+            )
+        }
+    }
+
+    /**
+     * Explicit entry for a detected [DiscussionRequest] (UI may call
+     * [DiscussionIntent.detect] first for routing/status, then this).
+     * [originalText] is Aram's full message, shown as the user message;
+     * [participants] should be the key-ready agents only.
+     */
+    fun discussRequest(
+        request: DiscussionRequest,
+        originalText: String,
+        participants: List<AgentPersona>,
+        history: List<WorkshopMessage> = emptyList(),
+        replyToId: String? = null,
+        extraContext: String = "",
+        onMessage: (WorkshopMessage) -> Unit = {}
+    ): WorkshopResult {
+        val tagged = MentionParser.agentsIn(originalText)
+        val effective: List<AgentPersona>
+        var blockedNote: String? = null
+        if (tagged.isNotEmpty()) {
+            // @tag inside a discussion request restricts the participants.
+            effective = tagged.filter { agent -> participants.any { it.id == agent.id } }
+            if (effective.isEmpty()) {
+                val names = tagged.joinToString("، ") { "${it.displayName} (@${it.handle})" }
+                blockedNote = "طلبت نقاشاً مع $names تحديداً، لكن لا مفتاح محفوظاً له/لهم بعد، " +
+                    "فلن أستبدله بغيره دون علمك. أضف مفتاحه من الإعدادات أو احذف التاغ لنقاش بقية الوكلاء الجاهزين."
+            }
+        } else {
+            effective = participants
+        }
+        return run(
+            topicForPrompt = request.topic.ifBlank { originalText },
+            userText = originalText, participants = effective,
+            history = history, replyToId = replyToId, extraContext = extraContext,
+            onMessage = onMessage, discussion = true,
+            maxRounds = (request.rounds ?: limits.maxRounds).coerceIn(1, 6),
+            blockedNote = blockedNote
+        )
+    }
+
+    private fun run(
+        topicForPrompt: String,
+        userText: String,
+        participants: List<AgentPersona>,
+        history: List<WorkshopMessage>,
+        replyToId: String?,
+        extraContext: String,
+        onMessage: (WorkshopMessage) -> Unit,
+        discussion: Boolean,
+        maxRounds: Int,
+        blockedNote: String?
+    ): WorkshopResult {
         val messages = history.toMutableList()
         val userMessage = WorkshopMessage(
-            authorId = "user", text = topic, replyToId = replyToId,
-            mentions = MentionParser.agentsIn(topic).map { it.id })
+            authorId = "user", text = userText, replyToId = replyToId,
+            mentions = MentionParser.agentsIn(userText).map { it.id })
         messages += userMessage
         onMessage(userMessage)
 
-        val tagged = MentionParser.agentsIn(topic).filter { agent -> participants.any { it.id == agent.id } }
-        var queue: List<AgentPersona> = tagged.ifEmpty { participants }
+        fun systemNote(text: String, round: Int = 0): WorkshopMessage {
+            val note = WorkshopMessage(authorId = "system", text = text, round = round)
+            messages += note; onMessage(note)
+            return note
+        }
+
+        if (participants.isEmpty()) {
+            systemNote(
+                blockedNote
+                    ?: "لا وكيل جاهزاً للنقاش: لم يُحفظ مفتاح لأي مزود بعد. " +
+                    "أضف مفاتيح المزودين من الإعدادات وسيتناقش الوكلاء الجاهزون فعلياً، دون اختلاق ردود."
+            )
+            return WorkshopResult(
+                messages, 0, "لا وكيل جاهز (تحقق من المفاتيح)",
+                emptyList(), emptyList(), discussion = discussion
+            )
+        }
+
         val unavailable = mutableListOf<String>()
         var totalChars = 0
+        var agentMessagesThisRun = 0
+        val spokeAgentIds = linkedSetOf<String>()
+
+        /** One agent turn with typing signal; a throw becomes an honest failure. */
+        fun callAgent(agent: AgentPersona, prompt: String): Result<String> {
+            val system = agent.enrichedSystemPrompt(
+                profilePrompt = runCatching { promptEnricher(agent) }.getOrDefault("")
+            )
+            runCatching { onTyping(agent) }
+            ActivityBridge.publish(agent.id, "AGENT_THINKING", topicForPrompt.take(120), true)
+            val reply = runCatching { runner.reply(agent, system, prompt) }
+                .getOrElse { Result.failure(it) }
+            ActivityBridge.publish(
+                agent.id,
+                if (reply.isSuccess) "AGENT_MESSAGE" else "AGENT_UNAVAILABLE",
+                reply.exceptionOrNull()?.message ?: topicForPrompt.take(120),
+                false
+            )
+            runCatching { onTyping(null) }
+            return reply
+        }
+
+        /**
+         * Ask [agent] to speak in [round]; streams its message (or an honest
+         * failure note) via onMessage. Returns its directives, or null on failure.
+         */
+        fun speak(agent: AgentPersona, round: Int, labelPrefix: String = ""): AgentDirectives? {
+            val prompt = buildPrompt(
+                topicForPrompt, messages, agent, round, extraContext, maxRounds, discussion
+            )
+            val reply = callAgent(agent, prompt)
+            reply.onFailure { error ->
+                if (agent.id !in unavailable) unavailable += agent.id
+                systemNote(
+                    "${agent.displayName} (@${agent.handle}) لم يرد: " +
+                        (error.message ?: "خطأ غير معروف"),
+                    round
+                )
+            }
+            val raw = reply.getOrNull() ?: return null
+            val directives = DirectiveParser.parse(raw, agent.id, messages.map { it.id }.toSet())
+            val text = labelPrefix + directives.cleanText.take(limits.maxCharsPerMessage)
+            totalChars += text.length
+            agentMessagesThisRun++
+            spokeAgentIds += agent.id
+            val message = WorkshopMessage(
+                authorId = agent.id, text = text,
+                replyToId = directives.replyToId,
+                mentions = directives.tagHandles.mapNotNull { WorkshopAgents.byHandle(it)?.id },
+                round = round)
+            messages += message; onMessage(message)
+            // Apply the agent's reaction to the target message in place.
+            if (directives.reactToMessageId != null && directives.reactionEmoji != null) {
+                val targetIndex = messages.indexOfFirst { it.id == directives.reactToMessageId }
+                if (targetIndex >= 0) {
+                    val target = messages[targetIndex]
+                    val reaction = WorkshopReaction(agent.id, directives.reactionEmoji)
+                    if (reaction !in target.reactions) {
+                        messages[targetIndex] = target.copy(reactions = target.reactions + reaction)
+                        onMessage(messages[targetIndex])
+                    }
+                }
+            }
+            return directives
+        }
+
+        // One ready agent: never a fake discussion with itself.
+        if (participants.size == 1) {
+            val solo = participants.single()
+            if (discussion) {
+                systemNote(
+                    "النقاش الجماعي يحتاج وكيلين على الأقل بمفاتيح محفوظة، والجاهز الآن وكيل واحد فقط: " +
+                        "${solo.displayName} (@${solo.handle}). أعرض رأيه وحده موسوماً كرأي منفرد، " +
+                        "وليس نقاشاً جماعياً. أضف مفتاح مزود آخر من الإعدادات لنقاش فعلي بين الوكلاء."
+                )
+            }
+            if (shouldStop()) {
+                return WorkshopResult(
+                    messages, 0, "أوقفه المستخدم",
+                    participants.map { it.id }, unavailable, discussion = discussion
+                )
+            }
+            val directives = speak(
+                solo, round = 1,
+                labelPrefix = if (discussion) "🎙️ رأي منفرد (لا نقاش جماعي):\n" else ""
+            )
+            return WorkshopResult(
+                messages, roundsUsed = 1,
+                stoppedReason = when {
+                    directives == null -> "لا وكيل متاح (تحقق من المفاتيح)"
+                    discussion -> "وكيل واحد فقط — رأي منفرد"
+                    else -> "اكتمل الرد"
+                },
+                participants = participants.map { it.id },
+                unavailable = unavailable, discussion = discussion
+            )
+        }
+
+        val tagged = MentionParser.agentsIn(userText)
+            .filter { agent -> participants.any { it.id == agent.id } }
+        var queue: List<AgentPersona> =
+            if (discussion) participants else tagged.ifEmpty { participants }
         var roundsUsed = 0
         var stoppedReason = "اكتملت الجولات"
+        var stoppedByUser = false
+        var hitLimit = false
 
-        roundLoop@ for (round in 1..limits.maxRounds) {
+        roundLoop@ for (round in 1..maxRounds) {
             roundsUsed = round
+            val activeAtRoundStart = participants.filter { it.id !in unavailable }
             val nextQueue = linkedSetOf<AgentPersona>()
             var doneVotes = 0
             var spokeThisRound = 0
+            var failedThisRound = 0
             for (agent in queue) {
-                if (shouldStop()) { stoppedReason = "أوقفه المستخدم"; break@roundLoop }
-                if (messages.count { it.authorId != "user" && it.authorId != "system" } >= limits.maxMessages) {
-                    stoppedReason = "بلغ حد الرسائل (${limits.maxMessages})"; break@roundLoop
+                if (shouldStop()) {
+                    stoppedReason = "أوقفه المستخدم"; stoppedByUser = true; break@roundLoop
+                }
+                if (agentMessagesThisRun >= limits.maxMessages) {
+                    stoppedReason = "بلغ حد الرسائل (${limits.maxMessages})"
+                    hitLimit = true; break@roundLoop
                 }
                 if (totalChars >= limits.maxTotalChars) {
-                    stoppedReason = "بلغ حد الكلفة (${limits.maxTotalChars} حرفاً)"; break@roundLoop
+                    stoppedReason = "بلغ حد الكلفة (${limits.maxTotalChars} حرفاً)"
+                    hitLimit = true; break@roundLoop
                 }
-                val prompt = buildPrompt(topic, messages, agent, round, extraContext)
-                val system = agent.enrichedSystemPrompt(
-                    profilePrompt = runCatching { promptEnricher(agent) }.getOrDefault("")
-                )
-                ActivityBridge.publish(agent.id, "AGENT_THINKING", topic.take(120), true)
-                val reply = runner.reply(agent, system, prompt)
-                ActivityBridge.publish(
-                    agent.id,
-                    if (reply.isSuccess) "AGENT_MESSAGE" else "AGENT_UNAVAILABLE",
-                    reply.exceptionOrNull()?.message ?: topic.take(120),
-                    false
-                )
-                reply.onFailure { error ->
-                    if (agent.id !in unavailable) unavailable += agent.id
-                    val note = WorkshopMessage(
-                        authorId = "system",
-                        text = "${agent.displayName} (@${agent.handle}) لم يرد: ${error.message ?: "خطأ غير معروف"}",
-                        round = round)
-                    messages += note; onMessage(note)
+                val directives = speak(agent, round)
+                if (directives == null) {
+                    failedThisRound++
+                    continue
                 }
-                val raw = reply.getOrNull() ?: continue
-                val directives = DirectiveParser.parse(raw, agent.id, messages.map { it.id }.toSet())
-                val text = directives.cleanText.take(limits.maxCharsPerMessage)
-                totalChars += text.length
                 spokeThisRound++
                 if (directives.agreesDone) doneVotes++
-                val message = WorkshopMessage(
-                    authorId = agent.id, text = text,
-                    replyToId = directives.replyToId,
-                    mentions = directives.tagHandles.mapNotNull { WorkshopAgents.byHandle(it)?.id },
-                    round = round)
-                messages += message; onMessage(message)
-                // Apply the agent's reaction to the target message in place.
-                if (directives.reactToMessageId != null && directives.reactionEmoji != null) {
-                    val targetIndex = messages.indexOfFirst { it.id == directives.reactToMessageId }
-                    if (targetIndex >= 0) {
-                        val target = messages[targetIndex]
-                        val reaction = WorkshopReaction(agent.id, directives.reactionEmoji)
-                        if (reaction !in target.reactions) {
-                            messages[targetIndex] = target.copy(reactions = target.reactions + reaction)
-                            onMessage(messages[targetIndex])
-                        }
-                    }
+                if (!discussion) {
+                    // Legacy routing: an agent's tag pulls that colleague into
+                    // the next round. In a restricted discussion the tagged
+                    // set is already fixed, so tags never expand it.
+                    directives.tagHandles.mapNotNull { WorkshopAgents.byHandle(it) }
+                        .filter { taggedAgent -> participants.any { it.id == taggedAgent.id } }
+                        .forEach { nextQueue += it }
                 }
-                directives.tagHandles.mapNotNull { WorkshopAgents.byHandle(it) }
-                    .filter { taggedAgent -> participants.any { it.id == taggedAgent.id } }
-                    .forEach { nextQueue += it }
             }
-            if (spokeThisRound == 0) { stoppedReason = "لا وكيل متاح (تحقق من المفاتيح)"; break }
-            if (doneVotes >= spokeThisRound) { stoppedReason = "اتفق الوكلاء على الاكتمال"; break }
-            if (round == limits.maxRounds) { stoppedReason = "بلغ حد الجولات (${limits.maxRounds})"; break }
-            // Next round: tagged agents first, then everyone else for correction.
-            queue = (nextQueue + participants).distinctBy { it.id }
-                .filter { it.id !in unavailable }
-            if (queue.isEmpty()) { stoppedReason = "لا وكيل متاح (تحقق من المفاتيح)"; break }
+            if (spokeThisRound == 0) {
+                stoppedReason = "لا وكيل متاح (تحقق من المفاتيح)"; break
+            }
+            val consensus = if (discussion) {
+                // Real consensus only: at least two rounds of actual debate,
+                // every active participant spoke this round, nobody failed,
+                // and all of them voted done.
+                round >= 2 && failedThisRound == 0 &&
+                    spokeThisRound == activeAtRoundStart.size &&
+                    doneVotes == spokeThisRound
+            } else {
+                doneVotes >= spokeThisRound
+            }
+            if (consensus) { stoppedReason = "اتفق الوكلاء على الاكتمال"; break }
+            if (round == maxRounds) {
+                stoppedReason = "بلغ حد الجولات ($maxRounds)"; break
+            }
+            // Next round: speaking order rotates so the same agent does not
+            // always open; legacy mode puts agent-tagged colleagues first.
+            val rotated = rotate(participants.filter { it.id !in unavailable }, round)
+            queue = if (discussion) rotated
+            else (nextQueue + rotated).distinctBy { it.id }.filter { it.id !in unavailable }
+            if (queue.isEmpty()) {
+                stoppedReason = "لا وكيل متاح (تحقق من المفاتيح)"; break
+            }
         }
-        return WorkshopResult(messages, roundsUsed, stoppedReason,
-            participants.map { it.id }, unavailable)
+
+        // Coordinator summary closes a real discussion: first ready agent
+        // that actually spoke summarises agreed / disagreed / next step.
+        var summary: WorkshopMessage? = null
+        if (discussion && !stoppedByUser && !hitLimit && spokeAgentIds.size >= 2 &&
+            !shouldStop()
+        ) {
+            val coordinator = participants.firstOrNull { it.id in spokeAgentIds }
+            if (coordinator != null) {
+                val reply = callAgent(
+                    coordinator,
+                    buildSummaryPrompt(topicForPrompt, messages, coordinator)
+                )
+                val raw = reply.getOrNull()
+                if (raw != null) {
+                    val clean = DirectiveParser.parse(
+                        raw, coordinator.id, messages.map { it.id }.toSet()
+                    ).cleanText.take(limits.maxCharsPerMessage)
+                    summary = WorkshopMessage(
+                        authorId = coordinator.id,
+                        text = "🧭 خلاصة المنسّق (${coordinator.displayName} @${coordinator.handle}):\n$clean",
+                        round = roundsUsed
+                    )
+                    messages += summary; onMessage(summary)
+                } else {
+                    systemNote(
+                        "تعذّرت خلاصة المنسّق (${coordinator.displayName}): " +
+                            (reply.exceptionOrNull()?.message ?: "خطأ غير معروف"),
+                        roundsUsed
+                    )
+                }
+            }
+        }
+
+        return WorkshopResult(
+            messages, roundsUsed, stoppedReason,
+            participants.map { it.id }, unavailable,
+            summary = summary, discussion = discussion
+        )
     }
 
-    private fun buildPrompt(topic: String, messages: List<WorkshopMessage>,
-                            agent: AgentPersona, round: Int, extraContext: String): String = buildString {
+    private fun <T> rotate(list: List<T>, by: Int): List<T> {
+        if (list.size < 2) return list
+        val shift = ((by % list.size) + list.size) % list.size
+        return list.drop(shift) + list.take(shift)
+    }
+
+    private fun buildSummaryPrompt(
+        topic: String, messages: List<WorkshopMessage>, coordinator: AgentPersona
+    ): String = buildString {
+        appendLine("انتهى نقاش الوكلاء حول: $topic")
+        appendLine("أنت المنسّق (${coordinator.displayName} @${coordinator.handle})، لخّص النقاش لآرام بصدق:")
+        appendLine("١) ما اتفق عليه الوكلاء فعلاً. ٢) ما اختلفوا فيه، مع نسبة كل رأي لصاحبه. ٣) الخطوة التالية المقترحة.")
+        appendLine("لا تختلق إجماعاً لم يحدث، ولا تضف رأياً جديداً لم يُقل في النقاش.")
+        appendLine("سجل النقاش:")
+        messages.takeLast(40).forEach { message ->
+            val author = when (message.authorId) {
+                "user" -> "آرام (المستخدم)"
+                "system" -> "النظام"
+                else -> message.agent?.let { "${it.displayName} (@${it.handle})" }
+                    ?: message.authorId
+            }
+            appendLine("$author: ${message.text.take(2_000)}")
+        }
+    }
+
+    private fun buildPrompt(
+        topic: String, messages: List<WorkshopMessage>,
+        agent: AgentPersona, round: Int, extraContext: String,
+        totalRounds: Int, discussion: Boolean
+    ): String = buildString {
         appendLine("موضوع النقاش: $topic")
-        appendLine("الجولة $round من ${limits.maxRounds}. أنت ${agent.displayName} (@${agent.handle}).")
+        appendLine("الجولة $round من $totalRounds. أنت ${agent.displayName} (@${agent.handle}).")
         if (extraContext.isNotBlank()) appendLine(extraContext)
         appendLine("سجل النقاش (المعرّفات بين قوسين للرد/التفاعل):")
         messages.takeLast(30).forEach { message ->
@@ -414,7 +877,21 @@ class WorkshopEngine(
                 })
             }
         }
-        appendLine("ردّ بمساهمة حقيقية: صحّح أي خطأ منطقي عند زملائك بالدليل، وأضف ما ينقص، ولا تكرر ما قيل.")
+        if (discussion && round == 1) {
+            appendLine(
+                "هذه جولة الافتتاح: اعرض موقفك من الموضوع بدليل محدد من تخصصك، " +
+                    "وردّ على ما قاله من سبقك في هذه الجولة إن وُجد. لا تحسم النقاش وحدك؛ سترد على زملائك في الجولات التالية."
+            )
+        } else if (discussion) {
+            appendLine(
+                "هذه جولة ردّ وتصحيح: اقرأ ما قاله زملاؤك وردّ عليهم بالاسم — وافق أو اعترض بالدليل، " +
+                    "صحّح أي خطأ منطقي أو تقني عندهم، وأضف ما ينقص. إن أقنعك أحدهم غيّر موقفك وقل ذلك صراحة. " +
+                    "لا تكرر موقفك السابق دون تطوير."
+            )
+            appendLine("لا تضع done=true إلا إن اتفقتم فعلاً ولم يبقَ خلاف جوهري.")
+        } else {
+            appendLine("ردّ بمساهمة حقيقية: صحّح أي خطأ منطقي عند زملائك بالدليل، وأضف ما ينقص، ولا تكرر ما قيل.")
+        }
         appendLine(DirectiveParser.specForPrompt())
     }
 }

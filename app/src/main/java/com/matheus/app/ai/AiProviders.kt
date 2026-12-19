@@ -24,7 +24,9 @@ enum class AiProvider(
     val protocol: AiProtocol = AiProtocol.OPENAI_COMPATIBLE
 ) {
     GEMINI("Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-3.5-flash-lite", true, AiProtocol.GEMINI_NATIVE),
-    GROQ("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+    // Groq أوقف llama-3.3-70b-versatile وllama-3.1-8b-instant في 2026-08-16
+    // (console.groq.com/docs/deprecations) والبديل الرسمي openai/gpt-oss-120b.
+    GROQ("Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
     OPENAI("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
     ANTHROPIC("Anthropic Claude", "https://api.anthropic.com/v1", "claude-sonnet-4-5", false, AiProtocol.ANTHROPIC_NATIVE),
     DEEPSEEK("DeepSeek", "https://api.deepseek.com", "deepseek-chat"),
@@ -39,44 +41,133 @@ enum class AiProvider(
 /** نماذج بديلة تُجرَّب تلقائياً عند 404 (نموذج غير متاح لحساب المستخدم). */
 val AiProvider.fallbackModels: List<String> get() = when (this) {
     AiProvider.GEMINI -> listOf("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.0-flash")
-    AiProvider.GROQ -> listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant")
+    AiProvider.GROQ -> listOf("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
     AiProvider.OPENAI -> listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini")
     AiProvider.ANTHROPIC -> listOf("claude-sonnet-4-5", "claude-haiku-4-5", "claude-3-5-haiku-latest")
     AiProvider.DEEPSEEK -> listOf("deepseek-chat", "deepseek-reasoner")
     AiProvider.XAI -> listOf("grok-4", "grok-3", "grok-3-mini")
     AiProvider.MISTRAL -> listOf("mistral-large-latest", "mistral-medium-latest", "mistral-small-latest")
     AiProvider.TOGETHER -> listOf("meta-llama/Llama-3.3-70B-Instruct-Turbo", "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo")
-    AiProvider.NVIDIA_NIM -> listOf("meta/llama-3.3-70b-instruct", "meta/llama-3.1-8b-instruct")
-    AiProvider.OPENROUTER -> listOf("openai/gpt-4o-mini", "meta-llama/llama-3.3-70b-instruct")
-    AiProvider.SAMBANOVA -> listOf("gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct")
+    // NVIDIA: كلها مدرجة في docs.api.nvidia.com/nim/reference/llm-apis.
+    AiProvider.NVIDIA_NIM -> listOf("meta/llama-3.3-70b-instruct", "openai/gpt-oss-120b", "meta/llama-3.1-70b-instruct", "meta/llama-3.1-8b-instruct")
+    AiProvider.OPENROUTER -> listOf("openai/gpt-4o-mini", "meta-llama/llama-3.3-70b-instruct", "openrouter/auto")
+    // SambaCloud أوقف Meta-Llama-3.3-70B-Instruct في 2026-11-17؛ النماذج الحالية
+    // الأربعة (docs.sambanova.ai): gpt-oss-120b وMiniMax-M3.1-Flash وGLM-5.3 وgemma-4-31B-it.
+    AiProvider.SAMBANOVA -> listOf("gpt-oss-120b", "MiniMax-M3.1-Flash", "GLM-5.3", "gemma-4-31B-it")
 }
 
-/** استبدال النماذج المعروفة بأنها لم تعد متاحة، وتطبيع بادئة models/. */
+/**
+ * استبدال النماذج المعروفة بأنها لم تعد متاحة لدى مزودها (ترحيل المحفوظ القديم
+ * إلى الافتراضي الحالي بدل 404 كل مرة)، وتطبيع بادئة models/.
+ * المفاتيح بأحرف صغيرة والمقارنة غير حساسة لحالة الأحرف.
+ */
 object AiModelResolver {
     private val deprecated = mapOf(
-        AiProvider.GEMINI to setOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash", "gemini-1.5-pro", "gemini-pro")
+        AiProvider.GEMINI to setOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash", "gemini-1.5-pro", "gemini-pro"),
+        // أُوقفت رسمياً 2026-08-16 (والباقي قبلها) — console.groq.com/docs/deprecations
+        AiProvider.GROQ to setOf(
+            "llama-3.3-70b-versatile", "llama-3.1-8b-instant", "llama-3.1-70b-versatile",
+            "llama3-70b-8192", "llama3-8b-8192", "mixtral-8x7b-32768", "gemma2-9b-it",
+            "deepseek-r1-distill-llama-70b", "qwen/qwen3-32b",
+            "meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct",
+            "moonshotai/kimi-k2-instruct-0905", "groq/compound", "groq/compound-mini"
+        ),
+        // أُوقفت على SambaCloud (410 model_deprecated) — docs.sambanova.ai/docs/en/models/deprecations
+        AiProvider.SAMBANOVA to setOf(
+            "meta-llama-3.3-70b-instruct", "meta-llama-3.1-8b-instruct", "meta-llama-3.1-70b-instruct",
+            "meta-llama-3.1-405b-instruct", "deepseek-r1-0528", "deepseek-r1-distill-llama-70b",
+            "deepseek-v3-0324", "deepseek-v3.1", "deepseek-v3.2",
+            "minimax-m2.5", "minimax-m2.7", "minimax-m3", "llama-4-maverick-17b-128e-instruct"
+        )
     )
+
+    fun isDeprecated(provider: AiProvider, saved: String?): Boolean {
+        val clean = saved?.trim()?.removePrefix("models/")?.takeIf(String::isNotBlank) ?: return false
+        return clean.lowercase() in deprecated[provider].orEmpty()
+    }
+
     fun resolve(provider: AiProvider, saved: String?): String {
         val clean = saved?.trim()?.removePrefix("models/")?.takeIf(String::isNotBlank) ?: return provider.defaultModel
         return if (clean.lowercase() in deprecated[provider].orEmpty()) provider.defaultModel else clean
     }
+
+    /** إبلاغ عربي عند ترحيل نموذج محفوظ مُوقف، أو null إن لم يحدث ترحيل. */
+    fun migrationNotice(provider: AiProvider, saved: String?): String? =
+        if (isDeprecated(provider, saved))
+            "النموذج المحفوظ «${saved!!.trim()}» أوقفه ${provider.title} ولم يعد متاحاً؛ استُبدل تلقائياً بـ«${provider.defaultModel}»."
+        else null
+
     /** ترتيب المحاولة: النموذج المحلول ثم البدائل دون تكرار. */
     fun attemptOrder(provider: AiProvider, saved: String?): List<String> =
         (listOf(resolve(provider, saved)) + provider.fallbackModels).distinct()
 }
 
-/** رسالة عربية قصيرة بدل JSON الخام من المزود. */
-fun arabicProviderError(provider: AiProvider, code: Int): String = when (code) {
-    400 -> "طلب غير صالح إلى ${provider.title} (400)؛ تحقق من النموذج المختار في الإعدادات."
-    401, 403 -> "مفتاح ${provider.title} مرفوض ($code)؛ تحقق من المفتاح المحفوظ في الإعدادات."
-    404 -> "النموذج غير متاح لدى ${provider.title} (404)؛ جرّبت البدائل المتاحة ولم تنجح، غيّر النموذج من الإعدادات."
-    429 -> "تجاوزت حد طلبات ${provider.title} (429)؛ انتظر قليلاً ثم أعد المحاولة."
-    in 500..599 -> "خادم ${provider.title} غير متاح مؤقتاً ($code)؛ أعد المحاولة لاحقاً."
-    else -> "تعذّر الاتصال بـ${provider.title} (HTTP $code)."
+/** تصنيف خطأ المزود لتمييز المفتاح الخاطئ من النموذج غير الموجود من حد المعدل. */
+enum class ProviderErrorKind { INVALID_KEY, MODEL_NOT_FOUND, RATE_LIMITED, INSUFFICIENT_CREDIT, BAD_REQUEST, SERVER, NETWORK, UNKNOWN }
+
+/**
+ * تصنيف من رمز HTTP ونص الخطأ معاً: بعض المزودين يردّون على النموذج المُوقف
+ * بـ410 (SambaNova: model_deprecated) أو 503 أو 400 أو 403 (Groq: نموذج محظور
+ * بصلاحيات المؤسسة/المشروع) لا 404 فقط، وكلها تستحق تجربة النموذج البديل.
+ */
+fun classifyProviderError(code: Int, body: String = ""): ProviderErrorKind {
+    val text = body.lowercase()
+    val modelGone = listOf(
+        "model_deprecated", "model not found", "model_not_found", "no such model",
+        "does not exist", "not available", "currently not available", "unknown model",
+        "invalid model", "blocked at the organization", "blocked at the project",
+        "model is blocked", "not supported for this", "decommissioned", "deprecated"
+    ).any { it in text }
+    return when {
+        code == 401 -> ProviderErrorKind.INVALID_KEY
+        code == 403 && modelGone -> ProviderErrorKind.MODEL_NOT_FOUND
+        code == 403 -> ProviderErrorKind.INVALID_KEY
+        code == 404 || code == 410 -> ProviderErrorKind.MODEL_NOT_FOUND
+        code == 429 -> ProviderErrorKind.RATE_LIMITED
+        code == 402 -> ProviderErrorKind.INSUFFICIENT_CREDIT
+        code == 400 && modelGone -> ProviderErrorKind.MODEL_NOT_FOUND
+        code == 400 -> ProviderErrorKind.BAD_REQUEST
+        code in 500..599 && modelGone -> ProviderErrorKind.MODEL_NOT_FOUND
+        code in 500..599 -> ProviderErrorKind.SERVER
+        else -> ProviderErrorKind.UNKNOWN
+    }
 }
 
+/** رسالة عربية قصيرة مميزة لكل نوع خطأ بدل JSON الخام من المزود. */
+fun arabicProviderError(provider: AiProvider, code: Int, body: String = "", model: String? = null): String {
+    val modelPart = if (model.isNullOrBlank()) "" else " «$model»"
+    return when (classifyProviderError(code, body)) {
+        ProviderErrorKind.INVALID_KEY ->
+            "مفتاح ${provider.title} مرفوض ($code): المفتاح خاطئ أو بلا صلاحية؛ تحقق من المفتاح المحفوظ في الإعدادات."
+        ProviderErrorKind.MODEL_NOT_FOUND ->
+            "النموذج$modelPart غير موجود أو أُوقف لدى ${provider.title} ($code)؛ غيّر النموذج من الإعدادات أو اختبر الاتصال ليُختار بديل صالح."
+        ProviderErrorKind.RATE_LIMITED ->
+            "تجاوزت حد طلبات ${provider.title} (429)؛ انتظر قليلاً ثم أعد المحاولة."
+        ProviderErrorKind.INSUFFICIENT_CREDIT ->
+            "رصيد ${provider.title} غير كافٍ (402)؛ اشحن الرصيد أو بدّل المزود من الإعدادات."
+        ProviderErrorKind.BAD_REQUEST ->
+            "طلب غير صالح إلى ${provider.title} (400)؛ تحقق من النموذج$modelPart المختار في الإعدادات."
+        ProviderErrorKind.SERVER ->
+            "خادم ${provider.title} غير متاح مؤقتاً ($code)؛ أعد المحاولة لاحقاً."
+        else -> "تعذّر الاتصال بـ${provider.title} (HTTP $code)."
+    }
+}
+
+/** رسالة خطأ الشبكة (لا ردّ من الخادم أصلاً). */
+fun arabicNetworkError(provider: AiProvider, detail: String? = null): String =
+    "تعذّر الوصول إلى ${provider.title} عبر الشبكة${if (detail.isNullOrBlank()) "" else " ($detail)"}؛ تحقق من اتصال الإنترنت ثم أعد المحاولة."
+
 data class ProviderConfig(val provider: AiProvider, val model: String, val keyId: String = "default", val enabled: Boolean = true)
-data class ProviderConnection(val ok: Boolean, val message: String, val models: List<String> = emptyList())
+
+/**
+ * نتيجة اختبار اتصال حقيقي (طلب completion صغير فعلي، لا مجرد وجود مفتاح).
+ * [modelUsed] النموذج الذي ردّ فعلاً (قد يكون بديلاً عند 404 المطلوب)،
+ * و[errorKind] تصنيف الفشل عند عدم النجاح.
+ */
+data class ProviderConnection(
+    val ok: Boolean, val message: String, val models: List<String> = emptyList(),
+    val modelUsed: String? = null, val errorKind: ProviderErrorKind? = null, val httpCode: Int? = null
+)
 data class AiReply(val provider: AiProvider?, val model: String?, val text: String, val groundedEvidenceIds: List<String>, val warning: String? = null)
 
 /** One chat turn for [AiProviderClient.completeChat]; role is "user" or "assistant". */
@@ -115,6 +206,128 @@ object DefaultAiHttpTransport : AiHttpTransport {
 /** رسالة غياب المفتاح الموحّدة: الوكيل لا يختلق رداً ولا ينهار. */
 fun missingKeyMessage(provider: AiProvider): String =
     "لا يوجد مفتاح محفوظ لمزود ${provider.title}؛ أضفه من الإعدادات ← مزودو AI ثم أعد المحاولة."
+
+/**
+ * حالة جاهزية مزود. «جاهز» تعني فقط نجاح اختبار اتصال فعلي محفوظ لنفس
+ * المفتاح والنموذج الحاليين؛ وجود مفتاح وحده = [SAVED_UNTESTED].
+ * أي تغيير للمفتاح (بصمته) أو النموذج يعيد الحالة إلى [SAVED_UNTESTED].
+ *
+ * واجهة لشاشة الورشة وغيرها دون تعديلها هنا:
+ * `ProviderReadinessStore(context).readiness(provider, model, keyId, ApiKeyVault(context))`
+ * ثم `.isReady` و`.arabicLabel()`.
+ */
+enum class ProviderReadinessState { NO_KEY, KEY_UNREADABLE, SAVED_UNTESTED, READY, TEST_FAILED }
+
+data class ProviderTestRecord(
+    val ok: Boolean, val requestedModel: String, val modelUsed: String?,
+    val keyFingerprint: String, val testedAtMillis: Long,
+    val message: String, val errorKind: ProviderErrorKind? = null
+)
+
+data class ProviderReadiness(
+    val state: ProviderReadinessState, val provider: AiProvider,
+    val model: String, val keyId: String,
+    val testedAtMillis: Long? = null, val testedModel: String? = null, val message: String = ""
+) {
+    val isReady: Boolean get() = state == ProviderReadinessState.READY
+    fun arabicLabel(): String = when (state) {
+        ProviderReadinessState.NO_KEY -> "لا يوجد مفتاح محفوظ"
+        ProviderReadinessState.KEY_UNREADABLE -> "مفتاح محفوظ لكن تعذّر فك تشفيره"
+        ProviderReadinessState.SAVED_UNTESTED -> "مفتاح محفوظ لم يُختبر — اضغط «اختبار الاتصال»"
+        ProviderReadinessState.READY ->
+            "جاهز ✓ اختُبر فعلياً بنموذج ${testedModel ?: model}" +
+                if (testedAtMillis != null) " في ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(testedAtMillis))}" else ""
+        ProviderReadinessState.TEST_FAILED ->
+            "فشل آخر اختبار اتصال${if (message.isBlank()) "" else ": $message"}"
+    }
+}
+
+/** بصمة غير كاشفة للمفتاح لربط نتيجة الاختبار بالمفتاح الحالي دون حفظه. */
+fun apiKeyFingerprint(key: String?): String? = key?.trim()?.takeIf(String::isNotBlank)?.let { value ->
+    java.security.MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }.take(24)
+}
+
+/** منطق الجاهزية النقي (قابل لاختبار الوحدة دون Android). */
+object ProviderReadinessLogic {
+    fun evaluate(
+        provider: AiProvider, model: String, keyId: String,
+        keyState: ApiKeyVault.KeyState, currentKeyFingerprint: String?,
+        record: ProviderTestRecord?
+    ): ProviderReadiness {
+        val resolvedModel = AiModelResolver.resolve(provider, model)
+        fun readiness(state: ProviderReadinessState, message: String = "") =
+            ProviderReadiness(state, provider, resolvedModel, keyId, record?.testedAtMillis, record?.modelUsed, message)
+        return when {
+            keyState == ApiKeyVault.KeyState.MISSING ->
+                ProviderReadiness(ProviderReadinessState.NO_KEY, provider, resolvedModel, keyId)
+            keyState == ApiKeyVault.KeyState.UNREADABLE ->
+                ProviderReadiness(ProviderReadinessState.KEY_UNREADABLE, provider, resolvedModel, keyId)
+            // لا اختبار محفوظ، أو تغيّر المفتاح/النموذج منذ الاختبار: لم يُختبر الحالي.
+            record == null || currentKeyFingerprint == null ||
+                record.keyFingerprint != currentKeyFingerprint ||
+                // النجاح ببديل يغطي النموذج المطلوب والبديل المحفوظ مكانه معاً.
+                (AiModelResolver.resolve(provider, record.requestedModel) != resolvedModel &&
+                    record.modelUsed != resolvedModel) ->
+                readiness(ProviderReadinessState.SAVED_UNTESTED)
+            record.ok -> readiness(ProviderReadinessState.READY, record.message)
+            else -> readiness(ProviderReadinessState.TEST_FAILED, record.message)
+        }
+    }
+}
+
+/** حفظ نتائج اختبار الاتصال الفعلي لكل مزود/معرّف مفتاح (دون أي مفتاح نفسه). */
+class ProviderReadinessStore(context: Context) {
+    private val prefs = context.getSharedPreferences("matheux_provider_readiness", Context.MODE_PRIVATE)
+
+    private fun slot(provider: AiProvider, keyId: String) = "${provider.name}:${keyId.ifBlank { "default" }}"
+
+    fun record(config: ProviderConfig, key: String?, result: ProviderConnection, testedAtMillis: Long = System.currentTimeMillis()) {
+        val fingerprint = apiKeyFingerprint(key) ?: return
+        val value = JSONObject()
+            .put("ok", result.ok)
+            .put("requestedModel", AiModelResolver.resolve(config.provider, config.model))
+            .put("modelUsed", result.modelUsed ?: "")
+            .put("keyFingerprint", fingerprint)
+            .put("testedAtMillis", testedAtMillis)
+            .put("message", result.message.take(500))
+            .put("errorKind", result.errorKind?.name ?: "")
+            .toString()
+        prefs.edit().putString(slot(config.provider, config.keyId), value).commit()
+    }
+
+    fun lastRecord(provider: AiProvider, keyId: String = "default"): ProviderTestRecord? =
+        prefs.getString(slot(provider, keyId), null)?.let { raw ->
+            runCatching {
+                val json = JSONObject(raw)
+                ProviderTestRecord(
+                    ok = json.optBoolean("ok"),
+                    requestedModel = json.optString("requestedModel"),
+                    modelUsed = json.optString("modelUsed").takeIf(String::isNotBlank),
+                    keyFingerprint = json.optString("keyFingerprint"),
+                    testedAtMillis = json.optLong("testedAtMillis"),
+                    message = json.optString("message"),
+                    errorKind = runCatching { ProviderErrorKind.valueOf(json.optString("errorKind")) }.getOrNull()
+                )
+            }.getOrNull()
+        }
+
+    fun clear(provider: AiProvider, keyId: String = "default") {
+        prefs.edit().remove(slot(provider, keyId)).commit()
+    }
+
+    /** حالة الجاهزية الحالية؛ هذه هي الواجهة التي تستعملها الإعدادات والورشة. */
+    fun readiness(provider: AiProvider, model: String, keyId: String, vault: ApiKeyVault): ProviderReadiness {
+        val id = keyId.ifBlank { "default" }
+        return ProviderReadinessLogic.evaluate(
+            provider, model, id,
+            runCatching { vault.state(provider, id) }.getOrDefault(ApiKeyVault.KeyState.UNREADABLE),
+            apiKeyFingerprint(runCatching { vault.get(provider, id) }.getOrNull()),
+            lastRecord(provider, id)
+        )
+    }
+}
 
 class ApiKeyVault(context: Context) : ApiKeySource {
     private val prefs = context.getSharedPreferences("matheux_provider_keys", Context.MODE_PRIVATE)
@@ -175,17 +388,61 @@ class AiProviderClient(
     /** True when a usable key is saved for this config; never exposes the key. */
     fun hasKey(config: ProviderConfig): Boolean = !vault.get(config.provider, config.keyId).isNullOrBlank()
 
-    fun test(config: ProviderConfig): ProviderConnection = runCatching {
+    /**
+     * اختبار اتصال حقيقي: طلب completion صغير فعلي بالنموذج المختار، لا GET
+     * /models (عند OpenRouter عام بلا مفتاح أصلاً، ولا يثبت صلاحية النموذج).
+     * عند نموذج غير موجود/مُوقف تُجرَّب البدائل بالترتيب ويُبلَّغ عن البديل الناجح.
+     */
+    fun test(config: ProviderConfig): ProviderConnection {
         val key = vault.get(config.provider, config.keyId)?.takeIf(String::isNotBlank)
-            ?: return ProviderConnection(false, missingKeyMessage(config.provider))
-        val url = when (config.provider.protocol) {
-            AiProtocol.GEMINI_NATIVE -> "${config.provider.baseUrl}/models?key=${enc(key)}"
-            else -> "${config.provider.baseUrl}/models"
+            ?: return ProviderConnection(false, missingKeyMessage(config.provider), errorKind = ProviderErrorKind.INVALID_KEY)
+        val requested = AiModelResolver.resolve(config.provider, config.model)
+        val tried = mutableListOf<String>()
+        var lastFailure: ProviderConnection? = null
+        for (model in AiModelResolver.attemptOrder(config.provider, config.model)) {
+            tried += model
+            val response = try {
+                val (url, body) = buildRequest(
+                    config.provider, model, key,
+                    "أنت مساعد اختبار اتصال. رد بكلمة واحدة فقط.",
+                    listOf(AiChatMessage("user", "قل: تم")), maxTokens = TEST_MAX_TOKENS
+                )
+                transport.execute("POST", url, authHeaders(config.provider, key), body)
+            } catch (error: java.io.IOException) {
+                return ProviderConnection(false, arabicNetworkError(config.provider, error.message),
+                    errorKind = ProviderErrorKind.NETWORK)
+            } catch (error: Exception) {
+                return ProviderConnection(false, arabicNetworkError(config.provider, error.message ?: error.javaClass.simpleName),
+                    errorKind = ProviderErrorKind.NETWORK)
+            }
+            if (response.code in 200..299) {
+                val notice = when {
+                    model != requested ->
+                        " النموذج المطلوب «$requested» غير متاح لدى ${config.provider.title}، فاستُخدم البديل «$model» وسيُحفظ مكانه."
+                    AiModelResolver.isDeprecated(config.provider, config.model) ->
+                        " ${AiModelResolver.migrationNotice(config.provider, config.model)}"
+                    else -> ""
+                }
+                return ProviderConnection(
+                    true,
+                    "✓ الاتصال ناجح فعلياً: ردّ نموذج ${config.provider.title} «$model» على طلب اختبار حقيقي.$notice",
+                    models = listOf(model), modelUsed = model, httpCode = response.code
+                )
+            }
+            val kind = classifyProviderError(response.code, response.body)
+            lastFailure = ProviderConnection(
+                false, arabicProviderError(config.provider, response.code, response.body, model),
+                errorKind = kind, httpCode = response.code
+            )
+            // المفتاح الخاطئ وحدّ المعدل والخادم لا يصلحها تبديل النموذج.
+            if (kind != ProviderErrorKind.MODEL_NOT_FOUND) return lastFailure
         }
-        val response = transport.execute("GET", url, authHeaders(config.provider, key), null)
-        if (response.code !in 200..299) ProviderConnection(false, arabicProviderError(config.provider, response.code))
-        else ProviderConnection(true, "الاتصال ناجح؛ تم التحقق من endpoint", parseModels(response.body))
-    }.getOrElse { ProviderConnection(false, "فشل الاتصال: ${it.message ?: it.javaClass.simpleName}") }
+        val base = lastFailure ?: ProviderConnection(false,
+            arabicProviderError(config.provider, 404, model = requested),
+            errorKind = ProviderErrorKind.MODEL_NOT_FOUND, httpCode = 404)
+        return base.copy(message = base.message +
+            " جرّبت أيضاً البدائل (${tried.joinToString("، ")}) وكلها غير متاحة لحسابك.")
+    }
 
     fun complete(config: ProviderConfig, system: String, user: String, onModelUsed: (String) -> Unit = {}): Result<String> =
         completeChat(config, system, listOf(AiChatMessage("user", user)), onModelUsed)
@@ -203,16 +460,29 @@ class AiProviderClient(
         require(messages.isNotEmpty() && messages.any { it.role == "user" }) { "لا توجد رسالة مستخدم" }
         val key = vault.get(config.provider, config.keyId)?.takeIf(String::isNotBlank)
             ?: error(missingKeyMessage(config.provider))
-        var lastCode = 0
+        val tried = mutableListOf<String>()
+        var lastModelError: String? = null
         for (model in AiModelResolver.attemptOrder(config.provider, config.model)) {
+            tried += model
             val combined = StringBuilder()
             var turns = messages
-            var modelFailed404 = false
+            var modelUnavailable = false
             for (round in 0 until MAX_CONTINUATION_ROUNDS) {
                 val (url, body) = buildRequest(config.provider, model, key, system, turns)
-                val response = transport.execute("POST", url, authHeaders(config.provider, key), body)
-                if (response.code == 404 && combined.isEmpty()) { lastCode = 404; modelFailed404 = true; break }
-                require(response.code in 200..299) { arabicProviderError(config.provider, response.code) }
+                val response = try {
+                    transport.execute("POST", url, authHeaders(config.provider, key), body)
+                } catch (error: java.io.IOException) {
+                    error(arabicNetworkError(config.provider, error.message))
+                }
+                if (response.code !in 200..299) {
+                    // نموذج غير موجود/مُوقف (404/410/…) قبل أي نص: جرّب البديل التالي فعلياً.
+                    if (combined.isEmpty() &&
+                        classifyProviderError(response.code, response.body) == ProviderErrorKind.MODEL_NOT_FOUND) {
+                        lastModelError = arabicProviderError(config.provider, response.code, response.body, model)
+                        modelUnavailable = true; break
+                    }
+                    error(arabicProviderError(config.provider, response.code, response.body, model))
+                }
                 val (text, truncated) = parseReply(config.provider, response.body)
                 if (text.isBlank() && combined.isEmpty()) error("استجابة ${config.provider.title} بلا نص")
                 combined.append(text)
@@ -220,14 +490,17 @@ class AiProviderClient(
                 turns = messages + AiChatMessage("assistant", combined.toString()) +
                     AiChatMessage("user", "[تابِع إجابتك السابقة من حيث توقفت تماماً دون إعادة أي جزء ودون مقدمة جديدة.]")
             }
-            if (modelFailed404) continue
+            if (modelUnavailable) continue
             if (combined.isNotBlank()) { onModelUsed(model); return@runCatching combined.toString() }
         }
-        error(arabicProviderError(config.provider, if (lastCode == 404) 404 else 0))
+        error((lastModelError ?: arabicProviderError(config.provider, 404, model = tried.firstOrNull())) +
+            " جرّبت البدائل (${tried.joinToString("، ")}) وكلها غير متاحة لحسابك؛ اختبر الاتصال من الإعدادات.")
     }
 
     companion object {
         const val MAX_OUTPUT_TOKENS = 8_192
+        /** سقف اختبار الاتصال: صغير لكن يكفي نماذج الاستدلال (gpt-oss) لتردّ نصاً. */
+        const val TEST_MAX_TOKENS = 256
         const val MAX_CONTINUATION_ROUNDS = 6
         const val ANTHROPIC_VERSION = "2023-06-01"
 
@@ -247,7 +520,8 @@ class AiProviderClient(
         /** (url, jsonBody) for one completion attempt; pure and unit-testable. */
         fun buildRequest(
             provider: AiProvider, model: String, key: String,
-            system: String, messages: List<AiChatMessage>
+            system: String, messages: List<AiChatMessage>,
+            maxTokens: Int = MAX_OUTPUT_TOKENS
         ): Pair<String, String> = when (provider.protocol) {
             AiProtocol.GEMINI_NATIVE -> {
                 val contents = JSONArray()
@@ -259,7 +533,7 @@ class AiProviderClient(
                 val body = JSONObject().apply {
                     put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
                     put("contents", contents)
-                    put("generationConfig", JSONObject().put("temperature", 0.4).put("maxOutputTokens", MAX_OUTPUT_TOKENS))
+                    put("generationConfig", JSONObject().put("temperature", 0.4).put("maxOutputTokens", maxTokens))
                 }.toString()
                 "${provider.baseUrl}/models/$model:generateContent?key=${enc(key)}" to body
             }
@@ -272,7 +546,7 @@ class AiProviderClient(
                     turns.put(JSONObject().put("role", message.role).put("content", message.content))
                 }
                 val body = JSONObject().apply {
-                    put("model", model); put("max_tokens", MAX_OUTPUT_TOKENS); put("temperature", 0.4)
+                    put("model", model); put("max_tokens", maxTokens); put("temperature", 0.4)
                     put("system", system); put("messages", turns)
                 }.toString()
                 "${provider.baseUrl}/messages" to body
@@ -283,7 +557,7 @@ class AiProviderClient(
                     turns.put(JSONObject().put("role", message.role).put("content", message.content))
                 }
                 val body = JSONObject().apply {
-                    put("model", model); put("temperature", 0.4); put("max_tokens", MAX_OUTPUT_TOKENS)
+                    put("model", model); put("temperature", 0.4); put("max_tokens", maxTokens)
                     put("messages", turns)
                 }.toString()
                 "${provider.baseUrl}/chat/completions" to body
@@ -311,7 +585,12 @@ class AiProviderClient(
                 }
                 AiProtocol.OPENAI_COMPATIBLE -> {
                     val choice = json.optJSONArray("choices")?.optJSONObject(0)
-                    val content = choice?.optJSONObject("message")?.optString("content").orEmpty()
+                    val message = choice?.optJSONObject("message")
+                    // نماذج الاستدلال قد تضع النص في reasoning_content عند فراغ content.
+                    val content = message?.optString("content").orEmpty().ifBlank {
+                        message?.optString("reasoning_content").orEmpty()
+                            .ifBlank { message?.optString("reasoning").orEmpty() }
+                    }
                     content to (choice?.optString("finish_reason") == "length")
                 }
             }

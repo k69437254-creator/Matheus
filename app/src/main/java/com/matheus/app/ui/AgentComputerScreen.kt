@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -103,6 +102,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.LayoutDirection
@@ -431,17 +431,22 @@ private fun acFieldColors() = OutlinedTextFieldDefaults.colors(
 // ═════════════════════════════════════════════════════════════════════
 
 /**
- * Live agent-status strip for the top of the workshop conversation.
- * Data is real: [AgentActivityUiBus] for activity tabs/popups and
- * [PermissionGate] for permission/question cards. Running work stays
- * pinned while it runs; done/failed/question popups auto-dismiss after
- * a few seconds; permission requests stay until answered. Tapping any
- * tab/card (or an agent shortcut) opens that agent's live computer.
+ * Compact live-activity chips floating over the top of the workshop
+ * conversation — no agent roster/tabs here (members live in group
+ * info). Data is real: [AgentActivityBus] for activity chips/popups
+ * and [PermissionGate] for permission/question cards. Running work
+ * stays pinned while it runs; done/failed/question popups
+ * auto-dismiss after a few seconds; permission requests stay until
+ * answered. Tapping a chip opens that agent's live computer.
+ * [onActivitySummary] reports a one-line «فلان يستعمل الكمبيوتر…» /
+ * «فلان بانتظار ردّك» for the group header, or null when idle.
+ * Renders nothing at all when nobody is working or waiting.
  */
 @Composable
-fun AgentActivityUiStrip(
+fun AgentActivityStrip(
     onOpenAgent: (agentId: String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onActivitySummary: ((String?) -> Unit)? = null
 ) {
     val rawEvents by ComputerBridge.events().collectAsState()
     val rawPending by ComputerBridge.pendingRaw().collectAsState()
@@ -471,87 +476,49 @@ fun AgentActivityUiStrip(
         }
     }
 
+    val summary = when {
+        pending.isNotEmpty() -> {
+            val name = WorkshopAgents.byId(pending.first().agentId)?.displayName
+                ?: pending.first().agentId
+            "$name بانتظار ردّك"
+        }
+        running.isNotEmpty() -> {
+            val name = WorkshopAgents.byId(running.first().agentId)?.displayName
+                ?: running.first().agentId
+            "$name يستعمل الكمبيوتر…" +
+                if (running.size > 1) " (+${running.size - 1})" else ""
+        }
+        else -> null
+    }
+    LaunchedEffect(summary) { onActivitySummary?.invoke(summary) }
+
+    if (running.isEmpty() && permissionActs.isEmpty() &&
+        transient.isEmpty() && pending.isEmpty()
+    ) {
+        return
+    }
+
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Column(
-            modifier.fillMaxWidth().heightIn(max = 340.dp)
+            modifier.fillMaxWidth().heightIn(max = 264.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Agent computer shortcuts with a live running dot.
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Computer, null, tint = AcGold, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    "كمبيوترات الوكلاء — اضغط أي وكيل لفتح شاشته الحية",
-                    color = AcMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold
-                )
-            }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(WorkshopAgents.all, key = { it.id }) { agent ->
-                    val isRunning = running.any { it.agentId == agent.id }
-                    val needsMe = pending.any { it.agentId == agent.id } ||
-                        permissionActs.any { it.agentId == agent.id }
-                    Surface(
-                        color = if (isRunning) Color(0xFF0B2E22) else AcPanel,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .border(
-                                1.dp,
-                                when {
-                                    needsMe -> AcWarn
-                                    isRunning -> AcAccent
-                                    else -> AcGoldSoft
-                                },
-                                RoundedCornerShape(14.dp)
-                            )
-                            .clickable { onOpenAgent(agent.id) }
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AgentAvatar(agent, 26)
-                            Spacer(Modifier.width(7.dp))
-                            Column {
-                                Text(
-                                    agent.displayName, color = AcSilver,
-                                    fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1
-                                )
-                                Text(
-                                    when {
-                                        needsMe -> "بانتظار ردّك"
-                                        isRunning -> "يستعمل الكمبيوتر…"
-                                        else -> "@${agent.handle}"
-                                    },
-                                    color = when {
-                                        needsMe -> AcWarn
-                                        isRunning -> AcAccent
-                                        else -> AcMuted
-                                    },
-                                    fontSize = 10.sp, maxLines = 1
-                                )
-                            }
-                            if (isRunning) {
-                                Spacer(Modifier.width(7.dp))
-                                PulseDot(AcAccent)
-                            }
-                        }
-                    }
-                }
-            }
-
             // Pinned while running: «فلان يستعمل الكمبيوتر».
             running.forEach { activity ->
-                ActivityCard(activity, pinned = true) { onOpenAgent(activity.agentId) }
+                ActivityCard(activity) { onOpenAgent(activity.agentId) }
             }
             // Permission activity stays until answered (gate card below
-            // carries the actual approve/deny buttons).
-            permissionActs.forEach { activity ->
-                ActivityCard(activity, pinned = true) { onOpenAgent(activity.agentId) }
-            }
+            // carries the actual approve/deny buttons). Skip agents
+            // already covered by a gate card to avoid duplication.
+            permissionActs
+                .filter { act -> pending.none { it.agentId == act.agentId } }
+                .forEach { activity ->
+                    ActivityCard(activity) { onOpenAgent(activity.agentId) }
+                }
             // Temporary popups: done / question / failed.
             transient.forEach { activity ->
-                ActivityCard(activity, pinned = false) { onOpenAgent(activity.agentId) }
+                ActivityCard(activity) { onOpenAgent(activity.agentId) }
             }
 
             if (pending.isNotEmpty()) {
@@ -564,53 +531,51 @@ fun AgentActivityUiStrip(
 private fun activityKey(a: AgentActivityUi): String =
     "${a.agentId}|${a.kind}|${a.timestampMs}"
 
+/** One slim status chip: avatar, «فلان يستعمل الكمبيوتر», detail, time. */
 @Composable
-private fun ActivityCard(activity: AgentActivityUi, pinned: Boolean, onClick: () -> Unit) {
+private fun ActivityCard(activity: AgentActivityUi, onClick: () -> Unit) {
     val agent = WorkshopAgents.byId(activity.agentId)
     val color = kindColor(activity.kind)
     Surface(
-        color = AcPanelDeep, shape = RoundedCornerShape(14.dp),
+        color = AcPanelDeep.copy(alpha = 0.96f), shape = RoundedCornerShape(14.dp),
+        shadowElevation = 4.dp,
         modifier = Modifier.fillMaxWidth()
-            .border(1.dp, color, RoundedCornerShape(14.dp))
+            .border(1.dp, color.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
             .clickable { onClick() }
     ) {
         Row(
-            Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+            Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (agent != null) AgentAvatar(agent, 32)
-            Spacer(Modifier.width(9.dp))
+            if (agent != null) AgentAvatar(agent, 26)
+            Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "${agent?.displayName ?: activity.agentId} ${kindLabel(activity.kind)}",
-                        color = AcSilver, fontSize = 12.sp, fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    if (activity.running) PulseDot(color)
-                    else Icon(
-                        when (activity.kind) {
-                            ActivityKindUi.TASK_DONE -> Icons.Default.CheckCircle
-                            ActivityKindUi.FAILED -> Icons.Default.Error
-                            ActivityKindUi.QUESTION -> Icons.Default.HelpOutline
-                            ActivityKindUi.NEEDS_PERMISSION -> Icons.Default.Security
-                            else -> Icons.Default.HourglassEmpty
-                        },
-                        null, tint = color, modifier = Modifier.size(15.dp)
-                    )
-                }
+                Text(
+                    "${agent?.displayName ?: activity.agentId} ${kindLabel(activity.kind)}",
+                    color = AcSilver, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
                 if (activity.detail.isNotBlank()) {
                     Text(
-                        activity.detail, color = AcMuted, fontSize = 11.sp,
-                        lineHeight = 15.sp, maxLines = 2
+                        activity.detail, color = AcMuted, fontSize = 10.5.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    acTime(activity.timestampMs) +
-                        if (pinned) " • اضغط لفتح كمبيوتره الحي" else " • اضغط للفتح",
-                    color = AcGoldSoft, fontSize = 10.sp
-                )
             }
+            Spacer(Modifier.width(8.dp))
+            if (activity.running) PulseDot(color)
+            else Icon(
+                when (activity.kind) {
+                    ActivityKindUi.TASK_DONE -> Icons.Default.CheckCircle
+                    ActivityKindUi.FAILED -> Icons.Default.Error
+                    ActivityKindUi.QUESTION -> Icons.Default.HelpOutline
+                    ActivityKindUi.NEEDS_PERMISSION -> Icons.Default.Security
+                    else -> Icons.Default.HourglassEmpty
+                },
+                null, tint = color, modifier = Modifier.size(15.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(acTime(activity.timestampMs), color = AcGoldSoft, fontSize = 9.5.sp)
         }
     }
 }
@@ -621,18 +586,18 @@ private fun ActivityCard(activity: AgentActivityUi, pinned: Boolean, onClick: ()
  * disappear only when the gate drops the request (i.e. after answering).
  */
 @Composable
-fun PermissionRequestCards(
+private fun PermissionRequestCards(
     requests: List<PendingUi>,
     onOpenAgent: ((agentId: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         requests.sortedBy { it.timestampMs }.forEach { request ->
             val agent = WorkshopAgents.byId(request.agentId)
             var answerText by remember(request.id) { mutableStateOf("") }
             GoldCard(borderColor = AcWarn) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (agent != null) AgentAvatar(agent, 30)
+                    if (agent != null) AgentAvatar(agent, 26)
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -640,18 +605,18 @@ fun PermissionRequestCards(
                                 "${agent?.displayName ?: request.agentId} يطلب إذنك"
                             else
                                 "${agent?.displayName ?: request.agentId} يطرح سؤالاً",
-                            color = AcWarn, fontSize = 13.sp, fontWeight = FontWeight.Bold
+                            color = AcWarn, fontSize = 12.sp, fontWeight = FontWeight.Bold
                         )
                         Text(acTime(request.timestampMs), color = AcMuted, fontSize = 10.sp)
                     }
                     Icon(
                         if (request.kind == PendingKind.PERMISSION)
                             Icons.Default.Security else Icons.Default.HelpOutline,
-                        null, tint = AcWarn, modifier = Modifier.size(20.dp)
+                        null, tint = AcWarn, modifier = Modifier.size(17.dp)
                     )
                 }
                 SelectionContainer {
-                    Text(request.detail, color = AcSilver, fontSize = 12.sp, lineHeight = 17.sp)
+                    Text(request.detail, color = AcSilver, fontSize = 11.5.sp, lineHeight = 16.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                 }
                 if (request.kind == PendingKind.PERMISSION) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -660,7 +625,7 @@ fun PermissionRequestCards(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = AcAccent, contentColor = Color.White
                             ),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).height(36.dp)
                         ) {
                             Icon(Icons.Default.Check, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
@@ -668,7 +633,7 @@ fun PermissionRequestCards(
                         }
                         OutlinedButton(
                             onClick = { ComputerBridge.deny(request.id) },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).height(36.dp)
                         ) {
                             Icon(Icons.Default.Close, null, tint = AcDanger, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))

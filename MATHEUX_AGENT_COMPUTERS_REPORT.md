@@ -120,3 +120,39 @@ CI (build + emulator-instrumentation) is the compile/test authority.
   per-agent. Same agent may hold two parallel tasks of one project
   (safe via file locks; shares its computer/memory).
 - Not yet verified live on Aram's phone with real keys/accounts.
+
+## 7. Aram's follow-up fixes (same push)
+- Workshop chat redesigned like WhatsApp/the assistant chat: compact group
+  header (group avatar, honest status line, round gold buttons, stop while
+  busy), clean bubbles with Aram on one side and each agent opposite in
+  its own colour with name/avatar, swipe-to-reply with quote (also in the
+  assistant chat), quick actions (ناقشوا/نفّذوا/معلومات المجموعة/
+  كمبيوترات الوكلاء), paperclip + microphone + green send composer.
+  No agent list in the chat; members live in group info (tap the header)
+  with honest readiness, model, and computer/memory entry per member.
+  Live computer-status chips stay compact above the chat.
+- Provider fixes verified against official docs (2026-12-20): Groq's
+  llama-3.3-70b-versatile/llama-3.1-8b-instant were deprecated
+  2026-08-16 (the 404 in Aram's screenshot) — defaults are now
+  openai/gpt-oss-120b/20b + qwen3.8-27b, saved dead models migrate with
+  a notice, and model-not-found (404/410/…) tries the next fallback.
+  SambaNova's Meta-Llama-3.3-70B-Instruct was deprecated 2026-11-17
+  (410); current models wired. OpenRouter/NVIDIA endpoints verified;
+  connection test is now a real small completion (OpenRouter /models is
+  public and proved nothing), errors classified in Arabic (bad key /
+  model missing / rate limit / credit / server / network), and
+  «جاهز» is shown only after a real successful test for that key+model
+  — otherwise «مفتاح محفوظ لم يُختبر».
+- Real discussion on request: Arabic discussion intent («ناقشوا…»)
+  launches multi-round debate among keyed agents who read, answer and
+  correct each other (rotating order, @tag restricts participants,
+  honest single/no-agent states, coordinator summary, «فلان يكتب
+  الآن» in the header, stop button).
+- Self-repair inside the assistant chat: «أصلح المشكلة/شخّص التطبيق»
+  gathers real diagnostics (providers/Gadget/permissions/cache/errors),
+  applies verified safe fixes (model/provider switch after real test,
+  corrupt-settings reset with backup, cache clear, service restart,
+  stuck Gadget marker), and for code problems with GitHub linked
+  prepares a validated patch proposal; on Aram's explicit order +
+  permission it branches, commits, opens a PR, follows CI, and guides
+  APK download/install. No claim of patching the installed APK itself.

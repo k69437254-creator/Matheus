@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.*
@@ -51,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.LayoutDirection
@@ -77,10 +79,13 @@ import com.matheus.app.ai.internet.InternetCommandParser
 import com.matheus.app.ai.internet.InternetIntent
 import com.matheus.app.ai.internet.InternetLimits
 import com.matheus.app.ai.internet.InternetScope
+import com.matheus.app.ai.repair.SelfRepairEngine
+import com.matheus.app.ai.repair.SelfRepairIntent
 import com.matheus.app.ui.AgentSpeaker
 import com.matheus.app.ui.AppScreen
 import com.matheus.app.ui.CatalogQuestionDetector
 import com.matheus.app.ui.InternetScopeNeed
+import com.matheus.app.ui.SwipeToReplyBox
 import com.matheus.app.ui.TaskIntentDetector
 import com.matheus.app.ui.VoiceInputController
 import java.io.File
@@ -110,9 +115,15 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val vault = remember(context) { ApiKeyVault(context) }
     val settings = remember(context) { MatheuxSettingsStore(context) }
+    val readinessStore = remember(context) { ProviderReadinessStore(context) }
     var selected by remember { mutableStateOf(settings.provider()) }
     var keyId by remember { mutableStateOf(settings.keyId(selected)) }
     var key by remember { mutableStateOf("") }
+    // يُقرأ المحفوظ الخام قبل settings.model() الذي يرحّل المُوقف ويعيد كتابته، لإبلاغ آرام.
+    val rawSavedModel = remember(selected) {
+        context.getSharedPreferences("matheux_settings", android.content.Context.MODE_PRIVATE)
+            .getString("model:${selected.name}", null)
+    }
     var model by remember { mutableStateOf(settings.model(selected)) }
     var visible by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf(settings.connection(selected).orEmpty()) }
@@ -124,7 +135,7 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
     val savedState: ApiKeyVault.KeyState = remember(selected, keyId, refresh) { runCatching { vault.state(selected, keyId.ifBlank { "default" }) }.getOrDefault(ApiKeyVault.KeyState.UNREADABLE) }
     LazyColumn(modifier.fillMaxSize().background(ChatBg).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
         item { Text("MATHEUX", color = ChatMuted, fontSize = 12.sp); Text("مزودو الذكاء الاصطناعي", color = Color.White, fontSize = 24.sp) }
-        item { Text("تُحفظ المفاتيح مشفّرة محلياً (Android Keystore + AES-GCM) بكتابة متزامنة على القرص، وتبقى بعد إغلاق التطبيق. لا تُكتب في السجلات ولا تظهر كاملة. كل مزود بمفتاح محفوظ يظهر وكيلاً جاهزاً في ورشة الوكلاء.", color = ChatMuted, fontSize = 12.sp) }
+        item { Text("تُحفظ المفاتيح مشفّرة محلياً (Android Keystore + AES-GCM) بكتابة متزامنة على القرص، وتبقى بعد إغلاق التطبيق. لا تُكتب في السجلات ولا تظهر كاملة. «جاهز» تعني نجاح اختبار اتصال فعلي بنفس المفتاح والنموذج؛ المفتاح المحفوظ وحده يظهر «لم يُختبر».", color = ChatMuted, fontSize = 12.sp) }
         item { FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) { AiProvider.values().forEach { provider -> FilterChip(selected == provider, { selected = provider }, label = { Text(provider.title) }) } } }
         item {
             Surface(color = ChatPanel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
@@ -139,16 +150,32 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
                 )
             }
         }
+        AiModelResolver.migrationNotice(selected, rawSavedModel)?.let { notice ->
+            item { Text("⚠ $notice", color = Color(0xFFFFD08A), fontSize = 12.sp) }
+        }
+        item {
+            // الجاهزية من اختبار فعلي محفوظ فقط؛ تتغير بتغيّر المفتاح أو النموذج.
+            val readiness = remember(selected, keyId, model, refresh) {
+                readinessStore.readiness(selected, model, keyId.ifBlank { "default" }, vault)
+            }
+            Surface(color = ChatPanel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "حالة ${selected.title}: ${readiness.arabicLabel()}",
+                    color = if (readiness.isReady) Color(0xFF8FE0A7) else Color(0xFFFFD08A),
+                    fontSize = 12.sp, modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
         item { OutlinedTextField(keyId, { keyId = it.take(40) }, label = { Text("معرّف المفتاح") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
         item { OutlinedTextField(key, { key = it.take(4096) }, label = { Text(if (savedState == ApiKeyVault.KeyState.SAVED) "API Key جديد (اختياري للاستبدال)" else "API Key") }, singleLine = true, visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), trailingIcon = { TextButton({ visible = !visible }) { Text(if (visible) "إخفاء" else "إظهار") } }) }
         item { OutlinedTextField(model, { model = it.take(160) }, label = { Text("النموذج") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = key.trim().length >= 8 && keyId.isNotBlank(), onClick = {
-                    runCatching { vault.put(selected, keyId.trim(), key); settings.select(selected, model, keyId.trim()); key = ""; refresh++; status = "تم حفظ المفتاح نهائياً والتحقق من قراءته" }
+                    runCatching { vault.put(selected, keyId.trim(), key); settings.select(selected, model, keyId.trim()); key = ""; refresh++; status = "تم حفظ المفتاح نهائياً والتحقق من قراءته — الحالة الآن «مفتاح محفوظ لم يُختبر» حتى ينجح اختبار الاتصال الفعلي" }
                         .onFailure { status = it.message ?: "فشل الحفظ" }
                 }, modifier = Modifier.weight(1f)) { Text("حفظ المفتاح") }
-                OutlinedButton(enabled = savedState != ApiKeyVault.KeyState.MISSING, onClick = { vault.delete(selected, keyId.ifBlank { "default" }); key = ""; refresh++; status = "تم حذف المفتاح" }, modifier = Modifier.weight(1f)) { Text("حذف") }
+                OutlinedButton(enabled = savedState != ApiKeyVault.KeyState.MISSING, onClick = { vault.delete(selected, keyId.ifBlank { "default" }); readinessStore.clear(selected, keyId.ifBlank { "default" }); key = ""; refresh++; status = "تم حذف المفتاح ونتيجة اختباره" }, modifier = Modifier.weight(1f)) { Text("حذف") }
             }
         }
         item { Text("المفاتيح المحفوظة: ${vault.ids(selected).joinToString().ifBlank { "لا توجد" }}", color = ChatMuted, fontSize = 11.sp) }
@@ -158,7 +185,15 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
                     busy = true
                     try {
                         settings.select(selected, model, keyId)
-                        val result = withContext(Dispatchers.IO) { AiProviderClient(vault).test(ProviderConfig(selected, model, keyId.ifBlank { "default" })) }
+                        val config = ProviderConfig(selected, model, keyId.ifBlank { "default" })
+                        val result = withContext(Dispatchers.IO) { AiProviderClient(vault).test(config) }
+                        // نتيجة الاختبار الفعلي تُحفظ مربوطة ببصمة المفتاح والنموذج لتحديد «جاهز».
+                        readinessStore.record(config, vault.get(selected, config.keyId), result)
+                        // نجاح ببديل عند 404 المطلوب: يُحفظ البديل الصالح مكان النموذج الميت.
+                        if (result.ok && result.modelUsed != null && result.modelUsed != model) {
+                            model = result.modelUsed; settings.select(selected, result.modelUsed, keyId)
+                        }
+                        refresh++
                         status = result.message; settings.setConnection(selected, result.message)
                     } catch (error: CancellationException) { throw error }
                     catch (error: Exception) { status = error.message ?: "فشل اختبار الاتصال" }
@@ -559,6 +594,8 @@ fun MatheuxDashboard(
     val memoryStore = remember(context) { UserMemoryStore(context) }
     val attachmentStore = remember(context) { AttachmentStore(context) }
     var pendingAttachments by remember { mutableStateOf<List<StoredAttachment>>(emptyList()) }
+    // Swipe-to-reply: the message being quoted above the composer, if any.
+    var replyTo by remember { mutableStateOf<MatheuxMessage?>(null) }
     var pendingIntent by remember { mutableStateOf<IntentState?>(null) }
     // Item 4: no in-chat banner at all; AssistantPresence suppresses
     // banner/overlay/heads-up while this conversation is on screen.
@@ -566,6 +603,8 @@ fun MatheuxDashboard(
     var pinnedTaskText by remember { mutableStateOf<String?>(null) }
     var pinnedTaskStatus by remember { mutableStateOf("") }
     var pendingScope by remember { mutableStateOf<PendingScopeConfirmation?>(null) }
+    // Self-repair: a prepared GitHub code-fix proposal awaiting Aram's confirm.
+    var pendingRepairConfirm by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var listening by remember { mutableStateOf(false) }
     var ttsEnabled by remember { mutableStateOf(false) }
@@ -638,8 +677,10 @@ fun MatheuxDashboard(
     }
     val active = conversations.firstOrNull { it.id == activeId }
     val messages = active?.messages.orEmpty()
+    val messagesById = remember(messages) { messages.associateBy { it.id } }
     // Item 7: a pinned ordered task survives reopening the conversation.
     LaunchedEffect(activeId) {
+        replyTo = null
         val conversationId = activeId ?: return@LaunchedEffect
         val restored = withContext(Dispatchers.IO) {
             runCatching { taskRepository.pinned(conversationId).firstOrNull() }.getOrNull()
@@ -676,7 +717,13 @@ fun MatheuxDashboard(
         if (text.isEmpty() || busy) return
         val conversation = active ?: runCatching { repository.new(report?.projectId, report?.analysis?.session?.id) }.getOrNull()
         if (conversation == null) { status = "تعذّر إنشاء محادثة"; return }
-        query = ""; pendingAttachments = emptyList(); busy = true; status = ""
+        // Consume the quoted reply only once the send actually goes out,
+        // so a blocked/empty send keeps the quote bar in place.
+        val replyTarget = replyTo
+        val replyContext = replyTarget?.let {
+            "\n\n[هذا رد على رسالة ${replyAuthorLabel(it)} السابقة: «${it.text.take(500)}»]"
+        }.orEmpty()
+        query = ""; pendingAttachments = emptyList(); replyTo = null; busy = true; status = ""
         navSuggestion = null
         playSendSound()
         MatheusBackgroundService.start(context)
@@ -684,11 +731,12 @@ fun MatheuxDashboard(
         // message before any work starts (item 7).
         val parsedCommand = MatheuxCommandParser.parse(text)
         val internetIntent = resolveInternetIntent(text)
+        val repairRequest = SelfRepairIntent.parse(text)
         val confirmingAuthorization = (pendingIntent?.stage == IntentStage.READY_FOR_AUTHORIZATION &&
             Regex("(?i)^(نعم|اي|أي|مصرح|مصرّح|مسموح|نفذ|نفّذ|تابع|yes|authorized|go)\\b")
                 .containsMatchIn(text.trim())) ||
             (pendingScope != null && InternetScopeNeed.isConfirmation(text))
-        val pinTask = TaskIntentDetector.isTaskOrder(
+        val pinTask = repairRequest != null || TaskIntentDetector.isTaskOrder(
             text,
             hasExecutableCommand = isExecutableCommand(parsedCommand),
             hasInternetIntent = internetIntent != null,
@@ -705,6 +753,7 @@ fun MatheuxDashboard(
                 val userMessage = MatheuxMessage(
                     role = "user", text = text,
                     attachments = attachments.map { it.name },
+                    replyToId = replyTarget?.id,
                     pinned = pinTask
                 )
                 val withUser = conversation.copy(
@@ -735,7 +784,7 @@ fun MatheuxDashboard(
                     }
                     val result = withContext(Dispatchers.IO) {
                         buildInternetRunner(context, vault, settings, scope)
-                            .runIntent(intent, AppCatalog.contextForAgent(text)) { step ->
+                            .runIntent(intent, AppCatalog.contextForAgent(text) + replyContext) { step ->
                                 status = "خطوة ${step.index}: ${step.tool} — ${step.summary.take(90)}"
                             }
                     }
@@ -779,6 +828,28 @@ fun MatheuxDashboard(
                         withContext(Dispatchers.IO) { memoryStore.clear() }
                         outcome = CommandOutcome("تم مسح ذاكرة التفضيلات المحلية بالكامل.")
                         role = "assistant"
+                    }
+                    // Self-repair: diagnose real app state, run safe fixes,
+                    // and (for code bugs) prepare a GitHub branch/PR proposal
+                    // that only executes after Aram confirms + PermissionGate.
+                    repairRequest != null -> {
+                        val repair = withContext(Dispatchers.IO) {
+                            runCatching {
+                                SelfRepairEngine(context).handle(repairRequest) { step -> status = step }
+                            }.getOrElse { error ->
+                                SelfRepairEngine.RepairOutcome(
+                                    "تعذّر مسار الإصلاح الذاتي: ${error.message ?: error.javaClass.simpleName}. لم أغيّر شيئاً."
+                                )
+                            }
+                        }
+                        pendingRepairConfirm = repair.awaitingGitHubConfirm
+                        outcome = CommandOutcome(
+                            repair.text,
+                            suggestions = repair.suggestions,
+                            navScreen = if (repair.navToSettings) AppScreen.SETTINGS else null,
+                            navLabel = if (repair.navToSettings) "فتح الإعدادات" else null
+                        )
+                        role = "tool"
                     }
                     // Item 8: where/how questions answered from the app catalogue,
                     // with a navigation button to the exact screen.
@@ -918,6 +989,7 @@ fun MatheuxDashboard(
                                         append(if (explainLast != null)
                                             "اشرح لي آخر نتيجة التالية وناقشها: ماذا تعني، وما أهميتها، وما الخطوة التالية؟\n$explainLast"
                                         else text)
+                                        append(replyContext)
                                         if (attachmentContext.isNotBlank()) {
                                             appendLine()
                                             appendLine()
@@ -963,7 +1035,7 @@ fun MatheuxDashboard(
                 // Keep the pin while clarification / authorization / scope
                 // confirmation is still pending; unpin on finish or cancel,
                 // keeping the result message in the conversation.
-                val keepPinned = pendingIntent != null || pendingScope != null
+                val keepPinned = pendingIntent != null || pendingScope != null || pendingRepairConfirm
                 val finalConversation = withUser.copy(
                     messages = withUser.messages.map { message ->
                         if (message.id == userMessage.id) {
@@ -1157,7 +1229,14 @@ fun MatheuxDashboard(
                         )
                     }
                 }
-                items(messages, key = { it.id }) { message -> ChatBubble(message) }
+                items(messages, key = { it.id }) { message ->
+                    SwipeToReplyBox(
+                        onReply = { replyTo = message },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        ChatBubble(message, replyTarget = messagesById[message.replyToId])
+                    }
+                }
                 if (busy) item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                         Surface(color = BubbleTheirs, shape = RoundedCornerShape(12.dp)) {
@@ -1196,6 +1275,42 @@ fun MatheuxDashboard(
                             onClick = { pendingAttachments = pendingAttachments - attachment },
                             label = { Text("📎 ${attachment.name} ✕", fontSize = 11.sp) }
                         )
+                    }
+                }
+            }
+            // Quoted reply preview above the composer (swipe a bubble).
+            replyTo?.let { target ->
+                Surface(
+                    color = ChatPanel,
+                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp)
+                ) {
+                    Row(
+                        Modifier.padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier.width(3.dp).height(30.dp)
+                                .background(replyAuthorColor(target), RoundedCornerShape(2.dp))
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "رد على ${replyAuthorLabel(target)}",
+                                color = replyAuthorColor(target),
+                                fontSize = 11.sp, fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                target.text, color = ChatMuted, fontSize = 11.5.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = { replyTo = null }, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                Icons.Default.Close, "إلغاء الرد",
+                                tint = ChatMuted, modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1301,8 +1416,20 @@ private fun CircuitBackground(modifier: Modifier = Modifier) {
     }
 }
 
+private fun replyAuthorLabel(message: MatheuxMessage): String = when (message.role) {
+    "user" -> "آرام"
+    "tool" -> "نتيجة تنفيذ"
+    else -> "Matheux"
+}
+
+private fun replyAuthorColor(message: MatheuxMessage): Color = when (message.role) {
+    "user" -> ChatAccent
+    "tool" -> Color(0xFFFFD08A)
+    else -> ChatGold
+}
+
 @Composable
-private fun ChatBubble(message: MatheuxMessage) {
+private fun ChatBubble(message: MatheuxMessage, replyTarget: MatheuxMessage? = null) {
     val mine = message.role == "user"
     val tool = message.role == "tool"
     val context = LocalContext.current
@@ -1331,6 +1458,31 @@ private fun ChatBubble(message: MatheuxMessage) {
             Column(Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
                 if (tool) Text("⚙ نتيجة تنفيذ", color = ChatGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 if (message.pinned) Text("📌 مهمة مثبّتة قيد التنفيذ", color = ChatGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                replyTarget?.let { target ->
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 5.dp)
+                    ) {
+                        Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+                            Box(
+                                Modifier.width(3.dp).height(28.dp)
+                                    .background(replyAuthorColor(target), RoundedCornerShape(2.dp))
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Column {
+                                Text(
+                                    replyAuthorLabel(target), color = replyAuthorColor(target),
+                                    fontSize = 10.5.sp, fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    target.text, color = ChatMuted, fontSize = 11.sp,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
                 if (message.attachments.isNotEmpty()) {
                     message.attachments.forEach { name ->
                         Text("📎 $name", color = ChatGold, fontSize = 11.sp)

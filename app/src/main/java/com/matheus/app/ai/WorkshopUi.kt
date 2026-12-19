@@ -1,33 +1,71 @@
 package com.matheus.app.ai
 
+import android.Manifest
+import android.provider.OpenableColumns
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,21 +73,130 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.matheus.app.ai.workshop.AgentAvailability
 import com.matheus.app.ai.workshop.AgentPersona
 import com.matheus.app.ai.workshop.AvatarKind
 import com.matheus.app.ai.workshop.MentionParser
+import com.matheus.app.ai.workshop.WorkshopAgents
 import com.matheus.app.ai.workshop.WorkshopMessage
+import com.matheus.app.ui.SwipeToReplyBox
+import com.matheus.app.ui.VoiceInputController
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+/*
+ * Workshop chat, WhatsApp-style and in the same visual language as the
+ * assistant chat (MatheuxUi): dark green/gold, clean bubbles — آرام's
+ * messages on one side, each agent's on the other with its own bubble
+ * tint and coloured name, small avatar beside the first bubble of a
+ * run, tiny time inside the bubble, date separators, swipe-to-reply
+ * with a quoted preview, and a pill composer (mic when empty, send
+ * when typing, stop while busy). No roster or big cards live here:
+ * members are in [WorkshopGroupInfo], opened from the group header.
+ */
+
+private val WcBg = Color(0xFF07120E)
+private val WcPanel = Color(0xFF10201A)
+private val WcBubbleMine = Color(0xFF0B4F3A)
+private val WcBubbleTheirs = Color(0xFF13231D)
+private val WcBubbleTool = Color(0xFF0E1B16)
+private val WcMuted = Color(0xFF9DB4A8)
+private val WcSilver = Color(0xFFF2EFE6)
+private val WcAccent = Color(0xFF1DBE8B)
+private val WcGold = Color(0xFFC9A44C)
+private val WcGoldSoft = Color(0xFF8A7134)
+private val WcWarn = Color(0xFFFFD08A)
+private val WcDanger = Color(0xFFE0655A)
+
+/** Blend [fraction] of [a] into [b]. */
+private fun blend(a: Color, b: Color, fraction: Float): Color = Color(
+    red = a.red * fraction + b.red * (1f - fraction),
+    green = a.green * fraction + b.green * (1f - fraction),
+    blue = a.blue * fraction + b.blue * (1f - fraction)
+)
+
+/** Each agent's name colour: its emblem colour lightened to stay readable. */
+private fun agentNameColor(agent: AgentPersona): Color =
+    blend(Color(agent.avatar.colorStartArgb), Color.White, 0.55f)
+
+/** Each agent's bubble tint: its emblem colour washed into the dark panel. */
+private fun agentBubbleColor(agent: AgentPersona): Color =
+    blend(Color(agent.avatar.colorStartArgb), WcBubbleTheirs, 0.22f)
+
+private fun authorLabel(message: WorkshopMessage): String = when {
+    message.isUser -> "آرام"
+    message.agent != null -> message.agent!!.displayName
+    else -> "النظام"
+}
+
+private fun authorColor(message: WorkshopMessage): Color = when {
+    message.isUser -> WcAccent
+    message.agent != null -> agentNameColor(message.agent!!)
+    else -> WcGold
+}
+
+private fun timeText(ms: Long): String =
+    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
+
+private fun dayKey(ms: Long): String =
+    SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(ms))
+
+private fun dayLabel(ms: Long): String {
+    val today = dayKey(System.currentTimeMillis())
+    val yesterday = dayKey(
+        Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }.timeInMillis
+    )
+    return when (dayKey(ms)) {
+        today -> "اليوم"
+        yesterday -> "أمس"
+        else -> SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ms))
+    }
+}
+
+/** Message text with known @handles highlighted in gold. */
+@Composable
+private fun MessageText(text: String) {
+    val annotated = remember(text) {
+        buildAnnotatedString {
+            val regex = Regex("""@([\p{L}\p{N}_.-]+)""")
+            var last = 0
+            for (match in regex.findAll(text)) {
+                append(text.substring(last, match.range.first))
+                if (WorkshopAgents.byHandle(match.groupValues[1]) != null) {
+                    withStyle(SpanStyle(color = WcGold, fontWeight = FontWeight.Bold)) {
+                        append(match.value)
+                    }
+                } else {
+                    append(match.value)
+                }
+                last = match.range.last + 1
+            }
+            append(text.substring(last))
+        }
+    }
+    Text(annotated, color = WcSilver, fontSize = 13.5.sp, lineHeight = 19.sp)
+}
 
 /**
- * Self-contained workshop panel for the UI coordinator to drop into a screen.
- * State is hoisted: the caller owns messages/availability and runs
- * WorkshopEngine on IO; this composable only renders and collects input
- * (with @tag autocomplete and reply-to selection).
+ * The workshop conversation: message list + composer only. The group
+ * header, pinned-task bar, activity chips and group-info screen are
+ * composed by the caller (WorkshopScreen) around this panel, which
+ * stays composed underneath overlays so draft/reply survive trips to
+ * group info or an agent's computer.
  */
 @Composable
 fun WorkshopPanel(
@@ -58,92 +205,812 @@ fun WorkshopPanel(
     busy: Boolean,
     onSend: (text: String, replyToId: String?) -> Unit,
     onStop: () -> Unit = {},
+    onOpenGroupInfo: () -> Unit = {},
+    onOpenComputers: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var draft by remember { mutableStateOf("") }
-    var replyTo by remember { mutableStateOf<WorkshopMessage?>(null) }
+    val context = LocalContext.current
+    val draftState = remember { mutableStateOf("") }
+    val replyToState = remember { mutableStateOf<WorkshopMessage?>(null) }
+    val listeningState = remember { mutableStateOf(false) }
+    val voiceErrorState = remember { mutableStateOf("") }
+    val voiceBaseState = remember { mutableStateOf("") }
+    var draft by draftState
+    var replyTo by replyToState
+    val listening by listeningState
+    var voiceError by voiceErrorState
+
+    val voiceInput = remember(context) {
+        VoiceInputController(
+            context,
+            onPartial = { spoken ->
+                draftState.value = listOf(voiceBaseState.value, spoken)
+                    .filter { it.isNotBlank() }.joinToString(" ")
+            },
+            onFinal = { spoken ->
+                draftState.value = listOf(voiceBaseState.value, spoken)
+                    .filter { it.isNotBlank() }.joinToString(" ")
+            },
+            onError = { message -> voiceErrorState.value = message },
+            onListeningChanged = { value -> listeningState.value = value }
+        )
+    }
+    DisposableEffect(voiceInput) { onDispose { voiceInput.destroy() } }
+    val audioPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            voiceBaseState.value = draftState.value.trim()
+            voiceInput.start()
+        } else {
+            voiceError = "لم يُمنح إذن الميكروفون؛ اكتب رسالتك نصياً أو فعّل الإذن من إعدادات النظام."
+        }
+    }
+    // Attach a text file: its real content (capped) joins the draft so
+    // the agents actually receive it; binary files are refused honestly.
+    val attachScope = rememberCoroutineScope()
+    val attachmentPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        attachScope.launch {
+            val attached = withContext(Dispatchers.IO) {
+                runCatching {
+                    val resolver = context.contentResolver
+                    var name = "ملف مرفق"
+                    resolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (index >= 0 && cursor.moveToFirst()) {
+                            cursor.getString(index)?.let { name = it }
+                        }
+                    }
+                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("تعذّر فتح الملف")
+                    val capped = bytes.copyOf(minOf(bytes.size, 32_768))
+                    if (capped.count { it == 0.toByte() } > capped.size / 20) {
+                        error("هذا ملف ثنائي لا يُقرأ كنص؛ أرفق ملفاً نصياً أو كوداً")
+                    }
+                    val text = String(capped, Charsets.UTF_8)
+                    "📎 $name:\n" + text +
+                        if (bytes.size > capped.size) "\n…(اقتُطع باقي الملف)" else ""
+                }
+            }
+            attached.fold(
+                { snippet ->
+                    draftState.value = listOf(draftState.value.trim(), snippet)
+                        .filter { it.isNotBlank() }.joinToString("\n")
+                    voiceErrorState.value = ""
+                },
+                { error ->
+                    voiceErrorState.value =
+                        error.message ?: "تعذّر إرفاق الملف"
+                }
+            )
+        }
+    }
+
+    fun toggleVoice() {
+        voiceError = ""
+        if (listening) {
+            voiceInput.stop()
+            return
+        }
+        if (!voiceInput.isAvailable()) {
+            voiceError = "خدمة التعرف على الصوت غير متاحة على هذا الجهاز؛ اكتب رسالتك نصياً."
+            return
+        }
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            voiceBaseState.value = draft.trim()
+            voiceInput.start()
+        } else {
+            audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     val partial = MentionParser.partialAt(draft)
     val suggestions = if (partial != null) MentionParser.suggestions(partial) else emptyList()
     val byId = remember(messages) { messages.associateBy { it.id } }
+    val keyedCount = availability.count { it.ready } // saved usable key, tested or not
 
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("ورشة الوكلاء", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        Text(
-            "نقاش جماعي أو @tag لوكيل محدد. الوكيل بلا مفتاح يظهر بحالته ولا يختلق رداً.",
-            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        // Agent roster with generated emblems / raven and key status.
-        LazyColumn(Modifier.fillMaxWidth().height(92.dp)) {
-            items(availability) { item ->
+    val listState = rememberLazyListState()
+    // Always land on the newest message (and the typing bubble).
+    LaunchedEffect(messages.size, busy, messages.lastOrNull()?.id) {
+        val total = listState.layoutInfo.totalItemsCount
+        if (total > 0) listState.animateScrollToItem(total - 1)
+    }
+
+    Column(modifier.fillMaxWidth()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+            contentPadding = PaddingValues(vertical = 10.dp)
+        ) {
+            if (messages.isEmpty()) item {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Surface(
+                        color = WcBubbleTool, shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.widthIn(max = 340.dp)
+                            .border(1.dp, WcGoldSoft, RoundedCornerShape(12.dp))
+                    ) {
+                        Text(
+                            when {
+                                availability.isNotEmpty() && keyedCount == 0 ->
+                                    "لا مفاتيح محفوظة بعد: أضف مفتاح مزود واحد على الأقل من " +
+                                        "الإعدادات، وسيبدأ النقاش فعلياً. اضغط رأس المجموعة " +
+                                        "لرؤية الأعضاء وحالاتهم."
+                                else ->
+                                    "اطرح موضوعاً فيتناقش الوكلاء أصحاب المفاتيح المحفوظة، أو وجّه كلامك " +
+                                        "بـ@tag لوكيل محدد، ثم قل «نفّذ» لتحويل النقاش إلى " +
+                                        "خطة تُنفَّذ بأدوات حقيقية. اسحب أي رسالة للرد عليها."
+                            },
+                            color = WcSilver, fontSize = 12.sp, lineHeight = 18.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+            itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
+                val previous = messages.getOrNull(index - 1)
+                val newDay = previous == null ||
+                    dayKey(previous.createdAt) != dayKey(message.createdAt)
+                if (newDay) {
+                    Box(
+                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(color = WcPanel, shape = RoundedCornerShape(10.dp)) {
+                            Text(
+                                dayLabel(message.createdAt), color = WcMuted,
+                                fontSize = 10.5.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+                val firstOfRun = newDay || previous?.authorId != message.authorId
+                SwipeToReplyBox(
+                    onReply = { replyTo = message },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    WorkshopMessageBubble(
+                        message = message,
+                        replyTarget = byId[message.replyToId],
+                        firstOfRun = firstOfRun,
+                        onReply = { replyTo = message }
+                    )
+                }
+            }
+            if (busy) item {
                 Row(
-                    Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                    Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.Start,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AgentAvatar(item.agent, 34)
-                    Spacer(Modifier.width(8.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("${item.agent.displayName}  @${item.agent.handle}",
-                            fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        Text(item.agent.specialty, fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Surface(
+                        color = WcBubbleTheirs,
+                        shape = RoundedCornerShape(
+                            topStart = 12.dp, topEnd = 12.dp,
+                            bottomStart = 2.dp, bottomEnd = 12.dp
+                        )
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TypingDots()
+                            Spacer(Modifier.width(8.dp))
+                            Text("الوكلاء يكتبون…", color = WcMuted, fontSize = 12.sp)
+                        }
                     }
-                    Text(item.statusAr, fontSize = 11.sp,
-                        color = if (item.ready) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.error)
                 }
             }
         }
-        LazyColumn(
-            Modifier.fillMaxWidth().weight(1f, fill = false),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+
+        // Quick actions, assistant-chat style, wired to real workshop work.
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            items(messages, key = { it.id }) { message ->
-                WorkshopMessageBubble(message, byId[message.replyToId]) { replyTo = message }
+            QuickAction("ناقشوا", Icons.Default.Forum, enabled = !busy) {
+                val text = draft.trim()
+                if (text.isNotEmpty()) {
+                    onSend(text, replyTo?.id)
+                    draft = ""; replyTo = null
+                } else {
+                    draft = "ناقشوا: "
+                }
+            }
+            QuickAction("نفّذوا", Icons.Default.PlayArrow, enabled = !busy) {
+                onSend("نفّذوا", null)
+            }
+            QuickAction("معلومات المجموعة", Icons.Default.Info, enabled = true) {
+                onOpenGroupInfo()
+            }
+            QuickAction("كمبيوترات الوكلاء", Icons.Default.Computer, enabled = true) {
+                onOpenComputers()
             }
         }
+
+        // @tag autocomplete: a small chip strip, only while typing '@'.
         if (suggestions.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                suggestions.take(5).forEach { agent ->
-                    FilterChip(
-                        selected = false,
-                        onClick = {
-                            val (updated, _) = MentionParser.complete(draft, draft.length, agent)
-                            draft = updated
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                suggestions.forEach { agent ->
+                    Surface(
+                        color = WcPanel, shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .border(1.dp, WcGoldSoft, RoundedCornerShape(50))
+                            .clickable {
+                                val (updated, _) =
+                                    MentionParser.complete(draft, draft.length, agent)
+                                draft = updated
+                            }
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AgentAvatar(agent, 20)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "@${agent.handle}", color = WcGold,
+                                fontSize = 11.5.sp, fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(agent.displayName, color = WcMuted, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Quoted reply preview above the composer.
+        replyTo?.let { target ->
+            Surface(
+                color = WcPanel,
+                shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp)
+            ) {
+                Row(
+                    Modifier.padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier.width(3.dp).height(30.dp)
+                            .background(authorColor(target), RoundedCornerShape(2.dp))
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "رد على ${authorLabel(target)}",
+                            color = authorColor(target),
+                            fontSize = 11.sp, fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            target.text, color = WcMuted, fontSize = 11.5.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = { replyTo = null }, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            Icons.Default.Close, "إلغاء الرد",
+                            tint = WcMuted, modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (voiceError.isNotBlank()) {
+            Text(
+                voiceError, color = WcWarn, fontSize = 11.sp, lineHeight = 15.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+            )
+        }
+
+        // Composer: pill field + mic / send / stop, like the assistant chat.
+        Row(
+            Modifier.fillMaxWidth().background(WcBg)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            Box(
+                Modifier.size(44.dp)
+                    .border(1.dp, WcGoldSoft, CircleShape)
+                    .clickable { attachmentPicker.launch(arrayOf("*/*")) },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.AttachFile, "إرفاق ملف نصي",
+                    tint = WcGold, modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            OutlinedTextField(
+                value = draft, onValueChange = { draft = it },
+                placeholder = {
+                    Text(
+                        if (listening) "أستمع… تحدث الآن"
+                        else "رسالة إلى المجموعة… (@ لوكيل، «نفّذ» للتنفيذ)",
+                        color = if (listening) WcAccent else WcMuted, fontSize = 13.sp
+                    )
+                },
+                modifier = Modifier.weight(1f), maxLines = 5,
+                shape = RoundedCornerShape(26.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = WcPanel, unfocusedContainerColor = WcPanel,
+                    focusedBorderColor = if (listening) WcAccent else WcGold,
+                    unfocusedBorderColor = if (listening) WcAccent else WcGoldSoft,
+                    focusedTextColor = WcSilver, unfocusedTextColor = WcSilver,
+                    cursorColor = WcGold
+                )
+            )
+            Spacer(Modifier.width(8.dp))
+            when {
+                busy -> Box(
+                    Modifier.size(48.dp)
+                        .background(Color(0xFF7A1F1F), CircleShape)
+                        .border(1.dp, Color(0xFFFF8A8A), CircleShape)
+                        .clickable { onStop() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Stop, "إيقاف", tint = Color(0xFFFFB3B3))
+                }
+                draft.isBlank() -> Box(
+                    Modifier.size(48.dp)
+                        .background(if (listening) Color(0xFF7A1F1F) else WcAccent, CircleShape)
+                        .border(
+                            1.5.dp,
+                            if (listening) Color(0xFFFF8A8A) else WcGold,
+                            CircleShape
+                        )
+                        .clickable { toggleVoice() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (listening) Icons.Default.Stop else Icons.Default.Mic,
+                        if (listening) "إيقاف الاستماع" else "تحدث صوتياً",
+                        tint = Color.White
+                    )
+                }
+                else -> Box(
+                    Modifier.size(48.dp)
+                        .background(WcAccent, CircleShape)
+                        .border(1.5.dp, WcGold, CircleShape)
+                        .clickable {
+                            val text = draft.trim()
+                            if (text.isNotEmpty()) {
+                                onSend(text, replyTo?.id)
+                                draft = ""; replyTo = null; voiceError = ""
+                            }
                         },
-                        label = { Text("@${agent.handle}") }
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, "إرسال", tint = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickAction(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = WcPanel, shape = RoundedCornerShape(50),
+        modifier = Modifier
+            .border(
+                1.dp,
+                if (enabled) WcGoldSoft else WcGoldSoft.copy(alpha = 0.35f),
+                RoundedCornerShape(50)
+            )
+            .clickable(enabled = enabled) { onClick() }
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                icon, null,
+                tint = if (enabled) WcGold else WcMuted,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                label, fontSize = 11.5.sp,
+                color = if (enabled) WcSilver else WcMuted
+            )
+        }
+    }
+}
+
+@Composable
+private fun TypingDots() {
+    val transition = rememberInfiniteTransition(label = "typing")
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        repeat(3) { index ->
+            val alpha by transition.animateFloat(
+                initialValue = 0.25f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    tween(450, delayMillis = index * 150), RepeatMode.Reverse
+                ),
+                label = "dot$index"
+            )
+            Box(Modifier.size(7.dp).background(WcAccent.copy(alpha = alpha), CircleShape))
+        }
+    }
+}
+
+@Composable
+private fun WorkshopMessageBubble(
+    message: WorkshopMessage,
+    replyTarget: WorkshopMessage?,
+    firstOfRun: Boolean,
+    onReply: () -> Unit
+) {
+    val agent = message.agent
+    // System notes: centred chip when short, tool-style report card when long.
+    if (!message.isUser && agent == null) {
+        if (message.text.length <= 180) {
+            Box(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = WcBubbleTool, shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.widthIn(max = 330.dp)
+                ) {
+                    Text(
+                        message.text, color = WcWarn, fontSize = 11.sp, lineHeight = 16.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        } else {
+            Surface(
+                color = WcBubbleTool, shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                    .border(1.dp, WcGoldSoft, RoundedCornerShape(12.dp))
+            ) {
+                Column(Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                    Text(
+                        "⚙ تقرير النظام", color = WcGold,
+                        fontSize = 10.5.sp, fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    SelectionContainer {
+                        Text(message.text, color = WcSilver, fontSize = 12.5.sp, lineHeight = 18.sp)
+                    }
+                    Text(
+                        timeText(message.createdAt), color = WcMuted, fontSize = 9.sp,
+                        modifier = Modifier.align(Alignment.End)
                     )
                 }
             }
         }
-        replyTo?.let { target ->
-            Surface(shape = RoundedCornerShape(10.dp), tonalElevation = 2.dp) {
-                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("رد على: ${target.text.take(80)}", fontSize = 12.sp, modifier = Modifier.weight(1f))
-                    OutlinedButton(onClick = { replyTo = null }) { Text("إلغاء") }
+        return
+    }
+
+    val mine = message.isUser
+    Row(
+        Modifier.fillMaxWidth().padding(top = if (firstOfRun) 6.dp else 0.dp),
+        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Top
+    ) {
+        if (!mine && agent != null) {
+            if (firstOfRun) AgentAvatar(agent, 30) else Spacer(Modifier.width(30.dp))
+            Spacer(Modifier.width(6.dp))
+        }
+        Surface(
+            color = when {
+                mine -> WcBubbleMine
+                agent != null -> agentBubbleColor(agent)
+                else -> WcBubbleTheirs
+            },
+            shape = RoundedCornerShape(
+                topStart = 12.dp, topEnd = 12.dp,
+                bottomStart = if (mine) 12.dp else 2.dp,
+                bottomEnd = if (mine) 2.dp else 12.dp
+            ),
+            modifier = Modifier.widthIn(max = 320.dp)
+        ) {
+            Column(Modifier.padding(horizontal = 11.dp, vertical = 7.dp)) {
+                if (!mine && agent != null && firstOfRun) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            agent.displayName, color = agentNameColor(agent),
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text("@${agent.handle}", color = WcMuted, fontSize = 10.sp)
+                        if (message.round > 0) {
+                            Spacer(Modifier.width(5.dp))
+                            Text("• جولة ${message.round}", color = WcMuted, fontSize = 10.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                }
+                replyTarget?.let { target ->
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 5.dp)
+                    ) {
+                        Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+                            Box(
+                                Modifier.width(3.dp).height(28.dp)
+                                    .background(authorColor(target), RoundedCornerShape(2.dp))
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Column {
+                                Text(
+                                    authorLabel(target), color = authorColor(target),
+                                    fontSize = 10.5.sp, fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    target.text, color = WcMuted, fontSize = 11.sp,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+                MessageText(message.text)
+                if (message.reactions.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        message.reactions.forEach { reaction ->
+                            val who = WorkshopAgents.byId(reaction.agentId)
+                            Surface(
+                                color = WcPanel, shape = CircleShape,
+                                modifier = Modifier.border(1.dp, WcGoldSoft, CircleShape)
+                            ) {
+                                Text(
+                                    "${reaction.emoji} @${who?.handle ?: reaction.agentId}",
+                                    fontSize = 10.sp, color = WcSilver,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    Modifier.align(Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Reply, "رد على هذه الرسالة",
+                        tint = WcMuted.copy(alpha = 0.65f),
+                        modifier = Modifier.size(15.dp).clickable { onReply() }
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(timeText(message.createdAt), color = WcMuted, fontSize = 9.sp)
+                    if (mine) {
+                        Spacer(Modifier.width(3.dp))
+                        Icon(
+                            Icons.Default.DoneAll, null,
+                            tint = Color(0xFF53BDEB), modifier = Modifier.size(14.dp)
+                        )
+                    }
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = draft, onValueChange = { draft = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("اكتب موضوعاً أو @claude راجع هذا الكود…") },
-                enabled = !busy
+    }
+}
+
+/** Group picture: a 2×2 cluster of the first agents' avatars in a gold ring. */
+@Composable
+fun WorkshopGroupAvatar(sizeDp: Int = 42) {
+    val members = WorkshopAgents.all.take(4)
+    val cell = (sizeDp / 2 - 1)
+    Box(
+        Modifier.size(sizeDp.dp).clip(CircleShape).background(WcPanel)
+            .border(1.5.dp, WcGold, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                AgentAvatar(members[0], cell)
+                AgentAvatar(members[1], cell)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                AgentAvatar(members[2], cell)
+                AgentAvatar(members[3], cell)
+            }
+        }
+    }
+}
+
+/**
+ * Group-info screen (WhatsApp-style): description, every member with
+ * its real readiness state and model, and a tap through to that
+ * agent's computer + memory. Composed as an overlay above the chat,
+ * so returning loses neither draft nor reply.
+ */
+@Composable
+fun WorkshopGroupInfo(
+    availability: List<AgentAvailability>,
+    onBack: () -> Unit,
+    onOpenAgent: (agentId: String) -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // «جاهز» means testedReady only; a saved-but-untested key is not ready.
+    val testedCount = availability.count { it.testedReady }
+    val keyedCount = availability.count { it.ready }
+    val rows: List<Pair<AgentPersona, AgentAvailability?>> =
+        if (availability.isNotEmpty()) availability.map { it.agent to it }
+        else WorkshopAgents.all.map { it to null }
+
+    Column(modifier.fillMaxSize().background(WcBg)) {
+        Row(
+            Modifier.fillMaxWidth().background(WcPanel)
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع", tint = WcGold)
+            }
+            Text(
+                "معلومات المجموعة", color = WcSilver,
+                fontSize = 16.sp, fontWeight = FontWeight.Bold
             )
-            Spacer(Modifier.width(8.dp))
-            if (busy) {
-                OutlinedButton(onClick = onStop) { Text("إيقاف") }
-            } else {
-                Button(
-                    onClick = {
-                        val text = draft.trim()
-                        if (text.isNotEmpty()) {
-                            onSend(text, replyTo?.id)
-                            draft = ""; replyTo = null
+        }
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 20.dp)
+        ) {
+            item {
+                Column(
+                    Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    WorkshopGroupAvatar(84)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "ورشة الوكلاء", color = WcSilver,
+                        fontSize = 20.sp, fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        if (availability.isEmpty()) "جارٍ تحميل حالات الأعضاء…"
+                        else "${availability.size} وكيلاً • $testedCount جاهز" +
+                            if (keyedCount > testedCount)
+                                " • ${keyedCount - testedCount} بمفتاح لم يُختبر" else "",
+                        color = WcMuted, fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "مجموعة نقاش الوكلاء: اطرح موضوعاً فيتناقش أصحاب المفاتيح المحفوظة منهم، أو " +
+                            "وجّه كلامك بـ@tag لوكيل محدد، ثم قل «نفّذ» لتحويل النقاش " +
+                            "إلى خطة تُنفَّذ بأدوات Matheus الحقيقية على كمبيوترات " +
+                            "الوكلاء. الوكيل بلا مفتاح يظهر بحالته ولا يختلق رداً. " +
+                            "اضغط أي عضو لفتح كمبيوتره الحي وذاكرته.",
+                        color = WcMuted, fontSize = 12.5.sp, lineHeight = 19.sp,
+                        modifier = Modifier.padding(horizontal = 26.dp)
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = onOpenSettings,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (keyedCount == 0) WcAccent else WcPanel,
+                            contentColor = if (keyedCount == 0) Color.White else WcGold
+                        ),
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Icon(Icons.Default.Settings, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (keyedCount == 0) "إضافة مفتاح مزود من الإعدادات"
+                            else "إعدادات المفاتيح والنماذج",
+                            fontWeight = FontWeight.Bold, fontSize = 12.5.sp
+                        )
+                    }
+                }
+            }
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Groups, null, tint = WcGold,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        "الأعضاء (${rows.size})", color = WcGold,
+                        fontSize = 13.sp, fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            items(rows, key = { it.first.id }) { (agent, item) ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { onOpenAgent(agent.id) }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AgentAvatar(agent, 46)
+                    Spacer(Modifier.width(11.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                agent.displayName, color = WcSilver,
+                                fontSize = 14.sp, fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("@${agent.handle}", color = WcMuted, fontSize = 11.sp)
                         }
-                    },
-                    enabled = draft.isNotBlank()
-                ) { Text("إرسال") }
+                        Text(
+                            agent.specialty, color = WcMuted, fontSize = 11.5.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "${agent.provider.title} • ${item?.model ?: agent.provider.defaultModel}",
+                            color = WcMuted.copy(alpha = 0.75f), fontSize = 10.5.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        if (item != null) {
+                            Text(
+                                item.statusAr,
+                                color = when {
+                                    item.testedReady -> WcAccent
+                                    item.ready -> WcWarn
+                                    else -> WcMuted
+                                },
+                                fontSize = 10.5.sp, lineHeight = 14.sp, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Column(horizontalAlignment = Alignment.End) {
+                        val (label, color) = when {
+                            item == null -> "…" to WcMuted
+                            item.testedReady -> "جاهز ✓" to WcAccent
+                            item.keyState == ApiKeyVault.KeyState.SAVED ->
+                                "لم يُختبر" to WcWarn
+                            item.keyState == ApiKeyVault.KeyState.UNREADABLE ->
+                                "غير قابل للقراءة" to WcWarn
+                            else -> "لا مفتاح" to WcDanger
+                        }
+                        Surface(
+                            color = color.copy(alpha = 0.14f), shape = RoundedCornerShape(50),
+                            modifier = Modifier.border(
+                                1.dp, color.copy(alpha = 0.55f), RoundedCornerShape(50)
+                            )
+                        ) {
+                            Text(
+                                label, color = color, fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.Computer, null, tint = WcGold,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "كمبيوتره وذاكرته", color = WcGold, fontSize = 10.5.sp
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -158,7 +1025,9 @@ fun AgentAvatar(agent: AgentPersona, sizeDp: Int = 40) {
     if (raven != null) {
         Image(
             bitmap = raven.asImageBitmap(), contentDescription = agent.displayName,
+            contentScale = ContentScale.Crop,
             modifier = Modifier.size(sizeDp.dp).clip(CircleShape)
+                .border(1.dp, WcGoldSoft, CircleShape)
         )
         return
     }
@@ -175,69 +1044,16 @@ fun AgentAvatar(agent: AgentPersona, sizeDp: Int = 40) {
         ),
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(agent.avatar.glyph, fontSize = (sizeDp / 2.6).sp)
-            Text(agent.avatar.initials, fontSize = (sizeDp / 4.2).sp,
-                color = Color.White, fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-@Composable
-private fun WorkshopMessageBubble(
-    message: WorkshopMessage,
-    replyTarget: WorkshopMessage?,
-    onReply: () -> Unit
-) {
-    val agent = message.agent
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        tonalElevation = if (message.isUser) 3.dp else 1.dp,
-        modifier = Modifier.fillMaxWidth().clickable { onReply() }
-    ) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (agent != null) {
-                    AgentAvatar(agent, 28)
-                    Spacer(Modifier.width(6.dp))
-                }
+        if (sizeDp >= 30) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(agent.avatar.glyph, fontSize = (sizeDp / 2.6).sp)
                 Text(
-                    when {
-                        message.isUser -> "آرام"
-                        agent != null -> "${agent.displayName} @${agent.handle}"
-                        else -> "النظام"
-                    },
-                    fontWeight = FontWeight.SemiBold, fontSize = 13.sp
+                    agent.avatar.initials, fontSize = (sizeDp / 4.2).sp,
+                    color = Color.White, fontWeight = FontWeight.Bold
                 )
-                if (message.round > 0) {
-                    Spacer(Modifier.width(6.dp))
-                    Text("جولة ${message.round}", fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
             }
-            replyTarget?.let { target ->
-                Surface(shape = RoundedCornerShape(8.dp), tonalElevation = 2.dp) {
-                    Text(
-                        "↩ ${target.agent?.displayName ?: if (target.isUser) "آرام" else "النظام"}: ${target.text.take(120)}",
-                        fontSize = 11.sp, modifier = Modifier.padding(6.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            Text(message.text, fontSize = 14.sp)
-            if (message.reactions.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    message.reactions.forEach { reaction ->
-                        val who = com.matheus.app.ai.workshop.WorkshopAgents.byId(reaction.agentId)
-                        FilterChip(
-                            selected = false, onClick = {},
-                            label = { Text("${reaction.emoji} @${who?.handle ?: reaction.agentId}") }
-                        )
-                    }
-                }
-            }
-            Text("اضغط للرد على هذه الرسالة", fontSize = 10.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Text(agent.avatar.glyph, fontSize = (sizeDp / 1.9).sp)
         }
     }
 }
