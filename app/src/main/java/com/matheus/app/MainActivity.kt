@@ -271,10 +271,44 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
 }
 
 @Composable private fun FridaDashboard(engine: FridaEngine, modifier: Modifier) {
+    // Organized Frida home: one clear section at a time instead of one long,
+    // chaotic scroll. 0 = embedded Gadget (status/setup/script/events),
+    // 1 = server + authorized targets.
+    var section by remember { mutableIntStateOf(0) }
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(top = 22.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { Header() }
-        item { FridaEmbeddedPanel(engine) }
-        item { FridaServerTargetsPanel(engine) }
+        item {
+            Surface(color = Panel, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.BugReport, null, tint = NavGold, modifier = Modifier.size(28.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Frida", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                            Text("Gadget معزول العملية • سكربتات • أهداف مصرّحة • أحداث حية", color = Muted, fontSize = 11.sp)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = section == 0, onClick = { section = 0 },
+                            label = { Text("التشغيل والسكريبت") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = section == 1, onClick = { section = 1 },
+                            label = { Text("الخادم والأهداف") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text(
+                        if (section == 0) "١ الحالة  ←  ٢ الإعداد  ←  ٣ السكريبت والمكتبة  ←  ٤ الأحداث. يعمل Gadget في عملية :gadget منفصلة، فلا يخرج التطبيق عند أي خطأ أصلي."
+                        else "اختر هدفاً مصرّحاً واعرف مسار حقنه الحقيقي قبل أي تشغيل.",
+                        color = Muted, fontSize = 11.sp, lineHeight = 16.sp
+                    )
+                }
+            }
+        }
+        item { if (section == 0) FridaEmbeddedPanel(engine) else FridaServerTargetsPanel(engine) }
     }
 }
 
@@ -314,7 +348,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("Frida Server وحقن التطبيقات", color = Silver, fontWeight = FontWeight.Bold)
+                Text("الخادم — Frida Server", color = NavGold, fontWeight = FontWeight.Bold)
                 Text("نزّل frida-server الرسمي الموثّق البصمة، وشغّله عبر Root إن توفر، ثم اختر التطبيق المستهدف. دون Root لا يمكن حقن تطبيق آخر، وسيعرض التطبيق مسار الحقن الصادق لكل تطبيق.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = !busy, onClick = { run("تنزيل Server") { engine.downloadServer { done, total -> progress = done to total } } }, modifier = Modifier.weight(1f)) { Text("تنزيل Server") }
@@ -334,7 +368,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
         }
         Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("اختيار التطبيق المستهدف (${targets.size})", color = Silver, fontWeight = FontWeight.Bold)
+                Text("الأهداف المصرّحة — اختيار التطبيق المستهدف (${targets.size})", color = NavGold, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) }, modifier = Modifier.weight(1f)) { Text("اختيار APK من ملفاتي") }
                     OutlinedButton(onClick = { scope.launch { loadingTargets = true; val r = withContext(Dispatchers.IO) { engine.loadTargets(true) }; targets = r.targets; targetError = r.error; loadingTargets = false } }, modifier = Modifier.weight(1f)) { Text("تحديث المثبتة") }
@@ -382,7 +416,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("FRIDA • EMBEDDED GADGET", color = Silver, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp)
+                Text("١ • الحالة — FRIDA EMBEDDED GADGET", color = NavGold, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp)
                 Text("تحليل داخل عملية Matheus", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                 Text("يُحمّل Frida Gadget الرسمي عبر JNI داخل Matheus نفسه، وتُحفظ السكربتات والأحداث في مساحة التطبيق. هذا لا يحقن تطبيقات أخرى ولا يتجاوز Android Sandbox؛ تحليل تطبيق آخر يتطلب Root مصرحاً أو Gadget مدمجاً في نسخة تملك حق تعديلها.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
                 Text("الحالة: ${when { status.loaded -> "Gadget محمّل داخل Matheus"; status.state == com.matheus.app.frida.LocalGadgetRuntime.State.DOWNLOAD_FAILED -> "فشل التنزيل"; else -> "غير محمّل" }}", color = when { status.loaded -> Color(0xFF8FE0A7); status.state == com.matheus.app.frida.LocalGadgetRuntime.State.DOWNLOAD_FAILED -> Color(0xFFFFA0A0); else -> Color(0xFFFFD08A) }, fontWeight = FontWeight.Bold)
@@ -394,7 +428,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
 
         Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("Gadget الرسمي", color = Silver, fontWeight = FontWeight.Bold)
+                Text("٢ • الإعداد — Gadget الرسمي", color = NavGold, fontWeight = FontWeight.Bold)
                 Text("التنزيل مباشر من أصل Frida الرسمي المثبّت للإصدار 16.7.19 دون الاعتماد على API البيانات الوصفية؛ يتحقق Matheus من الحجم وXZ وELF قبل التثبيت. عند الفشل تظهر رسالة الشبكة الفعلية في الحالة والتشخيص.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (status.needsDownload) Button(enabled = !busy && !status.loaded, onClick = {
@@ -432,7 +466,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
 
         Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("محرر Frida Script", color = Silver, fontWeight = FontWeight.Bold)
+                Text("٣ • السكريبت والمكتبة — Frida Script", color = NavGold, fontWeight = FontWeight.Bold)
                 OutlinedTextField(scriptName, { scriptName = it.take(80) }, label = { Text("اسم السكربت") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(script, { script = it }, label = { Text("JavaScript") }, modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp), minLines = 6)
                 Text("حجم السكربت: ${script.length} / 80,000 حرف. لا يُقصّ النص؛ يُعطّل التشغيل فقط عند تجاوز حد المحرك.", color = if (script.length > 80_000) MaterialTheme.colorScheme.error else Muted, fontSize = 10.sp)
@@ -481,12 +515,13 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
         Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("أحداث Frida المحلية", color = Silver, fontWeight = FontWeight.Bold)
+                    Text("٤ • أحداث Frida المحلية", color = NavGold, fontWeight = FontWeight.Bold)
                     TextButton(onClick = { engine.clearLocalGadgetEvents(); events = emptyList() }) { Text("مسح") }
                 }
                 Text("سجل JSONL محلي؛ عند بلوغ حد التخزين يتوقف التسجيل ويظهر حدث تحذير، ولا تُحذف الأحداث الأقدم بصمت. تحميل المكتبة وحده لا يُعد إثباتاً لعمل السكربت.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
                 if (events.isEmpty()) Text("لا توجد أحداث بعد. شغّل اختبار الذات ثم انتظر event من Gadget.", color = Color(0xFFFFD08A), fontSize = 11.sp)
-                events.asReversed().forEach { event ->
+                if (events.size > 100) Text("يُعرض أحدث 100 حدث هنا؛ السجل الكامل محفوظ ويُنسخ من زر التشخيص.", color = Muted, fontSize = 10.sp)
+                events.asReversed().take(100).forEach { event ->
                     Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                         Text("${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date(event.time))} • ${event.kind}", color = BlueGrey, fontSize = 10.sp)
                         Text(event.message, color = Muted, fontSize = 11.sp)

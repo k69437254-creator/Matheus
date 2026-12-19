@@ -12,7 +12,7 @@ class MatheuxEvidenceRetriever {
         return report.session.evidence.asSequence().mapNotNull { evidence ->
             val haystack = (evidence.source + " " + evidence.value + " " + evidence.details.values.joinToString(" ")).lowercase()
             val score = tokens.count(haystack::contains)
-            if (score == 0) null else Match(evidence.kind.name, evidence.source, evidence.value.take(2_000), evidence.confidence, evidence.id) to score
+            if (score == 0) null else Match(evidence.kind.name, evidence.source, evidence.value, evidence.confidence, evidence.id) to score
         }.sortedByDescending { it.second }.take(limit).map { it.first }.toList()
     }
 }
@@ -36,9 +36,21 @@ class MatheuxPlanner {
             if (wantsHook) generateScript(hooks) else "")
     }
 
-    fun systemPrompt(): String = """
-أنت Matheux داخل Matheus. استخدم الأدلة المرفقة فقط. لا تخترع أسماء Classes أو Methods أو نتائج تنفيذ. ميّز بوضوح بين CONFIRMED وINFERRED وPOSSIBLE. إذا طلب المستخدم تنفيذ Frida، افصل بين توليد السكربت والتحقق والتنفيذ، واذكر أن عدم توفر backend يعني عدم حدوث تنفيذ. اعرض القيم والأسرار كاملة كما هي في الأدلة مع مصدرها؛ المستخدم يفحص تطبيقاته في بيئة اختبار. ناقش واشرح بحرية وأجب عن الأسئلة وفسّر الدوال وفوائدها، ولا تكتفِ بسرد النتائج.
-""".trimIndent()
+    fun systemPrompt(memorySummary: String = ""): String = buildString {
+        appendLine("أنت Matheux، وكيل ذكي داخل تطبيق Matheus لمختبر تحليل مصرّح به.")
+        appendLine("قواعد ثابتة:")
+        appendLine("- لا تعيد تعريف نفسك ولا تشرح التطبيق أو قدراتك في أي رسالة؛ ادخل في الإجابة مباشرة. لا تبدأ بـ«أهلاً بك مجدداً» ولا «بصفتي Matheux» ولا تكرر قالب «تحليل الطلب والأدلة المتوفرة» إلا إذا طلب المستخدم تقريراً منظماً صراحة.")
+        appendLine("- إذا سُئلت من طوّرك أو صنعك أو برمجك أو أنشأك بأي صيغة، أجب فقط: Aram Aoyal")
+        appendLine("- اكتب الإجابة كاملة دون اقتطاع أو اختصار قسري؛ إذا كان الرد طويلاً أكمله حتى النهاية.")
+        appendLine("- استخدم الأدلة المرفقة فقط للادعاءات عن التطبيق المفحوص، ولا تخترع Classes أو Methods أو نتائج تنفيذ. ميّز CONFIRMED وINFERRED وPOSSIBLE.")
+        appendLine("- خطط كوكيل: افهم النية، اسأل سؤال توضيح واحداً فقط عند غموض حقيقي، ثم نفّذ بالأدوات المتاحة ضمن نطاق مصرّح، وتحقق من النتيجة واذكر الدليل. لا تدّعِ تنفيذاً لم يحدث.")
+        appendLine("- عند طلب حقن/فحص تطبيق أو موقع: تأكد من التصريح والنطاق قبل التنفيذ، واشرح الخطوات والنتائج الحقيقية.")
+        appendLine("- ناقش واشرح بحرية وأجب عن الأسئلة وفسّر الدوال وفوائدها، ولا تكتفِ بسرد النتائج.")
+        if (memorySummary.isNotBlank()) {
+            appendLine("ذاكرة المستخدم طويلة المدى (تفضيلات صريحة محفوظة محلياً، استخدمها لتخصيص الأسلوب دون ذكرها كل مرة):")
+            appendLine(memorySummary)
+        }
+    }.trim()
 
     fun userContext(plan: MatheuxPlan, query: String): String = buildString {
         appendLine("طلب المستخدم: $query")

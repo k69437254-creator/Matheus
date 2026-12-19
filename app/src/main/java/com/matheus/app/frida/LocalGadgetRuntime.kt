@@ -124,6 +124,9 @@ class LocalGadgetRuntime(context: Context) {
         check(staging.renameTo(libraryFile) || runCatching { staging.copyTo(libraryFile, overwrite = true); staging.delete(); true }.getOrDefault(false)) {
             "تعذر تثبيت Gadget المدمج في مساحة التطبيق"
         }
+        // dlopen needs the copied library readable+executable by this app only.
+        libraryFile.setReadable(true, true)
+        libraryFile.setExecutable(true, true)
         downloadedVersion = OfficialGadgetDownloader.SUPPORTED_GADGET_VERSION
         writeAtomically(metadataFile, JSONObject().put("version", downloadedVersion).put("abi", abi)
             .put("assetName", OfficialGadgetDownloader.assetName(downloadedVersion!!, abi))
@@ -234,6 +237,9 @@ class LocalGadgetRuntime(context: Context) {
         appendLine("version=${downloadedVersion ?: "unknown"}")
         appendLine("library=${libraryFile.absolutePath} exists=${libraryFile.isFile} size=${libraryFile.length()}")
         appendLine("loaded=${gadgetLoaded.get()}")
+        appendLine("pageSize=" + runCatching { android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) }.getOrDefault(-1L))
+        appendLine("gadgetLoadAlignment=" + if (libraryFile.isFile) OfficialGadgetDownloader.maxLoadAlignment(libraryFile) else 0)
+        appendLine("process=${android.os.Process.myPid()}")
         appendLine("lastFailure=${lastFailure ?: "none"}")
         appendLine("events:")
         events().forEach { appendLine("${it.time}\t${it.kind}\t${it.message}") }
@@ -351,6 +357,14 @@ class LocalGadgetRuntime(context: Context) {
         val actualSha = OfficialGadgetDownloader.sha256(libraryFile)
         check(metadata.optString("extractedSha256") == actualSha) { state = State.INVALID_PACKAGE; "SHA-256 لملف Gadget تغير؛ تم رفض التحميل" }
         OfficialGadgetDownloader.validateElf(libraryFile, abi)
+        // 16 KiB-page devices abort in the linker on 4 KiB-aligned libraries;
+        // refuse cleanly with a clear message instead of a native crash.
+        val pageSize = runCatching { android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) }.getOrDefault(4096L)
+        val alignment = OfficialGadgetDownloader.maxLoadAlignment(libraryFile)
+        check(alignment == 0L || alignment >= pageSize) {
+            state = State.INVALID_PACKAGE
+            "محاذاة Gadget ($alignment) أصغر من حجم صفحة الجهاز ($pageSize)؛ تحميله قد يُجهض العملية، لذا رُفض قبل dlopen. يلزم إصدار Gadget بمحاذاة 16KiB لهذا الجهاز."
+        }
         state = State.READY
         diskReady = true
         diagnostic("validation", "تم التحقق من Gadget: abi=$abi version=$downloadedVersion sha256=$actualSha")
@@ -370,7 +384,7 @@ class LocalGadgetRuntime(context: Context) {
         $userSource
     """.trimIndent()
 
-    private fun writeAtomically(destination: File, contents: String) { val temp = File(destination.parentFile, destination.name + ".tmp"); temp.writeText(contents, Charsets.UTF_8); check(temp.renameTo(destination) || runCatching { temp.copyTo(destination, overwrite = true); temp.delete(); true }.getOrDefault(false)) { "تعذرت كتابة ${destination.name} ذرياً" } }
+    private fun writeAtomically(destination: File, contents: String) { val temp = File(destination.parentFile, destination.name + ".tmp-${android.os.Process.myPid()}"); temp.outputStream().use { out -> out.write(contents.toByteArray(Charsets.UTF_8)); out.flush(); runCatching { out.fd.sync() } }; check(temp.renameTo(destination) || runCatching { temp.copyTo(destination, overwrite = true); temp.delete(); true }.getOrDefault(false)) { "تعذرت كتابة ${destination.name} ذرياً" } }
 
     companion object {
         const val MAX_SCRIPT_CHARS = 80_000

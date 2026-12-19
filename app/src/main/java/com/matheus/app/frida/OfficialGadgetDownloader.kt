@@ -275,6 +275,73 @@ object OfficialGadgetDownloader {
         return ElfHeader(elfClass, little, type, machine)
     }
 
+    /**
+     * Largest PT_LOAD p_align in the ELF, or 0 when it cannot be parsed.
+     * Devices with 16 KiB pages abort (SIGABRT in the linker) when loading
+     * native libraries whose load segments are only 4 KiB aligned, so this
+     * is checked before any dlopen instead of crashing.
+     */
+    fun maxLoadAlignment(file: File): Long = runCatching {
+        val header = validateElf(file, when (readPrefix(file, 20).let { u16(it, 18, it[5].toInt() == 1) }) {
+            183 -> "arm64-v8a"; 40 -> "armeabi-v7a"; 3 -> "x86"; 62 -> "x86_64"; else -> return@runCatching 0L
+        })
+        val bytes = readPrefix(file, 4096)
+        fun u16At(o: Int) = u16(bytes, o, header.littleEndian)
+        fun u32At(o: Int): Long {
+            var v = 0L
+            if (header.littleEndian) for (i in 3 downTo 0) v = (v shl 8) or (bytes[o + i].toLong() and 0xff)
+            else for (i in 0..3) v = (v shl 8) or (bytes[o + i].toLong() and 0xff)
+            return v
+        }
+        fun u64At(o: Int): Long {
+            var v = 0L
+            if (header.littleEndian) for (i in 7 downTo 0) v = (v shl 8) or (bytes[o + i].toLong() and 0xff)
+            else for (i in 0..7) v = (v shl 8) or (bytes[o + i].toLong() and 0xff)
+            return v
+        }
+        val is64 = header.elfClass == 2
+        val phoff = if (is64) u64At(32) else u32At(28)
+        val phentsize = u16At(if (is64) 54 else 42)
+        val phnum = u16At(if (is64) 56 else 44)
+        if (phoff <= 0 || phentsize <= 0 || phnum <= 0 || phoff > Int.MAX_VALUE) return@runCatching 0L
+        val table = file.inputStream().buffered().use { input ->
+            input.skip(phoff)
+            val buffer = ByteArray(phentsize * phnum)
+            var read = 0
+            while (read < buffer.size) {
+                val n = input.read(buffer, read, buffer.size - read)
+                if (n < 0) break
+                read += n
+            }
+            buffer.copyOf(read)
+        }
+        var maxAlign = 0L
+        for (index in 0 until phnum) {
+            val base = index * phentsize
+            if (base + phentsize > table.size) break
+            fun t16(o: Int) = u16(table, base + o, header.littleEndian)
+            fun t32(o: Int): Long {
+                var v = 0L
+                if (header.littleEndian) for (i in 3 downTo 0) v = (v shl 8) or (table[base + o + i].toLong() and 0xff)
+                else for (i in 0..3) v = (v shl 8) or (table[base + o + i].toLong() and 0xff)
+                return v
+            }
+            fun t64(o: Int): Long {
+                var v = 0L
+                if (header.littleEndian) for (i in 7 downTo 0) v = (v shl 8) or (table[base + o + i].toLong() and 0xff)
+                else for (i in 0..7) v = (v shl 8) or (table[base + o + i].toLong() and 0xff)
+                return v
+            }
+            val type = t32(0)
+            if (type == 1L) { // PT_LOAD
+                val align = if (is64) t64(48) else t32(28)
+                if (align > maxAlign) maxAlign = align
+            }
+            @Suppress("UNUSED_EXPRESSION") t16(0)
+        }
+        maxAlign
+    }.getOrDefault(0L)
+
     private fun u16(bytes: ByteArray, offset: Int, little: Boolean): Int {
         val a = bytes[offset].toInt() and 0xff; val b = bytes[offset + 1].toInt() and 0xff
         return if (little) a or (b shl 8) else (a shl 8) or b

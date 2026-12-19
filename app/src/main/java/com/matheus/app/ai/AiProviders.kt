@@ -125,25 +125,55 @@ class AiProviderClient(private val vault: ApiKeyVault) {
         val key = vault.get(config.provider, config.keyId) ?: error("لم يُحفظ مفتاح للمزود المحدد")
         var lastCode = 0
         for (model in AiModelResolver.attemptOrder(config.provider, config.model)) {
-            val body = if (config.provider.nativeGemini) JSONObject().apply {
-                put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
-                put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user)))))
-                put("generationConfig", JSONObject().put("temperature", 0.4).put("maxOutputTokens", 2400))
-            }.toString() else JSONObject().apply {
-                put("model", model); put("temperature", 0.4); put("max_tokens", 2400)
-                put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", system)).put(JSONObject().put("role", "user").put("content", user)))
-            }.toString()
-            val url = if (config.provider.nativeGemini) "${config.provider.baseUrl}/models/$model:generateContent?key=${enc(key)}" else "${config.provider.baseUrl}/chat/completions"
-            val response = request("POST", url, key, body)
-            if (response.code == 404) { lastCode = 404; continue }
-            require(response.code in 200..299) { arabicProviderError(config.provider, response.code) }
-            val json = JSONObject(response.body)
-            val text = if (config.provider.nativeGemini) json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")
-                else json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
-            if (!text.isNullOrBlank()) { onModelUsed(model); return@runCatching text }
-            error("استجابة ${config.provider.title} بلا نص")
+            // Long answers are continued automatically instead of being cut off:
+            // when the provider stops at its output limit we ask it to continue
+            // exactly where it stopped and concatenate every part in full.
+            val combined = StringBuilder()
+            var prompt = user
+            var modelFailed404 = false
+            for (round in 0 until MAX_CONTINUATION_ROUNDS) {
+                val body = if (config.provider.nativeGemini) JSONObject().apply {
+                    put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+                    put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                    put("generationConfig", JSONObject().put("temperature", 0.4).put("maxOutputTokens", MAX_OUTPUT_TOKENS))
+                }.toString() else JSONObject().apply {
+                    put("model", model); put("temperature", 0.4); put("max_tokens", MAX_OUTPUT_TOKENS)
+                    put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", system)).put(JSONObject().put("role", "user").put("content", prompt)))
+                }.toString()
+                val url = if (config.provider.nativeGemini) "${config.provider.baseUrl}/models/$model:generateContent?key=${enc(key)}" else "${config.provider.baseUrl}/chat/completions"
+                val response = request("POST", url, key, body)
+                if (response.code == 404 && combined.isEmpty()) { lastCode = 404; modelFailed404 = true; break }
+                require(response.code in 200..299) { arabicProviderError(config.provider, response.code) }
+                val json = JSONObject(response.body)
+                val (text, truncated) = if (config.provider.nativeGemini) {
+                    val candidate = json.optJSONArray("candidates")?.optJSONObject(0)
+                    val parts = candidate?.optJSONObject("content")?.optJSONArray("parts")
+                    val joined = if (parts == null) "" else (0 until parts.length()).joinToString("") { parts.optJSONObject(it)?.optString("text").orEmpty() }
+                    joined to (candidate?.optString("finishReason") == "MAX_TOKENS")
+                } else {
+                    val choice = json.optJSONArray("choices")?.optJSONObject(0)
+                    val content = choice?.optJSONObject("message")?.optString("content").orEmpty()
+                    content to (choice?.optString("finish_reason") == "length")
+                }
+                if (text.isBlank() && combined.isEmpty()) error("استجابة ${config.provider.title} بلا نص")
+                combined.append(text)
+                if (!truncated) break
+                prompt = user + "
+
+[تابِع إجابتك السابقة من حيث توقفت تماماً دون إعادة أي جزء ودون مقدمة جديدة. آخر ما كتبتَه:
+" +
+                    combined.takeLast(2_000) + "
+]"
+            }
+            if (modelFailed404) continue
+            if (combined.isNotBlank()) { onModelUsed(model); return@runCatching combined.toString() }
         }
         error(arabicProviderError(config.provider, if (lastCode == 404) 404 else 0))
+    }
+
+    companion object {
+        const val MAX_OUTPUT_TOKENS = 8_192
+        const val MAX_CONTINUATION_ROUNDS = 6
     }
 
     private data class Response(val code: Int, val body: String)
@@ -155,7 +185,7 @@ class AiProviderClient(private val vault: ApiKeyVault) {
             if (body != null) { doOutput = true; setRequestProperty("Content-Type", "application/json") }
             if (rawUrl.contains("openrouter.ai")) { setRequestProperty("HTTP-Referer", "https://github.com/k69437254-creator/Matheus"); setRequestProperty("X-OpenRouter-Title", "Matheus Matheux") }
         }
-        return try { if (body != null) connection.outputStream.use { it.write(body.toByteArray()) }; Response(connection.responseCode, (if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty().take(64_000)) } finally { connection.disconnect() }
+        return try { if (body != null) connection.outputStream.use { it.write(body.toByteArray()) }; Response(connection.responseCode, (if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()) } finally { connection.disconnect() }
     }
     private fun parseModels(body: String): List<String> = runCatching { val a = JSONObject(body).optJSONArray("data") ?: JSONObject(body).optJSONArray("models") ?: JSONArray(); (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("id")?.takeIf(String::isNotBlank) }.take(100) }.getOrDefault(emptyList())
     private fun enc(value: String) = java.net.URLEncoder.encode(value, "UTF-8")

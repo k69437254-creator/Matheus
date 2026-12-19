@@ -34,11 +34,15 @@ class FridaEngine(private val context: android.content.Context) {
     fun gadgetNeedsDownload(): Boolean = localGadget.needsDownload()
     fun ensureGadgetReady(onDownloadProgress: (com.matheus.app.frida.LocalGadgetRuntime.DownloadProgress) -> Unit = { _ -> }) =
         localGadget.ensureReady(onDownloadProgress)
+    /**
+     * Gadget always loads in the isolated :gadget process from the UI/agent
+     * path, so a native Gadget abort cannot take down the main app.
+     */
     fun startLocalGadgetAsync(
-        scriptName: String, source: String, timeoutMs: Long = 30_000L,
+        scriptName: String, source: String, timeoutMs: Long = 45_000L,
         onProgress: (com.matheus.app.frida.LocalGadgetRuntime.Progress) -> Unit = { _ -> },
         onComplete: (Result<com.matheus.app.frida.LocalGadgetRuntime.Status>) -> Unit = { _ -> }
-    ) = localGadget.startAsync(scriptName, source, timeoutMs, onProgress, onComplete)
+    ) = com.matheus.app.frida.GadgetProcessClient.startAsync(context, scriptName, source, timeoutMs, onProgress, onComplete)
     fun stopLocalGadgetAsync(
         onProgress: (com.matheus.app.frida.LocalGadgetRuntime.Progress) -> Unit = { _ -> },
         onComplete: (Result<com.matheus.app.frida.LocalGadgetRuntime.Status>) -> Unit = { _ -> }
@@ -85,11 +89,29 @@ class FridaEngine(private val context: android.content.Context) {
     fun deleteScript(name: String) = scripts.delete(name)
     fun loadScripts(): List<Script> = scripts.list()
     fun activeSession(): FridaSession? = active
-    fun localGadgetStatus() = localGadget.status()
+    fun localGadgetStatus(): com.matheus.app.frida.LocalGadgetRuntime.Status {
+        val base = localGadget.status()
+        val alive = com.matheus.app.frida.GadgetProcessClient.gadgetProcessAlive(context)
+        val result = com.matheus.app.frida.GadgetProcessClient.readResult(context)
+        val crash = com.matheus.app.frida.GadgetProcessClient.previousNativeCrash(context)
+        return when {
+            alive && result?.ok == true -> base.copy(
+                loaded = true, ready = true, needsDownload = false,
+                state = runCatching { com.matheus.app.frida.LocalGadgetRuntime.State.valueOf(result.state) }
+                    .getOrDefault(com.matheus.app.frida.LocalGadgetRuntime.State.LOADED),
+                message = result.message + " (عملية معزولة :gadget تعمل)"
+            )
+            crash != null && !alive -> base.copy(message = crash)
+            else -> base
+        }
+    }
     fun downloadLocalGadget(onProgress: (com.matheus.app.frida.LocalGadgetRuntime.DownloadProgress) -> Unit = { _ -> }) = localGadget.downloadGadget(onProgress)
     fun cancelLocalGadgetDownload() = localGadget.cancelDownload()
     fun startLocalGadget(scriptName: String, source: String) = localGadget.start(scriptName, source)
-    fun stopLocalGadget() = localGadget.stop()
+    fun stopLocalGadget(): Result<com.matheus.app.frida.LocalGadgetRuntime.Status> {
+        com.matheus.app.frida.GadgetProcessClient.stop(context)
+        return Result.success(localGadgetStatus().copy(message = "أُرسل طلب إيقاف Gadget إلى العملية المعزولة؛ سيتحول السكربت إلى خامل دون إغلاق التطبيق."))
+    }
     fun localGadgetEvents() = localGadget.events()
     fun clearLocalGadgetEvents() = localGadget.clearEvents()
     fun exportLocalGadgetDiagnostics() = localGadget.exportDiagnostics()

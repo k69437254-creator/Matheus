@@ -1,6 +1,19 @@
 package com.matheus.app
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -26,6 +39,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -45,6 +63,11 @@ import com.matheus.app.apk.ApkEditor
 import com.matheus.app.apk.DexExplorer
 import com.matheus.app.apk.FunctionExplainer
 import com.matheus.app.crypto.FileDecryptor
+import com.matheus.app.background.AssistantEventBus
+import com.matheus.app.background.AssistantNotifications
+import com.matheus.app.background.MatheusBackgroundService
+import com.matheus.app.security.SecurityTools
+import com.matheus.app.security.AppTranslator
 import java.io.File
 import java.util.zip.ZipFile
 import kotlinx.coroutines.CancellationException
@@ -129,6 +152,38 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
             }, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "جارٍ الاختبار…" else "اختبار الاتصال وحفظ الإعداد") }
         }
         if (status.isNotBlank()) item { Text(status, color = if (status.contains("ناجح") || status.contains("نهائياً")) Color(0xFF8FE0A7) else Color(0xFFFFD08A), fontSize = 12.sp) }
+        item {
+            val memoryStore = remember(context) { UserMemoryStore(context) }
+            var memoryCount by remember { mutableIntStateOf(memoryStore.count()) }
+            Surface(color = ChatPanel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Text("الخلفية والإشعارات والذاكرة", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(
+                        "يعمل Matheus بخدمة أمامية حتى تصلك رسائل Matheux بإشعار هاتف وبانر داخل التطبيق. " +
+                            "الإشعار المنبثق فوق التطبيقات الأخرى اختياري ويحتاج إذن «الظهور فوق التطبيقات» من النظام. " +
+                            "قيود بطارية بعض الشركات قد توقف الخلفية رغم ذلك.",
+                        color = ChatMuted, fontSize = 12.sp, lineHeight = 18.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { MatheusBackgroundService.start(context); status = "بدأت خدمة الخلفية" }, modifier = Modifier.weight(1f)) { Text("تشغيل الخلفية") }
+                        OutlinedButton(onClick = { MatheusBackgroundService.stop(context); status = "أُوقفت خدمة الخلفية" }, modifier = Modifier.weight(1f)) { Text("إيقافها") }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (AssistantNotifications.canOverlay(context)) status = "إذن الإشعار المنبثق فوق التطبيقات ممنوح"
+                            else runCatching { context.startActivity(AssistantNotifications.overlayPermissionIntent(context)) }
+                                .onFailure { status = "تعذّر فتح إعدادات الإذن: ${it.message}" }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("إذن الإشعار المنبثق فوق التطبيقات (اختياري)") }
+                    Text("ذاكرة التفضيلات المحلية: $memoryCount حقيقة (دون أسرار)", color = ChatMuted, fontSize = 12.sp)
+                    OutlinedButton(
+                        onClick = { memoryStore.clear(); memoryCount = 0; status = "تم مسح ذاكرة التفضيلات" },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("مسح الذاكرة") }
+                }
+            }
+        }
     }
 }
 
@@ -154,10 +209,51 @@ private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: F
         )
     }
     is MatheuxCommand.WebsiteScan -> {
+        // Authorized defensive inspection: discovered APIs + header/TLS/cookie/CORS
+        // findings with evidence and remediation. No exploitation is performed.
         WebsiteInspector.inspectCached(command.url).fold(
-            { report -> CommandOutcome(report.render(), suggestions = listOf("اشرح لي", "الأدلة")) },
+            { report ->
+                val headerResult = SecurityTools.analyzeWebsiteHeaders(report)
+                val tlsResult = report.tls?.let { SecurityTools.evaluateTls(report.finalUrl, it) }
+                CommandOutcome(
+                    buildString {
+                        appendLine(report.render())
+                        appendLine()
+                        appendLine(headerResult.render())
+                        tlsResult?.let { appendLine(); appendLine(it.render()) }
+                    },
+                    report.evidence.map { it.id },
+                    listOf("اشرح لي", "أدوات الأمن")
+                )
+            },
             { CommandOutcome("تعذّر فحص الموقع: ${it.message ?: it.javaClass.simpleName}") }
         )
+    }
+    MatheuxCommand.SecurityToolsCatalog -> CommandOutcome(
+        buildString {
+            appendLine("أدوات الأمن السيبراني التعليمية المصرّحة (${SecurityTools.catalog().size}) — كلها حقيقية ومربوطة بي:")
+            SecurityTools.catalog().forEachIndexed { index, tool ->
+                appendLine("${index + 1}. ${tool.titleAr} (${tool.id})${if (tool.requiresAuthorization) " — يتطلب تصريحاً" else ""}")
+                appendLine("   ماذا تنفّذ: ${tool.descriptionAr}")
+                appendLine("   حدودها: ${tool.limitsAr}")
+            }
+            appendLine("جرّب: «افحص موقع https://example.com» أو «فك jwt <رمز>» أو أرفق HAR/ملفاً وسأحلّله بالأداة المناسبة.")
+        },
+        suggestions = listOf("افحص التطبيق", "استخرج API", "مساعدة")
+    )
+    MatheuxCommand.TranslateApp -> {
+        val current = report ?: return CommandOutcome("اختر APK أولاً من تبويب فحص APK ثم قل: ترجم التطبيق")
+        runCatching {
+            val bundle = AppTranslator.extract(current.apkFile)
+            val bundleFile = File(workDir, "translation-bundle.json")
+            bundleFile.writeText(bundle.toJson(), Charsets.UTF_8)
+            CommandOutcome(
+                AppTranslator.renderChecklist(bundle) +
+                    "\n\nحزمة الترجمة الكاملة محفوظة في ${bundleFile.absolutePath} (${bundle.dictionary().size} نصاً قابلاً للترجمة)." +
+                    "\nملاحظة التوقيع: أي تعديل يُبطل التوقيع الأصلي؛ إعادة التوقيع تكون بمفتاحك المصرّح عبر ApkEditor، والحفاظ على نفس توقيع المطوّر الأصلي مستحيل دون مفتاحه الخاص.",
+                suggestions = listOf("مساعدة", "ملخص التقرير")
+            )
+        }.getOrElse { CommandOutcome("تعذّر استخراج نصوص الترجمة: ${it.message}") }
     }
     is MatheuxCommand.InjectHook -> {
         val engine = frida ?: return CommandOutcome("محرك Frida غير متاح في هذه الشاشة.")
@@ -192,8 +288,8 @@ private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: F
                 { api -> CommandOutcome(
                     buildString {
                         appendLine("استخراج API من ${current.name}: ${api.endpoints.size} نقطة، ${api.hosts.size} مضيفاً${if (api.truncated) " (مقتطع عند الحد)" else ""}")
-                        api.endpoints.take(30).forEach { appendLine("• ${it.value} [${it.confidence}]") }
-                        if (api.hosts.isNotEmpty()) appendLine("المضيفون: ${api.hosts.take(15).joinToString()}")
+                        api.endpoints.forEach { appendLine("• ${it.value} [${it.confidence}]") }
+                        if (api.hosts.isNotEmpty()) appendLine("المضيفون: ${api.hosts.joinToString()}")
                     },
                     api.evidence.map { it.id }, listOf("ابحث عن الأسرار", "الأدلة")
                 ) },
@@ -203,7 +299,7 @@ private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: F
                 { secrets -> CommandOutcome(
                     buildString {
                         appendLine("فحص الأسرار: ${secrets.candidates.size} مرشحاً في ${secrets.scannedFiles} ملفاً — القيم كاملة كما وُجدت:")
-                        secrets.candidates.take(30).forEach { appendLine(formatSecretFull(it.label, it.provider, it.classification.name, it.confidence.name, it.source, it.line, it.rawValue)) }
+                        secrets.candidates.forEach { appendLine(formatSecretFull(it.label, it.provider, it.classification.name, it.confidence.name, it.source, it.line, it.rawValue)) }
                     },
                     suggestions = listOf("استخرج API", "ملخص التقرير")
                 ) },
@@ -213,7 +309,7 @@ private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: F
                 { crypto -> CommandOutcome(
                     buildString {
                         appendLine("مؤشرات التشفير في DEX: ${crypto.findings.size} (مراجع نصية، لا تثبت الاستخدام وقت التشغيل)")
-                        crypto.findings.take(20).forEach { appendLine("• ${it.title} [${it.severity}/${it.confidence}]") }
+                        crypto.findings.forEach { appendLine("• ${it.title} [${it.severity}/${it.confidence}]") }
                         crypto.warnings.forEach { appendLine("⚠ $it") }
                     },
                     crypto.evidence.map { it.id }, listOf("الأدلة", "حالة فريدا")
@@ -229,7 +325,7 @@ private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: F
                             .forEach { appendLine("• ${it.key}: ${it.value.size}") }
                         appendLine("ابحث بكلمة: ابحث عن login")
                     },
-                    evidence.take(30).map { it.id }, listOf("ملخص التقرير", "استخرج API")
+                    evidence.map { it.id }, listOf("ملخص التقرير", "استخرج API")
                 )
             }
             MatheuxCommand.ReportSummary -> CommandOutcome(
@@ -249,7 +345,7 @@ private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: F
                     if (matches.isEmpty()) "لا أدلة مطابقة لـ«${command.query}» في الجلسة الحالية."
                     else buildString {
                         appendLine("أدلة مطابقة (${matches.size}):")
-                        matches.take(15).forEach { appendLine("• ${it.title} • ${it.source} [${it.confidence}]\n  ${it.detail.take(220)}") }
+                        matches.forEach { appendLine("• ${it.title} • ${it.source} [${it.confidence}]\n  ${it.detail}") }
                     },
                     matches.map { it.evidenceId }, listOf("الأدلة", "ملخص التقرير")
                 )
@@ -297,6 +393,75 @@ private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: F
     }
 }
 
+
+/**
+ * Executes a clarified + authorized agent intent with the app's real tools.
+ * Injection into another app still requires a verified backend (root server
+ * or Gadget in an owned build); when that is absent the script is generated,
+ * the local isolated Gadget path is used for Matheus itself, and the exact
+ * blocker is reported instead of a fabricated success.
+ */
+private fun executeAuthorizedIntent(
+    intent: IntentState,
+    report: ApkReport?,
+    frida: FridaEngine?,
+    context: android.content.Context,
+    attachments: List<StoredAttachment>
+): CommandOutcome {
+    val goal = intent.goal ?: "مراقبة"
+    val steps = StringBuilder()
+    steps.appendLine("تنفيذ مصرّح: $goal${intent.targetApp?.let { " في $it" } ?: ""}")
+    intent.steps.forEachIndexed { index, step -> steps.appendLine("${index + 1}. $step") }
+    val screenshotTerms = attachments.flatMap {
+        AttachmentContext.searchTermsFromScreenshotText(it.ocrText.ifBlank { it.extractedText })
+    }.distinct()
+    if (screenshotTerms.isNotEmpty()) {
+        steps.appendLine("كلمات من اللقطة المرفقة: ${screenshotTerms.joinToString()}")
+    }
+    val engine = frida ?: return CommandOutcome(
+        steps.toString() + "\nمحرك Frida غير متاح في هذه الشاشة؛ لم يُنفَّذ حقن.",
+        suggestions = listOf("حالة فريدا")
+    )
+    val status = engine.inspect()
+    steps.appendLine("حالة Backend: ${status.state} — ${status.message}")
+    val hooks = report?.let { current ->
+        val query = (screenshotTerms + listOf(goal)).joinToString(" ")
+        MatheuxPlanner().plan(current.analysis, query).hooks
+    }.orEmpty()
+    val script = when {
+        hooks.isNotEmpty() -> engine.generateHookScript(
+            hooks.first().className.substringAfterLast('.').ifBlank { hooks.first().className },
+            Regex("->([A-Za-z_$][A-Za-z0-9_$]*)").find(hooks.first().methodSignature)?.groupValues?.getOrNull(1) ?: "onCreate"
+        )
+        goal.contains("شبكة") || goal.contains("network", true) -> engine.networkTraceScript()
+        goal.contains("تشفير") || goal.contains("crypto", true) -> engine.cryptoTraceScript()
+        else -> "Matheus.emit('agent', 'Authorized Matheux session started for goal: " +
+            goal.replace("'", "") + "');"
+    }
+    if (hooks.isNotEmpty()) {
+        steps.appendLine("Hook من دليل DEX حقيقي: ${hooks.first().methodSignature} [${hooks.first().confidence}]")
+    }
+    // Real execution in the isolated Gadget process; completion is reported
+    // by notification/banner when the native result arrives.
+    engine.startLocalGadgetAsync(
+        "matheux-agent", script,
+        onComplete = { result ->
+            AssistantNotifications.notifyAssistantMessage(
+                context, "Matheux — نتيجة الحقن",
+                result.fold({ it.message }, { "فشل تشغيل Gadget المعزول: ${it.message}" })
+            )
+        }
+    )
+    steps.appendLine("بدأ التشغيل في عملية Gadget المعزولة :gadget؛ ستصلك النتيجة الحقيقية بإشعار وبانر، وتظهر الأحداث في شاشة Frida.")
+    if (report != null && intent.targetApp != null &&
+        !intent.targetApp.contains(report.packageName) && !intent.targetApp.contains(report.name)
+    ) {
+        steps.appendLine("تنبيه نطاق: الهدف المذكور (${intent.targetApp}) ليس APK المحلَّل حالياً (${report.name})؛ حقن تطبيق آخر يتطلب Root وfrida-server متحققاً أو نسخة Gadget تملكها، ولم أدّعِ حقنه.")
+    }
+    steps.appendLine("\nالسكربت المنفَّذ:\n$script")
+    return CommandOutcome(steps.toString(), suggestions = listOf("حالة فريدا", "الأدلة"))
+}
+
 @Composable
 fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: (String) -> Unit = {}, modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -317,6 +482,37 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
     var showConversations by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val memoryStore = remember(context) { UserMemoryStore(context) }
+    val attachmentStore = remember(context) { AttachmentStore(context) }
+    var pendingAttachments by remember { mutableStateOf<List<StoredAttachment>>(emptyList()) }
+    var pendingIntent by remember { mutableStateOf<IntentState?>(null) }
+    val banner by AssistantEventBus.banner.collectAsState()
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* result reflected in system settings; chat works either way */ }
+    val attachmentPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                status = "جارٍ قراءة المرفقات (OCR للصور)…"
+                val imported = withContext(Dispatchers.IO) {
+                    uris.mapNotNull { uri -> runCatching { attachmentStore.import(uri) }.getOrNull() }
+                }
+                pendingAttachments = pendingAttachments + imported
+                status = if (imported.isEmpty()) "تعذّر قراءة المرفقات المختارة"
+                else "أُرفق ${imported.size} ملفاً؛ اكتب طلبك ثم أرسل"
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        MatheusBackgroundService.start(context)
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     LaunchedEffect(report?.projectId, report?.analysis?.session?.id) {
         runCatching {
@@ -338,74 +534,206 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
     }
 
     fun send(rawText: String) {
-        val text = rawText.trim()
+        val attachments = pendingAttachments
+        val text = rawText.trim().ifBlank {
+            if (attachments.isNotEmpty()) "حلّل المرفق المرسل" else ""
+        }
         if (text.isEmpty() || busy) return
         val conversation = active ?: runCatching { repository.new(report?.projectId, report?.analysis?.session?.id) }.getOrNull()
         if (conversation == null) { status = "تعذّر إنشاء محادثة"; return }
-        query = ""; busy = true; status = ""
+        query = ""; pendingAttachments = emptyList(); busy = true; status = ""
+        playSendSound()
+        MatheusBackgroundService.start(context)
         scope.launch {
             val task = runCatching { taskRepository.update(taskRepository.create(conversation.id, text), "running") }.getOrNull()
             try {
+                val userMessage = MatheuxMessage(
+                    role = "user", text = text,
+                    attachments = attachments.map { it.name }
+                )
                 val withUser = conversation.copy(
                     title = if (conversation.messages.isEmpty()) text.take(60) else conversation.title,
-                    messages = conversation.messages + MatheuxMessage(role = "user", text = text),
+                    messages = conversation.messages + userMessage,
                     updatedAt = System.currentTimeMillis()
                 )
                 conversations = withContext(Dispatchers.IO) { repository.save(withUser); repository.list() }
                 activeId = conversation.id
+                withContext(Dispatchers.IO) { runCatching { memoryStore.learnFrom(text) } }
 
-                val parsed = MatheuxCommandParser.parse(text)
-                val command = if (parsed == MatheuxCommand.ExplainLast) null else parsed
-                val explainLast = if (parsed == MatheuxCommand.ExplainLast)
-                    conversation.messages.lastOrNull { it.role == "tool" || it.role == "assistant" }?.text else null
+                val attachmentContext = attachments.joinToString("\n\n") { it.contextForAssistant() }
+                val knownApps = listOfNotNull(report?.name, report?.packageName)
                 val outcome: CommandOutcome
                 val role: String
-                if (command != null) {
-                    outcome = withContext(Dispatchers.IO) { runCatching { executeCommand(command, report, frida, context.filesDir) }
-                        .getOrElse { CommandOutcome("فشل تنفيذ الأمر: ${it.message ?: it.javaClass.simpleName}") } }
-                    role = "tool"
-                } else {
-                    // سؤال حر: سياق آخر تحليل + أدلة مسترجعة يذهبان للمزود إن وُجد مفتاح محفوظ.
-                    val model = settings.model(provider); val keyId = settings.keyId(provider)
-                    if (!vault.has(provider, keyId)) {
-                        outcome = CommandOutcome(
-                            "لا يوجد مفتاح محفوظ لمزود ${provider.title}. احفظه مرة واحدة من تبويب الإعدادات وسيبقى محفوظاً، أو استخدم أوامري المحلية (اكتب: مساعدة).",
-                            suggestions = listOf("مساعدة", "افحص التطبيق")
-                        )
+                val parsed = MatheuxCommandParser.parse(text)
+                when {
+                    // Deterministic developer identity, any phrasing.
+                    DeveloperIdentity.isDeveloperQuestion(text) -> {
+                        outcome = CommandOutcome(DeveloperIdentity.answer())
                         role = "assistant"
-                    } else {
-                        val plan = report?.let { planner.plan(it.analysis, explainLast ?: text) }
-                        val history = conversation.messages.takeLast(8).joinToString("\n") {
-                            (if (it.role == "user") "المستخدم" else if (it.role == "tool") "نتيجة أداة" else "Matheux") + ": " + it.text.take(1200)
-                        }
-                        val ask = if (explainLast != null)
-                            "اشرح لي آخر نتيجة التالية وناقشها: ماذا تعني، وما أهميتها، وما الخطوة التالية؟\n$explainLast"
-                        else text
-                        val contextText = buildString {
-                            if (history.isNotBlank()) appendLine("سجل المحادثة الأخير:\n$history\n")
-                            append(plan?.let { planner.userContext(it, ask) }
-                                ?: "طلب المستخدم: $ask\nلا توجد جلسة تحليل APK مفتوحة حالياً؛ ناقش واشرح دون اختراع نتائج فحص.")
-                        }
-                        val result = withContext(Dispatchers.IO) {
-                            settings.select(provider, model, keyId)
-                            AiProviderClient(vault).complete(ProviderConfig(provider, model, keyId), planner.systemPrompt(), contextText) { used ->
-                                if (used != model) settings.select(provider, used, keyId)
+                    }
+                    parsed == MatheuxCommand.ShowMemory -> {
+                        val facts = withContext(Dispatchers.IO) { memoryStore.facts() }
+                        outcome = CommandOutcome(
+                            if (facts.isEmpty()) "لا ذاكرة محفوظة بعد. أتعلم تفضيلاتك الصريحة فقط (دون أسرار) وأستخدمها لتخصيص الأسلوب."
+                            else buildString {
+                                appendLine("ذاكرتي المحلية عنك (${facts.size}):")
+                                facts.forEach { appendLine("- ${it.kind}: ${it.value}") }
+                                appendLine("قل «امسح الذاكرة» لحذفها كلها.")
                             }
-                        }
-                        outcome = result.fold(
-                            { reply -> CommandOutcome(reply, plan?.evidence?.map { it.evidenceId }.orEmpty(), listOf("الأدلة", "ملخص التقرير")) },
-                            { error -> CommandOutcome(error.message ?: "تعذّر رد ${provider.title}؛ المفتاح ما زال محفوظاً.", suggestions = listOf("مساعدة")) }
                         )
                         role = "assistant"
                     }
+                    parsed == MatheuxCommand.ClearMemory -> {
+                        withContext(Dispatchers.IO) { memoryStore.clear() }
+                        outcome = CommandOutcome("تم مسح ذاكرة التفضيلات المحلية بالكامل.")
+                        role = "assistant"
+                    }
+                    // Agent intent flow: clarify -> authorize -> execute.
+                    else -> {
+                        val confirmingAuthorization = pendingIntent?.stage == IntentStage.READY_FOR_AUTHORIZATION &&
+                            Regex("(?i)^(نعم|اي|أي|مصرح|مصرّح|مسموح|نفذ|نفّذ|تابع|yes|authorized|go)\\b")
+                                .containsMatchIn(text.trim())
+                        val plan = AgentIntentPlanner.plan(text, knownApps, pendingIntent)
+                        when {
+                            confirmingAuthorization -> {
+                                val intent = pendingIntent!!
+                                pendingIntent = null
+                                outcome = withContext(Dispatchers.IO) {
+                                    executeAuthorizedIntent(intent, report, frida, context, attachments)
+                                }
+                                role = "tool"
+                            }
+                            plan.needsClarification -> {
+                                pendingIntent = plan
+                                outcome = CommandOutcome(
+                                    plan.clarificationQuestion ?: "ما الذي تريده بالضبط؟",
+                                    suggestions = listOf("مراقبة الدوال", "تتبع الشبكة", "فحص التشفير", "تسجيل الدخول")
+                                )
+                                role = "assistant"
+                            }
+                            plan.stage == IntentStage.READY_FOR_AUTHORIZATION -> {
+                                pendingIntent = plan
+                                outcome = CommandOutcome(
+                                    buildString {
+                                        appendLine("فهمت الهدف: ${plan.goal ?: text}${plan.targetApp?.let { " في $it" } ?: ""}.")
+                                        appendLine("خطواتي:")
+                                        plan.steps.forEachIndexed { index, step -> appendLine("${index + 1}. $step") }
+                                        appendLine("أكّد أن هذا التطبيق/الموقع ضمن نطاق اختبار مصرّح به بكتابة «مصرّح، نفّذ» وسأنفّذ بنفسي دون تدخل إضافي.")
+                                    },
+                                    suggestions = listOf("مصرّح، نفّذ")
+                                )
+                                role = "assistant"
+                            }
+                            parsed != null && parsed != MatheuxCommand.ExplainLast -> {
+                                outcome = withContext(Dispatchers.IO) {
+                                    runCatching { executeCommand(parsed, report, frida, context.filesDir) }
+                                        .getOrElse { CommandOutcome("فشل تنفيذ الأمر: ${it.message ?: it.javaClass.simpleName}") }
+                                }
+                                role = "tool"
+                            }
+                            attachments.isNotEmpty() && report != null &&
+                                Regex("ابحث|مكان|صورة|لقطة|search|where").containsMatchIn(text) -> {
+                                // Screenshot -> OCR keywords -> evidence search in the lab app.
+                                val terms = attachments.flatMap { attachment ->
+                                    AttachmentContext.searchTermsFromScreenshotText(
+                                        attachment.ocrText.ifBlank { attachment.extractedText }
+                                    )
+                                }.distinct()
+                                val matches = terms.flatMap { term ->
+                                    MatheuxEvidenceRetriever().find(report.analysis, term)
+                                }.distinctBy { it.evidenceId }
+                                outcome = CommandOutcome(
+                                    buildString {
+                                        appendLine(attachmentContext)
+                                        appendLine()
+                                        if (terms.isEmpty()) {
+                                            appendLine("لم يستخرج OCR كلمات قابلة للبحث من الصورة؛ جرّب لقطة أوضح أو اكتب اسم الشاشة/الدالة.")
+                                        } else {
+                                            appendLine("كلمات مستخرجة من اللقطة: ${terms.joinToString()}")
+                                            if (matches.isEmpty()) appendLine("لا أدلة مطابقة في تحليل ${report.name} الحالي لهذه الكلمات.")
+                                            else {
+                                                appendLine("أماكن مطابقة في الأدلة (${matches.size}):")
+                                                matches.forEach { appendLine("• ${it.title} • ${it.source} [${it.confidence}]\n  ${it.detail}") }
+                                                appendLine("قل «احقن هذا المكان» وسأسألك عن الهدف ثم أنفّذ ضمن نطاق مصرّح.")
+                                            }
+                                        }
+                                    },
+                                    matches.map { it.evidenceId },
+                                    listOf("احقن هذا المكان", "الأدلة")
+                                )
+                                role = "tool"
+                            }
+                            else -> {
+                                val explainLast = if (parsed == MatheuxCommand.ExplainLast)
+                                    conversation.messages.lastOrNull { it.role == "tool" || it.role == "assistant" }?.text else null
+                                val model = settings.model(provider); val keyId = settings.keyId(provider)
+                                if (!vault.has(provider, keyId)) {
+                                    outcome = CommandOutcome(
+                                        "لا يوجد مفتاح محفوظ لمزود ${provider.title}. احفظه مرة واحدة من تبويب الإعدادات وسيبقى محفوظاً، أو استخدم أوامري المحلية (اكتب: مساعدة)." +
+                                            if (attachmentContext.isNotBlank()) "\n\n$attachmentContext" else "",
+                                        suggestions = listOf("مساعدة", "أدوات الأمن", "افحص التطبيق")
+                                    )
+                                    role = "assistant"
+                                } else {
+                                    val evidencePlan = report?.let { planner.plan(it.analysis, explainLast ?: text) }
+                                    // Long session memory: full recent history, never clipped per message.
+                                    val history = conversation.messages.takeLast(24).joinToString("\n") {
+                                        (if (it.role == "user") "المستخدم" else if (it.role == "tool") "نتيجة أداة" else "Matheux") + ": " + it.text
+                                    }
+                                    val ask = buildString {
+                                        append(if (explainLast != null)
+                                            "اشرح لي آخر نتيجة التالية وناقشها: ماذا تعني، وما أهميتها، وما الخطوة التالية؟\n$explainLast"
+                                        else text)
+                                        if (attachmentContext.isNotBlank()) {
+                                            appendLine()
+                                            appendLine()
+                                            appendLine(attachmentContext)
+                                        }
+                                    }
+                                    val memorySummary = withContext(Dispatchers.IO) {
+                                        runCatching { memoryStore.relevantSummary(text) }.getOrDefault("")
+                                    }
+                                    val contextText = buildString {
+                                        if (history.isNotBlank()) appendLine("سجل المحادثة:\n$history\n")
+                                        append(evidencePlan?.let { planner.userContext(it, ask) }
+                                            ?: "طلب المستخدم: $ask\nلا توجد جلسة تحليل APK مفتوحة حالياً؛ ناقش واشرح دون اختراع نتائج فحص.")
+                                    }
+                                    val result = withContext(Dispatchers.IO) {
+                                        settings.select(provider, model, keyId)
+                                        AiProviderClient(vault).complete(
+                                            ProviderConfig(provider, model, keyId),
+                                            planner.systemPrompt(memorySummary), contextText
+                                        ) { used -> if (used != model) settings.select(provider, used, keyId) }
+                                    }
+                                    val isFirstAssistant = conversation.messages.none { it.role == "assistant" }
+                                    outcome = result.fold(
+                                        { reply ->
+                                            CommandOutcome(
+                                                AssistantTextCleaner.clean(reply, isFirstAssistant),
+                                                evidencePlan?.evidence?.map { it.evidenceId }.orEmpty(),
+                                                listOf("الأدلة", "ملخص التقرير")
+                                            )
+                                        },
+                                        { error -> CommandOutcome(error.message ?: "تعذّر رد ${provider.title}؛ المفتاح ما زال محفوظاً.", suggestions = listOf("مساعدة")) }
+                                    )
+                                    role = "assistant"
+                                }
+                            }
+                        }
+                    }
                 }
+                val reaction = ReactionEngine.choose(text, assistantUnderstood = true)
                 val finalConversation = withUser.copy(
-                    messages = withUser.messages + MatheuxMessage(role = role, text = outcome.text, evidenceIds = outcome.evidenceIds),
+                    messages = withUser.messages.map { message ->
+                        if (message.id == userMessage.id && reaction != null) message.copy(reaction = reaction) else message
+                    } + MatheuxMessage(role = role, text = outcome.text, evidenceIds = outcome.evidenceIds),
                     updatedAt = System.currentTimeMillis()
                 )
                 conversations = withContext(Dispatchers.IO) { repository.save(finalConversation); repository.list() }
                 activeId = conversation.id
                 if (outcome.suggestions.isNotEmpty()) suggestions = outcome.suggestions
+                // Phone notification + in-app banner + optional overlay.
+                AssistantNotifications.notifyAssistantMessage(context, "Matheux", outcome.text)
                 task?.let { runCatching { taskRepository.update(it, "succeeded") } }
             } catch (error: CancellationException) {
                 task?.let { runCatching { taskRepository.update(it, "cancelled", "أُلغيت") } }
@@ -419,14 +747,24 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Box(modifier.fillMaxSize().background(ChatBg)) {
-        CircuitBackground(Modifier.fillMaxSize())
+        CrowBackground(Modifier.fillMaxSize())
         Column(Modifier.fillMaxSize()) {
             // ترويسة مثل واتساب
             Surface(color = ChatPanel.copy(alpha = 0.92f), modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box {
                         Surface(color = ChatPanel, shape = CircleShape, modifier = Modifier.size(44.dp).border(1.5.dp, ChatGold, CircleShape)) {
-                            Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.SmartToy, null, tint = ChatGold) }
+                            val avatar = remember(context) { MatheuxAvatar.bitmap(context) }
+                            if (avatar != null) {
+                                Image(
+                                    bitmap = avatar.asImageBitmap(),
+                                    contentDescription = "Matheux",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize().clip(CircleShape)
+                                )
+                            } else {
+                                Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.SmartToy, null, tint = ChatGold) }
+                            }
                         }
                         Box(Modifier.size(11.dp).align(Alignment.BottomEnd).background(ChatAccent, CircleShape).border(2.dp, ChatBg, CircleShape))
                     }
@@ -435,7 +773,7 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                         Text("Matheux", color = ChatSilver, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         Text(
                             when {
-                                busy -> "جارٍ التنفيذ…"
+                                busy -> "جاري الكتابة…"
                                 report != null -> "متصل بتحليل ${report.name}"
                                 else -> "متصل بأدوات Matheus"
                             },
@@ -449,6 +787,29 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                     OutlinedButton(onClick = { showConversations = !showConversations },
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = ChatGold),
                         border = androidx.compose.foundation.BorderStroke(1.dp, ChatGoldSoft)) { Text("المحادثات", fontSize = 12.sp) }
+                }
+            }
+            AnimatedVisibility(
+                visible = banner != null,
+                enter = slideInVertically { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut()
+            ) {
+                banner?.let { current ->
+                    Surface(
+                        color = Color(0xFF0B2E22), shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+                            .border(1.dp, ChatGold, RoundedCornerShape(14.dp))
+                    ) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("🐦‍⬛", fontSize = 18.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(current.title, color = ChatGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text(current.text, color = ChatSilver, fontSize = 12.sp, maxLines = 3)
+                            }
+                            TextButton(onClick = { AssistantEventBus.dismiss() }) { Text("إغلاق", color = ChatGold) }
+                        }
+                    }
                 }
             }
             if (showConversations) {
@@ -475,7 +836,7 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                 if (messages.isEmpty()) item {
                     Surface(color = BubbleTool, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            "مرحباً، أنا Matheux متصل بأدوات Matheus وأنفّذ بنفسي من المحادثة.\nجرّب: «افحص التطبيق» أو «استخرج API» أو «افحص موقع https://example.com» أو اكتب «مساعدة».",
+                            "جرّب: «افحص التطبيق» أو «أدوات الأمن» أو «احقن تطبيق …» أو أرفق صورة/ملفاً من زر +.",
                             color = ChatSilver, fontSize = 12.sp, modifier = Modifier.padding(12.dp)
                         )
                     }
@@ -485,9 +846,9 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                         Surface(color = BubbleTheirs, shape = RoundedCornerShape(12.dp)) {
                             Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(Modifier.size(14.dp), color = ChatAccent, strokeWidth = 2.dp)
+                                TypingDots()
                                 Spacer(Modifier.width(8.dp))
-                                Text("جارٍ التنفيذ…", color = ChatMuted, fontSize = 12.sp)
+                                Text("جاري الكتابة…", color = ChatMuted, fontSize = 12.sp)
                             }
                         }
                     }
@@ -500,14 +861,28 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                     AssistChip(onClick = { send(suggestion) }, enabled = !busy, label = { Text(suggestion, fontSize = 11.sp) })
                 }
             }
+            if (pendingAttachments.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    pendingAttachments.forEach { attachment ->
+                        AssistChip(
+                            onClick = { pendingAttachments = pendingAttachments - attachment },
+                            label = { Text("📎 ${attachment.name} ✕", fontSize = 11.sp) }
+                        )
+                    }
+                }
+            }
             // شريط إدخال سفلي
             Row(
                 Modifier.fillMaxWidth().background(ChatBg).padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { status = "المرفقات: اختر APK من تبويب فحص APK ثم ناقشني عنه هنا" },
+                IconButton(onClick = { attachmentPicker.launch(arrayOf("*/*")) },
                     modifier = Modifier.size(44.dp).border(1.dp, ChatGoldSoft, CircleShape)) {
-                    Icon(Icons.Default.Add, "إضافة", tint = ChatGold)
+                    Icon(Icons.Default.Add, "إرفاق صورة أو ملف", tint = ChatGold)
                 }
                 Spacer(Modifier.width(6.dp))
                 OutlinedTextField(
@@ -562,7 +937,19 @@ private fun CircuitBackground(modifier: Modifier = Modifier) {
 private fun ChatBubble(message: MatheuxMessage) {
     val mine = message.role == "user"
     val tool = message.role == "tool"
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
+    val context = LocalContext.current
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
+        if (!mine) {
+            val avatar = remember(context) { MatheuxAvatar.bitmap(context) }
+            if (avatar != null) {
+                Image(
+                    bitmap = avatar.asImageBitmap(), contentDescription = "Matheux",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(30.dp).clip(CircleShape).border(1.dp, ChatGoldSoft, CircleShape)
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+        }
         Surface(
             color = when { mine -> BubbleMine; tool -> BubbleTool; else -> BubbleTheirs },
             shape = RoundedCornerShape(
@@ -575,7 +962,18 @@ private fun ChatBubble(message: MatheuxMessage) {
         ) {
             Column(Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
                 if (tool) Text("⚙ نتيجة تنفيذ", color = ChatGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                if (message.attachments.isNotEmpty()) {
+                    message.attachments.forEach { name ->
+                        Text("📎 $name", color = ChatGold, fontSize = 11.sp)
+                    }
+                }
+                // Full text, selectable, never ellipsized.
                 SelectionContainer { Text(message.text, color = ChatSilver, fontSize = 13.sp, lineHeight = 19.sp) }
+                message.reaction?.let { reaction ->
+                    Surface(color = ChatPanel, shape = CircleShape, modifier = Modifier.align(Alignment.End).border(1.dp, ChatGoldSoft, CircleShape)) {
+                        Text(reaction, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                    }
+                }
                 if (message.evidenceIds.isNotEmpty()) Text("أدلة: ${message.evidenceIds.size}", color = ChatMuted, fontSize = 9.sp)
                 Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -589,6 +987,83 @@ private fun ChatBubble(message: MatheuxMessage) {
                 }
             }
         }
+    }
+}
+
+/** Dark, eerie chat backdrop: moon, mist and flocks of crows drawn in code. */
+@Composable
+private fun CrowBackground(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "crows")
+    val drift by transition.animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(26_000), RepeatMode.Reverse), label = "drift"
+    )
+    Canvas(modifier) {
+        // Moon
+        drawCircle(Color(0xFFD8D2BE).copy(alpha = 0.16f), radius = size.minDimension * 0.16f,
+            center = Offset(size.width * 0.82f, size.height * 0.13f))
+        drawCircle(Color(0xFF07120E).copy(alpha = 0.55f), radius = size.minDimension * 0.145f,
+            center = Offset(size.width * 0.86f, size.height * 0.11f))
+        // Mist bands
+        repeat(5) { band ->
+            val y = size.height * (0.18f + band * 0.18f)
+            drawLine(Color(0xFF9DB4A8).copy(alpha = 0.045f), Offset(0f, y), Offset(size.width, y - 30f), strokeWidth = 26f)
+        }
+        // Crow flocks: simple two-arc silhouettes at varied depth.
+        val crow = Color(0xFF050807).copy(alpha = 0.85f)
+        val flock = listOf(
+            Triple(0.14f, 0.10f, 15f), Triple(0.26f, 0.16f, 11f), Triple(0.38f, 0.08f, 18f),
+            Triple(0.55f, 0.15f, 12f), Triple(0.66f, 0.07f, 16f), Triple(0.20f, 0.30f, 9f),
+            Triple(0.72f, 0.28f, 10f), Triple(0.46f, 0.24f, 8f), Triple(0.88f, 0.34f, 12f),
+            Triple(0.08f, 0.46f, 8f), Triple(0.92f, 0.55f, 9f), Triple(0.60f, 0.42f, 7f)
+        )
+        flock.forEachIndexed { index, (fx, fy, wing) ->
+            val cx = size.width * fx + (drift - 0.5f) * 36f * (if (index % 2 == 0) 1f else -1f)
+            val cy = size.height * fy + kotlin.math.sin((drift * 6.28f) + index) * 5f
+            val flap = wing * (0.55f + 0.45f * kotlin.math.abs(kotlin.math.sin(drift * 12.56f + index * 1.7f)))
+            val path = Path().apply {
+                moveTo(cx - wing, cy - flap * 0.55f)
+                quadraticBezierTo(cx - wing * 0.45f, cy + flap * 0.25f, cx, cy)
+                quadraticBezierTo(cx + wing * 0.45f, cy + flap * 0.25f, cx + wing, cy - flap * 0.55f)
+                quadraticBezierTo(cx + wing * 0.4f, cy - flap * 0.1f, cx, cy + wing * 0.22f)
+                quadraticBezierTo(cx - wing * 0.4f, cy - flap * 0.1f, cx - wing, cy - flap * 0.55f)
+                close()
+            }
+            drawPath(path, crow)
+            drawCircle(crow, radius = wing * 0.16f, center = Offset(cx + wing * 0.28f, cy - wing * 0.08f))
+        }
+        // Faint circuit traces keep the lab identity under the crows.
+        val line = ChatGold.copy(alpha = 0.035f)
+        var y = 92f
+        while (y < size.height) {
+            drawLine(line, Offset(30f, y), Offset(size.width - 30f, y), strokeWidth = 1f)
+            y += 138f
+        }
+    }
+}
+
+/** WhatsApp-style animated typing dots. */
+@Composable
+private fun TypingDots() {
+    val transition = rememberInfiniteTransition(label = "typing")
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        repeat(3) { index ->
+            val alpha by transition.animateFloat(
+                initialValue = 0.25f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(450, delayMillis = index * 150), RepeatMode.Reverse),
+                label = "dot$index"
+            )
+            Box(Modifier.size(7.dp).background(ChatAccent.copy(alpha = alpha), CircleShape))
+        }
+    }
+}
+
+/** Short send chirp; failures are silent. */
+private fun playSendSound() {
+    runCatching {
+        val tone = android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 55)
+        tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 110)
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ runCatching { tone.release() } }, 250)
     }
 }
 

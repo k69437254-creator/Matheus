@@ -43,7 +43,14 @@ object FridaEventStore {
                     storageLimitReached = true
                     File(file.parentFile, LIMIT_FLAG).writeText("Frida event storage reached 32 MiB. Existing events were preserved; new events are paused until the log is cleared.", Charsets.UTF_8)
                 } else {
-                    file.appendBytes(bytes)
+                    // Main and :gadget processes share this file; a file lock
+                    // keeps JSONL lines from interleaving across processes.
+                    java.io.RandomAccessFile(file, "rw").use { raf ->
+                        raf.channel.lock().use {
+                            raf.seek(raf.length())
+                            raf.write(bytes)
+                        }
+                    }
                 }
             }
         }

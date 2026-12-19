@@ -27,6 +27,10 @@ sealed interface MatheuxCommand {
     data object DecryptApk : MatheuxCommand
     data class ExplainFunctions(val classQuery: String) : MatheuxCommand
     data class ReplaceText(val from: String, val to: String) : MatheuxCommand
+    data object SecurityToolsCatalog : MatheuxCommand
+    data object TranslateApp : MatheuxCommand
+    data object ShowMemory : MatheuxCommand
+    data object ClearMemory : MatheuxCommand
 }
 
 object MatheuxCommandParser {
@@ -96,6 +100,10 @@ object MatheuxCommandParser {
             "الملخص" to MatheuxCommand.ReportSummary, "report" to MatheuxCommand.ReportSummary
         )
         exact[bodyLower.trimEnd('.', '!', '؟', '?')]?.let { return it }
+        if (bodyLower in setOf("أدوات الأمن", "ادوات الامن", "أدوات الأمن السيبراني", "security tools", "الأدوات الأمنية")) return MatheuxCommand.SecurityToolsCatalog
+        if (bodyLower in setOf("ترجم التطبيق", "ترجمة التطبيق", "ترجم apk", "translate app", "translate apk")) return MatheuxCommand.TranslateApp
+        if (bodyLower in setOf("ذاكرتك", "اعرض الذاكرة", "ماذا تتذكر عني", "show memory")) return MatheuxCommand.ShowMemory
+        if (bodyLower in setOf("امسح الذاكرة", "احذف الذاكرة", "clear memory")) return MatheuxCommand.ClearMemory
         if (lower.startsWith("ابحث في الأدلة عن ") || lower.startsWith("search evidence ")) {
             return MatheuxCommand.EvidenceSearch(text.substringAfterLast("عن ").trim().ifBlank { text.substringAfter("search evidence ").trim() })
         }
@@ -121,6 +129,11 @@ object MatheuxCommandParser {
         • استبدل <نص> بـ <نص> — تعديل نص داخل APK وإعادة بنائه وتوقيعه
         • فك تشفير التطبيق — تحليل تشفير وحمايات وسلاسل مشفرة وفكها
         • اشرح الدوال / اشرح دوال <كلاس> — شرح دوال DEX وفوائدها
+        • أدوات الأمن — 10 أدوات أمن سيبراني تعليمية مصرّحة مع شرحها وحدودها
+        • ترجم التطبيق — استخراج نصوص APK وترجمتها وإعادة بنائه وتوقيعه بمفتاح مصرّح
+        • احقن تطبيق <الاسم> — أسألك عن الهدف بالضبط ثم أنفّذ ضمن نطاق مصرّح
+        • ذاكرتك / امسح الذاكرة — ذاكرة تفضيلاتك المحلية والتحكم بها
+        • أرفق صورة أو ملفاً من زر + وسأقرأه (OCR للصور) وأربطه بالبحث والحقن
         أي رسالة أخرى نقاش حر مع مزود AI المختار من الإعدادات، مع سياق التحليل والأدلة وسجل المحادثة.
     """.trimIndent()
 }

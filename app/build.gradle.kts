@@ -85,6 +85,9 @@ dependencies {
     // Google-maintained smali/baksmali (BSD-3-Clause): real DEX parsing and disassembly.
     implementation("com.android.tools.smali:smali-baksmali:3.0.10")
     implementation("org.tukaani:xz:1.9")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // On-device OCR for screenshots sent to Matheux (no cloud upload).
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
