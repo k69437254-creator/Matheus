@@ -206,7 +206,7 @@ class FridaEngine(private val context: android.content.Context) {
                 listOf("su", "-c", "cp '${server.absolutePath}' /data/local/tmp/frida-server && chmod 755 /data/local/tmp/frida-server && /data/local/tmp/frida-server --version"),
                 20
             ) ?: error("فشل تثبيت frida-server عبر Root")
-            val version = install.trim().lineSequence().firstOrNull { it.matches(Regex("\d+\.\d+.*")) }
+            val version = install.trim().lineSequence().firstOrNull { it.matches(Regex("\\d+\\.\\d+.*")) }
                 ?: error("frida-server المثبت لم يعرض إصداراً صالحاً: ${install.take(200)}")
             run(listOf("su", "-c", "pkill -f frida-server; nohup /data/local/tmp/frida-server -l 127.0.0.1:$serverPort >/data/local/tmp/frida-server.log 2>&1 &"), 10)
             val deadline = System.currentTimeMillis() + 8_000
@@ -289,7 +289,7 @@ class FridaEngine(private val context: android.content.Context) {
         private fun compatible(client: String, server: String): Boolean = client.substringBefore('.').toIntOrNull() == server.substringBefore('.').toIntOrNull()
         private fun probe(host: String, port: Int): Boolean = try { Socket().use { it.connect(InetSocketAddress(host, port), 700); true } } catch (_: Exception) { false }
         private fun findExecutable(candidates: List<File>, name: String): File? = candidates.firstOrNull { it.isFile && it.canExecute() } ?: run { val p = run(listOf("sh", "-c", "command -v $name"), 2)?.trim(); p?.takeIf(String::isNotBlank)?.let(::File)?.takeIf { it.isFile && it.canExecute() } }
-        private fun version(command: List<String>): String? = run(command, 4)?.trim()?.lineSequence()?.firstOrNull()?.takeIf { it.matches(Regex("\d+\.\d+.*")) }
+        private fun version(command: List<String>): String? = run(command, 4)?.trim()?.lineSequence()?.firstOrNull()?.takeIf { it.matches(Regex("\\d+\\.\\d+.*")) }
         private fun abiCompatible(file: File): Boolean = Build.SUPPORTED_ABIS.isNotEmpty() && file.canExecute()
         private fun run(command: List<String>, timeout: Long): String? = try {
             val p = ProcessBuilder(command).redirectErrorStream(true).start()
