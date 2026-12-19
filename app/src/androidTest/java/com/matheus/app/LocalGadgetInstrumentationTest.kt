@@ -28,7 +28,7 @@ class LocalGadgetInstrumentationTest {
         }
         android.util.Log.i("MatheusGadgetTest", "GADGET_DOWNLOAD_RETURNED success=${download.isSuccess}")
         assertTrue("Official Gadget download/validation failed: ${download.exceptionOrNull()?.message}", download.isSuccess)
-        assertTrue("Gadget download did not reach READY", download.getOrNull()?.state == LocalGadgetRuntime.State.READY)
+        assertTrue("Gadget did not reach a ready state: ${download.getOrNull()?.state}", download.getOrNull()?.ready == true)
 
         android.util.Log.i("MatheusGadgetTest", "CALLING_GADGET_START")
         val start = runtime.start("android-instrumentation", source)
