@@ -303,7 +303,7 @@ object GitHubRequests {
 
 object GitHubAuthHelp {
     const val NO_CLIENT_ID: String =
-        "لا يوجد client_id لتطبيق OAuth خاص بك؛ المسار المتاح هو Personal Access Token: " +
+        "لا يوجد client_id لتطبيق OAuth خاص بك؛ المسار المتاح هو Personal Access Token (PAT): " +
             "أنشئه من GitHub ← Settings ← Developer settings ← Personal access tokens " +
             "(صلاحيات repo) والصقه في إعدادات Matheus، وسيُحفظ مشفراً. " +
             "أو أنشئ OAuth App خاصاً بك وفعّل Device Flow ثم أدخل client_id هنا."

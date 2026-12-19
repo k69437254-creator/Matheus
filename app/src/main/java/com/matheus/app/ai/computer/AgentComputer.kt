@@ -336,7 +336,7 @@ class AgentComputer(
             .redirectErrorStream(true)
         builder.environment().apply {
             clear()
-            put("PATH", "/system/bin:/system/xbin")
+            put("PATH", "/system/bin:/system/xbin:/usr/bin:/bin")
             put("HOME", root.absolutePath)
             put("TMPDIR", File(root, "workspace/.tmp").apply { mkdirs() }.absolutePath)
             put("LANG", "C.UTF-8")

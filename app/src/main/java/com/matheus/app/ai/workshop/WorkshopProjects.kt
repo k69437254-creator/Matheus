@@ -186,6 +186,8 @@ class TaskBoard(
         tasks[index] = task.copy(
             status = if (task.attempts >= maxAttempts) ProjectTaskStatus.FAILED else ProjectTaskStatus.PENDING,
             result = "فشلت المحاولة ${task.attempts}: $error",
+            // A retry may be picked up by any agent, not only the assignee.
+            assigneeAgentId = if (task.attempts >= maxAttempts) task.assigneeAgentId else null,
             leaseOwner = null, leaseExpiresAt = 0L
         )
         publish()
@@ -201,7 +203,9 @@ class TaskBoard(
                 task.leaseExpiresAt in 1..now
             ) {
                 tasks[index] = task.copy(
-                    status = ProjectTaskStatus.PENDING, leaseOwner = null, leaseExpiresAt = 0L
+                    // Expired lease: another agent may reclaim the task.
+                    status = ProjectTaskStatus.PENDING, assigneeAgentId = null,
+                    leaseOwner = null, leaseExpiresAt = 0L
                 )
                 released += task.id
             }
