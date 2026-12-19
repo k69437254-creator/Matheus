@@ -327,9 +327,8 @@ object WebsiteInspector {
 
     private fun tlsInfo(connection: HttpsURLConnection): TlsInfo? = runCatching {
         val cert = connection.serverCertificates.firstOrNull() as? X509Certificate
-        val session: javax.net.ssl.SSLSession? = runCatching { connection.getSSLSession().orElse(null) }.getOrNull()
         TlsInfo(
-            protocol = session?.getProtocol(),
+            protocol = null,
             cipherSuite = runCatching<String> { connection.cipherSuite }.getOrNull(),
             subject = cert?.subjectX500Principal?.name,
             issuer = cert?.issuerX500Principal?.name,
