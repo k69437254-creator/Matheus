@@ -27,7 +27,8 @@ object FridaEventStore {
     @JvmStatic
     fun record(kind: String?, message: String?) {
         val safeKind = kind.orEmpty().ifBlank { "event" }
-        val fullMessage = message.orEmpty()
+        val fullMessage = message.orEmpty().take(64_000)
+        if (appContext.get() == null) return
         val file = eventFile()
         synchronized(lock) {
             if (storageLimitReached) return
@@ -76,7 +77,7 @@ object FridaEventStore {
     }
 
     private fun eventFile(): File = File(
-        appContext.get()?.filesDir ?: error("FridaEventStore is not configured"),
+        appContext.get()?.filesDir ?: File(System.getProperty("java.io.tmpdir") ?: ".", "matheus-frida-unconfigured"),
         "frida/local-gadget/events.jsonl"
-    ).apply { parentFile?.mkdirs() }
+    ).apply { runCatching { parentFile?.mkdirs() } }
 }

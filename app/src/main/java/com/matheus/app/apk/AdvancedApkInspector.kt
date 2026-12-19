@@ -15,7 +15,8 @@ data class ApkInventory(
     val manifest: BinaryAndroidManifestParser.ManifestInfo? = null,
     val resourceGroups: Map<String, List<String>> = emptyMap(),
     val dexIndexes: List<DexExplorer.DexFileIndex> = emptyList(),
-    val playlistDocuments: List<PlaylistInspector.Document> = emptyList()
+    val playlistDocuments: List<PlaylistInspector.Document> = emptyList(),
+    val signature: ApkSignatureInspector.SignatureReport? = null
 )
 data class NativeLibrary(val path: String, val abi: String?, val elfClass: Int?, val machine: Int?, val validElf: Boolean)
 data class ApkInspectOptions(
@@ -100,10 +101,50 @@ class AdvancedApkInspector(private val options: ApkInspectOptions = ApkInspectOp
             }
         }
         if (manifest == null && warnings.none { it.startsWith("تعذر فك") || it.startsWith("تجاوز AndroidManifest") }) warnings += "لم يُعثر على AndroidManifest.xml في APK"
+        val signature = ApkSignatureInspector.inspect(input)
+            .onSuccess { report ->
+                warnings += report.warnings
+                report.certificates.forEach { cert ->
+                    ev += Evidence(engine = id, kind = EvidenceKind.MANIFEST, source = cert.entryName,
+                        value = "sha256=${cert.sha256Fingerprint};subject=${cert.subject}",
+                        confidence = Confidence.CONFIRMED,
+                        details = mapOf("sha1" to cert.sha1Fingerprint, "issuer" to cert.issuer,
+                            "notAfterMs" to cert.notAfterMs.toString(), "selfSigned" to cert.selfSigned.toString()))
+                }
+                ev += Evidence(engine = id, kind = EvidenceKind.MANIFEST, source = input.name,
+                    value = "v1=${report.hasV1Signature};signingBlockV2V3=${report.hasSigningBlockV2OrV3}",
+                    confidence = Confidence.CONFIRMED)
+            }
+            .onFailure { warnings += "تعذر فحص توقيع APK: ${it.message ?: it.javaClass.simpleName}" }
+            .getOrNull()
         val findings = mutableListOf<Finding>()
+        manifest?.let { info ->
+            if (info.debuggable == true) findings += Finding(engine = id, ruleId = "APK_DEBUGGABLE", title = "التطبيق قابل للتصحيح (debuggable)", description = "android:debuggable=true في Manifest.", severity = Severity.HIGH, confidence = Confidence.CONFIRMED, remediation = "عطّل debuggable في نسخ الإصدار.")
+            if (info.allowBackup == true) findings += Finding(engine = id, ruleId = "APK_ALLOW_BACKUP", title = "النسخ الاحتياطي مسموح", description = "android:allowBackup=true قد يعرّض بيانات التطبيق للاستخراج عبر النسخ الاحتياطي.", severity = Severity.MEDIUM, confidence = Confidence.CONFIRMED)
+            if (info.usesCleartextTraffic == true) findings += Finding(engine = id, ruleId = "APK_CLEARTEXT", title = "حركة HTTP غير المشفرة مسموحة", description = "android:usesCleartextTraffic=true.", severity = Severity.MEDIUM, confidence = Confidence.CONFIRMED, remediation = "استخدم HTTPS وعطّل cleartext.")
+            val exported = info.components.filter { it.exported == true && it.permission.isNullOrBlank() }
+            if (exported.isNotEmpty()) findings += Finding(engine = id, ruleId = "APK_EXPORTED_COMPONENTS", title = "مكونات مصدّرة بلا إذن حماية (${exported.size})", description = exported.take(10).joinToString { "${it.type}:${it.name}" }, severity = Severity.MEDIUM, confidence = Confidence.CONFIRMED, remediation = "قيّد exported أو احمِ المكونات بإذن توقيع.")
+            val dangerous = info.permissions.filter { it in DANGEROUS_PERMISSIONS }
+            if (dangerous.isNotEmpty()) findings += Finding(engine = id, ruleId = "APK_DANGEROUS_PERMISSIONS", title = "أذونات خطرة (${dangerous.size})", description = dangerous.joinToString(), severity = Severity.LOW, confidence = Confidence.CONFIRMED)
+            val deepLinks = info.components.flatMap { c -> c.intentFilters.flatMap { it.deepLinks } }.distinct()
+            deepLinks.forEach { link -> ev += Evidence(engine = id, kind = EvidenceKind.MANIFEST, source = "AndroidManifest.xml", value = "deepLink=$link", confidence = Confidence.CONFIRMED) }
+        }
+        if (signature != null && !signature.hasV1Signature && !signature.hasSigningBlockV2OrV3) findings += Finding(engine = id, ruleId = "APK_UNSIGNED", title = "لا توقيع ظاهر في APK", description = "لم يُعثر على توقيع v1 ولا كتلة توقيع v2/v3.", severity = Severity.HIGH, confidence = Confidence.INFERRED)
         if (dex.isEmpty()) findings += Finding(engine = id, ruleId = "APK_NO_DEX", title = "لا توجد ملفات DEX", description = "لم يُعثر على classes.dex في الأرشيف.", confidence = Confidence.CONFIRMED)
         if (libs.any { !it.validElf }) findings += Finding(engine = id, ruleId = "APK_INVALID_ELF", title = "مكتبة Native غير ELF", description = "توجد مكتبة .so لا يبدأ محتواها بترويسة ELF.", severity = Severity.MEDIUM, confidence = Confidence.CONFIRMED)
-        ApkInventory(input.name, input.length(), hash, dex.sorted(), libs.sortedBy { it.path }, resources.sorted(), ev, findings, warnings, manifest, groups.mapValues { it.value.sorted() }.filterValues { it.isNotEmpty() }, dexIndexes, playlists)
+        ApkInventory(input.name, input.length(), hash, dex.sorted(), libs.sortedBy { it.path }, resources.sorted(), ev, findings, warnings, manifest, groups.mapValues { it.value.sorted() }.filterValues { it.isNotEmpty() }, dexIndexes, playlists, signature)
+    }
+    companion object {
+        private val DANGEROUS_PERMISSIONS = setOf(
+            "android.permission.READ_SMS", "android.permission.SEND_SMS", "android.permission.RECEIVE_SMS",
+            "android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS",
+            "android.permission.ACCESS_FINE_LOCATION", "android.permission.RECORD_AUDIO",
+            "android.permission.CAMERA", "android.permission.READ_CALL_LOG",
+            "android.permission.CALL_PHONE", "android.permission.READ_EXTERNAL_STORAGE",
+            "android.permission.WRITE_EXTERNAL_STORAGE", "android.permission.SYSTEM_ALERT_WINDOW",
+            "android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.BIND_ACCESSIBILITY_SERVICE",
+            "android.permission.QUERY_ALL_PACKAGES", "android.permission.MANAGE_EXTERNAL_STORAGE"
+        )
     }
     private fun resourceCategory(path: String): String = when {
         path.startsWith("assets/") -> "Assets"

@@ -21,6 +21,36 @@ class ApiDiscovery(
     init {
         require(maxEndpoints > 0 && maxBytesPerDex > 0 && maxTotalDexBytes > 0 && maxDexEntries > 0)
     }
+    /** Extract endpoints from already-extracted text (DEX strings, HTML/JS, decoded payloads). */
+    fun extractFromText(source: String, text: String, baseUrl: String = ""): ApiReport {
+        val eps = linkedMapOf<String, ApiEndpoint>()
+        val evidence = mutableListOf<Evidence>()
+        val warnings = mutableListOf<String>()
+        var truncated = false
+        val bounded = if (text.length > maxBytesPerDex) { truncated = true; warnings += "اقتُطع النص عند حد الفحص."; text.substring(0, maxBytesPerDex) } else text
+        for (match in Regex("https?://[^\\s\\u0000\\\"'<>`]+|wss?://[^\\s\\u0000\\\"'<>`]+", RegexOption.IGNORE_CASE).findAll(bounded)) {
+            if (eps.size >= maxEndpoints) { truncated = true; warnings += "تم بلوغ حد عناوين API ($maxEndpoints)"; break }
+            val value = policy.text(match.value.trimEnd('.', ',', ';', ')', ']'))
+            if (value !in eps) {
+                val e = Evidence(engine = id, kind = EvidenceKind.DEX_STRING, source = source, value = value, confidence = Confidence.POSSIBLE)
+                evidence += e
+                eps[value] = ApiEndpoint(value, source, Confidence.POSSIBLE)
+            }
+        }
+        if (baseUrl.isNotBlank()) {
+            com.matheus.app.webapi.WebsiteInspector.extractEndpoints(bounded, baseUrl, source).forEach { ep ->
+                if (eps.size < maxEndpoints && ep.url !in eps) {
+                    val e = Evidence(engine = id, kind = EvidenceKind.DEX_STRING, source = source, value = ep.url, confidence = ep.confidence)
+                    evidence += e
+                    eps[ep.url] = ApiEndpoint(ep.url, source, ep.confidence)
+                }
+            }
+        }
+        val hosts = eps.values.mapNotNull { Regex("(?:https?|wss?)://([^/:]+)").find(it.value)?.groupValues?.get(1)?.lowercase() }.distinct().sorted()
+        val findings = if (eps.isEmpty()) emptyList() else listOf(Finding(engine = id, ruleId = "API_STATIC_ENDPOINT", title = "واجهات محتملة مكتشفة", description = "عناوين مستخرجة من نص مفحوص؛ لا يثبت ذلك استخدامها وقت التشغيل.", confidence = Confidence.POSSIBLE, evidenceIds = evidence.map { it.id }))
+        return ApiReport(eps.values.sortedBy { it.value }, hosts, evidence, findings, truncated, warnings)
+    }
+
     override fun analyze(input: File): Result<ApiReport> = runCatching {
         val eps = linkedMapOf<String, ApiEndpoint>(); val evidence = mutableListOf<Evidence>(); val warnings=mutableListOf<String>(); var truncated=false
         ZipFile(input).use { zip ->

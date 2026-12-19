@@ -15,7 +15,38 @@ object OfficialGadgetDownloader {
     private const val MAX_ARCHIVE_BYTES = 200L * 1024 * 1024
     private const val MAX_EXTRACTED_BYTES = 100L * 1024 * 1024
 
-    data class Asset(val version: String, val abi: String, val name: String, val url: String, val archiveSha256: String?, val size: Long)
+    enum class Kind { GADGET, SERVER }
+    data class Asset(val version: String, val abi: String, val name: String, val url: String, val archiveSha256: String?, val size: Long, val kind: Kind = Kind.GADGET, val extractedSha256: String? = null)
+
+    /** SHA-256 of the extracted gadget .so, pinned from the bundled gadget-manifest.json. */
+    val PINNED_GADGET_SHA256: Map<String, String> = mapOf(
+        "arm64-v8a" to "61be4bbeae285bb19164dc9eebee58669f6ad2ab4b4d64422ea0a779731b0898",
+        "armeabi-v7a" to "ffa00a56ca8e3eafd3642acec1e569e3c1e0f6a30383344d2b44d1364eacc544",
+        "x86" to "446adadc87345310c465fa98c2c0878e7c00ef2316b757da9d4cff0773aca1db",
+        "x86_64" to "66fd1cba961a99bb98e8bfd2a1399c6a35bb46b82f8793ef2353b0abbfced8b9"
+    )
+
+    fun serverAssetName(version: String, abi: String): String = "frida-server-$version-${when (abi) {
+        "arm64-v8a" -> "android-arm64.xz"
+        "armeabi-v7a" -> "android-arm.xz"
+        "x86" -> "android-x86.xz"
+        "x86_64" -> "android-x86_64.xz"
+        else -> throw IllegalArgumentException("Unsupported Android ABI: $abi")
+    }}"
+
+    fun pinnedServerAsset(abi: String): Asset {
+        val size = when (abi) {
+            "arm64-v8a" -> 15_972_776L
+            "armeabi-v7a" -> 7_109_424L
+            "x86" -> 16_053_348L
+            "x86_64" -> 32_815_140L
+            else -> throw IllegalArgumentException("Unsupported Android ABI: $abi")
+        }
+        val name = serverAssetName(SUPPORTED_GADGET_VERSION, abi)
+        val url = "https://github.com/frida/frida/releases/download/$SUPPORTED_GADGET_VERSION/$name"
+        require(isOfficialHttpsUrl(url))
+        return Asset(SUPPORTED_GADGET_VERSION, abi, name, url, null, size, Kind.SERVER)
+    }
     data class Result(val asset: Asset, val extractedSha256: String, val bytes: Long)
     data class ElfHeader(val elfClass: Int, val littleEndian: Boolean, val type: Int, val machine: Int)
 
@@ -38,7 +69,7 @@ object OfficialGadgetDownloader {
         val name = assetName(SUPPORTED_GADGET_VERSION, abi)
         val url = "https://github.com/frida/frida/releases/download/$SUPPORTED_GADGET_VERSION/$name"
         require(isOfficialHttpsUrl(url))
-        return Asset(SUPPORTED_GADGET_VERSION, abi, name, url, null, size)
+        return Asset(SUPPORTED_GADGET_VERSION, abi, name, url, null, size, Kind.GADGET, PINNED_GADGET_SHA256[abi])
     }
 
     fun selectAsset(releaseJson: String, abi: String): Asset {
@@ -76,69 +107,110 @@ object OfficialGadgetDownloader {
         throw IOException("No official Frida Gadget asset for ABI $abi in release $version")
     }
 
-    fun downloadLatest(abi: String, destination: File, cancel: () -> Boolean = { false }, progress: (downloaded: Long, total: Long) -> Unit = { _, _ -> }): Result {
-        // The release API is not reliably reachable on all mobile carriers. The release tag,
-        // ABI-specific filename and official asset sizes are pinned and validated locally.
-        val asset = pinnedAsset(abi)
+    fun downloadLatest(abi: String, destination: File, cancel: () -> Boolean = { false }, progress: (downloaded: Long, total: Long) -> Unit = { _, _ -> }): Result =
+        downloadAsset(pinnedAsset(abi), destination, cancel, progress)
+
+    fun downloadServer(abi: String, destination: File, cancel: () -> Boolean = { false }, progress: (downloaded: Long, total: Long) -> Unit = { _, _ -> }): Result =
+        downloadAsset(pinnedServerAsset(abi), destination, cancel, progress)
+
+    /**
+     * Resumable, retrying download of a pinned official asset. The .part archive is kept
+     * across failures so a later call resumes with an HTTP Range request. Nothing is
+     * installed until size, XZ, ELF ABI and (for Gadget) the pinned SHA-256 all verify.
+     */
+    fun downloadAsset(asset: Asset, destination: File, cancel: () -> Boolean = { false }, progress: (downloaded: Long, total: Long) -> Unit = { _, _ -> }): Result {
         val parent = destination.parentFile ?: throw IOException("Destination has no parent")
-        require(parent.exists() || parent.mkdirs()) { "Unable to create Gadget directory" }
-        val archive = File(parent, destination.name + ".${asset.version}.xz.part")
-        try {
-            downloadTo(URL(asset.url), archive, asset.size, cancel, progress)
-            asset.archiveSha256?.let { publishedDigest ->
-                check(sha256(archive) == publishedDigest) { "Official Gadget archive SHA-256 mismatch" }
+        require(parent.exists() || parent.mkdirs()) { "Unable to create Frida directory" }
+        val archive = File(parent, asset.name + ".part")
+        var lastError: Exception? = null
+        for (attempt in 1..3) {
+            check(!cancel()) { "Frida download cancelled" }
+            try {
+                downloadTo(URL(asset.url), archive, asset.size, cancel, progress)
+                lastError = null
+                break
+            } catch (e: Exception) {
+                if (cancel()) throw e
+                lastError = e
+                if (attempt < 3) Thread.sleep(1_500L * attempt)
             }
-            val extracted = File(parent, destination.name + ".so.part")
+        }
+        lastError?.let { throw it }
+        asset.archiveSha256?.let { publishedDigest ->
+            check(sha256(archive) == publishedDigest) { "Official Frida archive SHA-256 mismatch" }
+        }
+        val extracted = File(parent, destination.name + ".extract.part")
+        try {
             XZInputStream(archive.inputStream().buffered()).use { input ->
                 extracted.outputStream().buffered().use { output ->
                     val buffer = ByteArray(64 * 1024)
                     var total = 0L
                     while (true) {
-                        check(!cancel()) { "Gadget download cancelled" }
+                        check(!cancel()) { "Frida download cancelled" }
                         val count = input.read(buffer)
                         if (count < 0) break
                         total += count
-                        check(total <= MAX_EXTRACTED_BYTES) { "Extracted Gadget exceeds safety limit" }
+                        check(total <= MAX_EXTRACTED_BYTES) { "Extracted Frida binary exceeds safety limit" }
                         output.write(buffer, 0, count)
                     }
                 }
             }
-            validateElf(extracted, abi)
-            check(extracted.length() > 4L) { "Extracted Gadget is empty" }
-            runCatching {
-                java.nio.file.Files.move(extracted.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-            }.getOrElse { throw IOException("Unable to atomically install verified Gadget", it) }
+            val header = validateElf(extracted, asset.abi)
+            if (asset.kind == Kind.GADGET) check(header.type == 3) { "Gadget ELF is not a shared object (type=${header.type})" }
+            check(extracted.length() > 4L) { "Extracted Frida binary is empty" }
+            val extractedSha = sha256(extracted)
+            asset.extractedSha256?.let { pinned ->
+                check(extractedSha == pinned) { "SHA-256 للملف المستخرج لا يطابق البصمة المثبّتة؛ تم رفض التثبيت" }
+            }
+            installAtomically(extracted, destination)
             destination.setReadable(true, true)
-            return Result(asset, sha256(destination), destination.length())
-        } finally {
+            if (asset.kind == Kind.SERVER) destination.setExecutable(true, true)
             archive.delete()
-            File(parent, destination.name + ".so.part").delete()
+            return Result(asset, extractedSha, destination.length())
+        } finally {
+            extracted.delete()
         }
     }
 
+    private fun installAtomically(source: File, destination: File) {
+        runCatching {
+            java.nio.file.Files.move(source.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }.recoverCatching {
+            val staging = File(destination.parentFile, destination.name + ".install.part")
+            source.inputStream().buffered().use { input -> staging.outputStream().buffered().use { input.copyTo(it) } }
+            check(staging.renameTo(destination)) { "rename failed" }
+        }.getOrElse { throw IOException("Unable to atomically install verified Frida binary", it) }
+    }
+
     private fun downloadTo(url: URL, output: File, expected: Long, cancel: () -> Boolean, progress: (Long, Long) -> Unit) {
-        val connection = open(url)
+        var existing = if (output.isFile) output.length() else 0L
+        if (expected > 0 && existing > expected) { output.delete(); existing = 0L }
+        if (expected > 0 && existing == expected) { progress(existing, expected); return }
+        val connection = open(url, existing)
         try {
-            output.outputStream().buffered().use { out ->
+            val append = existing > 0 && connection.responseCode == 206
+            if (!append) existing = 0L
+            java.io.FileOutputStream(output, append).buffered().use { out ->
                 connection.inputStream.use { input ->
                     val buffer = ByteArray(64 * 1024)
-                    var count = 0L
+                    var count = existing
+                    progress(count, expected)
                     while (true) {
-                        check(!cancel()) { "Gadget download cancelled" }
+                        check(!cancel()) { "Frida download cancelled" }
                         val n = input.read(buffer)
                         if (n < 0) break
                         count += n
-                        check(count <= MAX_ARCHIVE_BYTES && (expected <= 0L || count <= expected + 1024)) { "Official Gadget download exceeded expected size" }
+                        check(count <= MAX_ARCHIVE_BYTES && (expected <= 0L || count <= expected)) { "Official Frida download exceeded expected size" }
                         out.write(buffer, 0, n)
                         progress(count, expected)
                     }
-                    check(expected <= 0L || count == expected) { "Official Gadget download size mismatch" }
+                    check(expected <= 0L || count == expected) { "Official Frida download incomplete: $count/$expected bytes (will resume)" }
                 }
             }
         } finally { connection.disconnect() }
     }
 
-    private fun open(url: URL): HttpURLConnection {
+    private fun open(url: URL, resumeFrom: Long = 0L): HttpURLConnection {
         require(isOfficialHttpsUrl(url.toString())) { "Refusing non-official Frida URL: $url" }
         val connection = url.openConnection() as HttpURLConnection
         connection.connectTimeout = 20_000; connection.readTimeout = 90_000; connection.instanceFollowRedirects = true
@@ -146,6 +218,7 @@ object OfficialGadgetDownloader {
         connection.setRequestProperty("Accept", "application/octet-stream")
         connection.setRequestProperty("Accept-Encoding", "identity")
         connection.setRequestProperty("User-Agent", "Matheus-Frida-Gadget-Downloader/1.0")
+        if (resumeFrom > 0) connection.setRequestProperty("Range", "bytes=$resumeFrom-")
         connection.connect()
         require(isOfficialHttpsUrl(connection.url.toString())) { "رفض التحويل إلى مضيف غير موثوق: ${connection.url.host}" }
         val code = connection.responseCode

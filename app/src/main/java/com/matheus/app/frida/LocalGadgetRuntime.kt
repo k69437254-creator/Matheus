@@ -70,6 +70,53 @@ class LocalGadgetRuntime(context: Context) {
 
     fun cancelDownload() { cancelDownload.set(true); diagnostic("download", "طلب إلغاء تنزيل Gadget") }
 
+    /**
+     * Installs the Gadget bundled in the APK (jniLibs) into private storage so the
+     * script config can sit beside it. Verified against the pinned SHA-256; this is
+     * the offline, no-download path and is preferred over downloading.
+     */
+    @Synchronized
+    fun prepareEmbeddedGadget(): Result<Status> = runCatching {
+        check(!gadgetLoaded.get()) { "Gadget محمّل بالفعل داخل Matheus" }
+        val abi = processAbi() ?: run { state = State.ABI_MISMATCH; error("ABI العملية غير مدعوم: ${Build.SUPPORTED_ABIS.joinToString()}") }
+        val nativeDir = app.applicationInfo.nativeLibraryDir
+            ?: error("مجلد المكتبات الأصلية غير متاح")
+        val embedded = File(nativeDir, GADGET_NAME)
+        check(embedded.isFile) { "Gadget المدمج غير موجود في APK لهذا الـABI ($abi)" }
+        val pinned = OfficialGadgetDownloader.PINNED_GADGET_SHA256[abi]
+            ?: error("لا توجد بصمة مثبّتة لـABI $abi")
+        val embeddedSha = OfficialGadgetDownloader.sha256(embedded)
+        check(embeddedSha == pinned) { "SHA-256 لـGadget المدمج لا يطابق البصمة المثبّتة؛ تم رفضه" }
+        OfficialGadgetDownloader.validateElf(embedded, abi)
+        val staging = File(root, GADGET_NAME + ".install.part")
+        embedded.inputStream().buffered().use { input -> staging.outputStream().buffered().use { input.copyTo(it) } }
+        check(staging.renameTo(libraryFile) || runCatching { staging.copyTo(libraryFile, overwrite = true); staging.delete(); true }.getOrDefault(false)) {
+            "تعذر تثبيت Gadget المدمج في مساحة التطبيق"
+        }
+        downloadedVersion = OfficialGadgetDownloader.SUPPORTED_GADGET_VERSION
+        writeAtomically(metadataFile, JSONObject().put("version", downloadedVersion).put("abi", abi)
+            .put("assetName", OfficialGadgetDownloader.assetName(downloadedVersion!!, abi))
+            .put("archiveSize", 0).put("archiveSha256", JSONObject.NULL).put("archiveDigestPublished", false)
+            .put("extractedSha256", embeddedSha).put("extractedSize", libraryFile.length())
+            .put("url", "https://github.com/frida/frida/releases/download/$downloadedVersion/" + OfficialGadgetDownloader.assetName(downloadedVersion!!, abi))
+            .put("source", "embedded-apk").toString(2))
+        state = State.VALIDATING
+        validateGadget(abi)
+        state = State.READY
+        diagnostic("embedded", "تم تثبيت Gadget المدمج والتحقق من بصمته: abi=$abi sha256=$embeddedSha")
+        status("Gadget المدمج في التطبيق جاهز ومتحقق من بصمته؛ لم يُحمّل بعد.")
+    }.onFailure {
+        if (state != State.ABI_MISMATCH) state = State.INVALID_PACKAGE
+        lastFailure = it.message ?: it.javaClass.simpleName
+        diagnostic("failure", "فشل تجهيز Gadget المدمج: $lastFailure")
+    }
+
+    fun embeddedGadgetAvailable(): Boolean {
+        val abi = processAbi() ?: return false
+        val dir = app.applicationInfo.nativeLibraryDir ?: return false
+        return File(dir, GADGET_NAME).isFile && OfficialGadgetDownloader.PINNED_GADGET_SHA256.containsKey(abi)
+    }
+
     @Synchronized
     fun start(scriptName: String, source: String): Result<Status> = runCatching {
         check(state != State.DOWNLOADING && state != State.LOADING && state != State.STOPPING) { "عملية Frida أخرى قيد التنفيذ: $state" }
@@ -78,6 +125,9 @@ class LocalGadgetRuntime(context: Context) {
         val validation = scriptManager.validate(source)
         require(validation.valid) { validation.reason }
         val abi = processAbi() ?: run { state = State.ABI_MISMATCH; error("ABI العملية غير مدعوم") }
+        if (!libraryFile.isFile || downloadedVersion == null) {
+            prepareEmbeddedGadget().getOrElse { throw IllegalStateException("لا Gadget مدمج صالح ولا منزّل: ${it.message}") }
+        }
         state = State.VALIDATING
         validateGadget(abi)
         val saved = scriptManager.save(scriptName, source)
@@ -91,8 +141,19 @@ class LocalGadgetRuntime(context: Context) {
         check(nativeError == null) { state = State.SCRIPT_FAILED; "تعذر تحميل Frida Gadget الأصلي: $nativeError" }
         gadgetLoaded.set(true)
         state = State.LOADED
-        FridaEventStore.record("runtime", if (wasLoaded) "تم تحديث السكربت؛ لم يُثبت تنفيذ السكربت بعد" else "تم تحميل Gadget داخل Matheus؛ انتظار دليل event من السكربت")
-        status(if (wasLoaded) "تم حفظ السكربت. حالة LOADED لا تعني SCRIPT_RUNNING؛ راقب event الفعلي." else "تم تحميل Gadget. لم يُعلن SCRIPT_RUNNING لأن event فعلياً لم يُرصد بعد.")
+        FridaEventStore.record("runtime", if (wasLoaded) "تم تحديث السكربت؛ انتظار event التنفيذ" else "تم تحميل Gadget داخل Matheus؛ انتظار دليل event من السكربت")
+        // Truthful state: only claim SCRIPT_RUNNING after the script's own event arrives.
+        val enteredAt = System.currentTimeMillis()
+        val running = (0 until 24).any {
+            if (events().any { e -> e.kind == "runtime" && e.message.contains("Gadget script entered") && e.time >= enteredAt - 1_000 }) true
+            else { Thread.sleep(250L); false }
+        }
+        if (running) state = State.SCRIPT_RUNNING
+        status(when {
+            running -> "Frida Gadget يعمل فعلياً داخل Matheus ووصل event تنفيذ السكربت."
+            wasLoaded -> "تم حفظ السكربت وتحميل Gadget، لكن event التنفيذ لم يصل خلال المهلة؛ راقب الأحداث."
+            else -> "تم تحميل Gadget، لكن event تنفيذ السكربت لم يصل خلال المهلة؛ لم يُدَّعَ نجاح التشغيل."
+        })
     }.onFailure {
         if (state !in setOf(State.ABI_MISMATCH, State.INVALID_PACKAGE, State.SCRIPT_FAILED)) state = State.SCRIPT_FAILED
         diagnostic("failure", "فشل تشغيل Frida state=$state: ${it.message ?: it.javaClass.simpleName}")
@@ -120,7 +181,7 @@ class LocalGadgetRuntime(context: Context) {
             gadgetLoaded.get() -> "Frida Gadget محمّل داخل عملية Matheus فقط؛ لا يوجد حقن لتطبيقات أخرى"
             state == State.DOWNLOAD_FAILED -> "فشل تنزيل Frida Gadget: ${lastFailure ?: "لا توجد تفاصيل محفوظة؛ انسخ التشخيص"}"
             state == State.ABI_MISMATCH -> "ABI غير متوافق: ${lastFailure ?: "راجع التشخيص"}"
-            !libraryFile.isFile -> "لم يتم تنزيل Gadget الرسمي بعد؛ استخدم التنزيل المباشر للإصدار المثبّت"
+            !libraryFile.isFile -> if (embeddedGadgetAvailable()) "Gadget مدمج في التطبيق وجاهز للتجهيز دون تنزيل" else "لم يتم تنزيل Gadget الرسمي بعد؛ استخدم التنزيل المباشر للإصدار المثبّت"
             else -> "Gadget الرسمي متحقق ومحفوظ محلياً؛ لم يُحمّل بعد"
         })
     }

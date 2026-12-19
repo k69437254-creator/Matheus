@@ -8,7 +8,9 @@ object BinaryAndroidManifestParser {
     data class ManifestInfo(
         val packageName: String?, val versionCode: String?, val versionName: String?,
         val minSdk: String?, val targetSdk: String?, val permissions: List<String>,
-        val components: List<Component>, val metadata: Map<String, String>
+        val components: List<Component>, val metadata: Map<String, String>,
+        val debuggable: Boolean? = null, val allowBackup: Boolean? = null,
+        val usesCleartextTraffic: Boolean? = null, val networkSecurityConfig: String? = null
     )
     data class Component(
         val type: String, val name: String, val exported: Boolean?, val permission: String?,
@@ -44,6 +46,8 @@ object BinaryAndroidManifestParser {
         val components = mutableListOf<Component>()
         val metadata = linkedMapOf<String, String>()
         var appDepth = -1
+        var debuggable: Boolean? = null; var allowBackup: Boolean? = null
+        var usesCleartextTraffic: Boolean? = null; var networkSecurityConfig: String? = null
         var currentComponent = -1
         var currentFilter = -1
         val tags = ArrayDeque<String>()
@@ -76,7 +80,13 @@ object BinaryAndroidManifestParser {
                         "manifest" -> { packageName = attrs["package"]; versionCode = attrs["android:versionCode"]; versionName = attrs["android:versionName"] }
                         "uses-sdk" -> { minSdk = attrs["android:minSdkVersion"]; targetSdk = attrs["android:targetSdkVersion"] }
                         "uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m" -> attrs["android:name"]?.let(permissions::add)
-                        "application" -> appDepth = tags.size
+                        "application" -> {
+                            appDepth = tags.size
+                            debuggable = attrs["android:debuggable"]?.let(::parseBoolean)
+                            allowBackup = attrs["android:allowBackup"]?.let(::parseBoolean)
+                            usesCleartextTraffic = attrs["android:usesCleartextTraffic"]?.let(::parseBoolean)
+                            networkSecurityConfig = attrs["android:networkSecurityConfig"]
+                        }
                         "activity", "activity-alias", "service", "receiver", "provider" -> {
                             val name = attrs["android:name"] ?: attrs["name"]
                             if (name != null) {
@@ -117,7 +127,7 @@ object BinaryAndroidManifestParser {
         }
         require(strings.isNotEmpty()) { "AXML لا يحتوي على String Pool" }
         require(packageName != null) { "لم يُعثر على عنصر manifest أو package" }
-        return ManifestInfo(packageName, versionCode, versionName, minSdk, targetSdk, permissions.toList(), components, metadata)
+        return ManifestInfo(packageName, versionCode, versionName, minSdk, targetSdk, permissions.toList(), components, metadata, debuggable, allowBackup, usesCleartextTraffic, networkSecurityConfig)
     }
 
     private inline fun updateFilter(components: MutableList<Component>, ci: Int, fi: Int, transform: (IntentFilter) -> IntentFilter) {

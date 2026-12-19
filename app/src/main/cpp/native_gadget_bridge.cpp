@@ -32,7 +32,7 @@ jstring java_string(JNIEnv* env, const std::string& value) {
 }  // namespace
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_matheus_app_frida_NativeGadgetBridge_loadGadget(
+Java_com_matheus_app_frida_NativeGadgetBridge_nativeLoadGadget(
         JNIEnv* env, jclass, jstring library_path, jstring allowed_directory) {
     const std::string requested = to_utf8(env, library_path);
     const std::string allowed = canonical(to_utf8(env, allowed_directory));
@@ -65,7 +65,7 @@ Java_com_matheus_app_frida_NativeGadgetBridge_loadGadget(
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_matheus_app_frida_NativeGadgetBridge_nativeAbi(JNIEnv* env, jclass) {
+Java_com_matheus_app_frida_NativeGadgetBridge_nativeAbiImpl(JNIEnv* env, jclass) {
 #if defined(__aarch64__)
     return java_string(env, "arm64-v8a");
 #elif defined(__arm__)

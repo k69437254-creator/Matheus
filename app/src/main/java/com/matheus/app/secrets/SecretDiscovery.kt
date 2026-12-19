@@ -40,6 +40,16 @@ class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions
             state.evidence.toList(), state.findings.toList(), state.warnings.distinct(), state.truncated)
     }
 
+    /** Scan already-extracted text (DEX strings, web pages, decoded payloads) through the same detectors. */
+    fun scanText(source: String, text: String): SecretScanReport {
+        val state = State(source)
+        val bounded = if (text.length > options.maxEntryBytes) text.substring(0, options.maxEntryBytes) else text
+        if (bounded.length < text.length) { state.truncated = true; state.warnings += "اقتُطع النص عند حد الفحص." }
+        scanText(source, bounded.toByteArray(Charsets.UTF_8), state)
+        return SecretScanReport(source, state.files, bounded.length.toLong(), state.candidates.toList(),
+            state.evidence.toList(), state.findings.toList(), state.warnings.distinct(), state.truncated)
+    }
+
     private fun scanArchive(file: File, state: State) {
         ZipFile(file).use { zip ->
             val all = zip.entries().asSequence().filterNot { it.isDirectory }.take(options.maxArchiveEntries + 1).toList()

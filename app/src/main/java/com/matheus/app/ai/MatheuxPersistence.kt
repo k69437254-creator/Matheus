@@ -84,7 +84,13 @@ class MatheuxSettingsStore(context: Context) {
     fun provider(): AiProvider = runCatching { AiProvider.valueOf(prefs.getString("provider", AiProvider.GEMINI.name)!!) }.getOrDefault(AiProvider.GEMINI)
     fun model(provider: AiProvider): String = prefs.getString("model:${provider.name}", null)?.takeIf(String::isNotBlank) ?: provider.defaultModel
     fun keyId(provider: AiProvider): String = prefs.getString("key:${provider.name}", "default") ?: "default"
-    fun select(provider: AiProvider, model: String, keyId: String) { prefs.edit().putString("provider", provider.name).putString("model:${provider.name}", model).putString("key:${provider.name}", keyId).apply() }
+    fun select(provider: AiProvider, model: String, keyId: String) {
+        // قيم فارغة لا تمسح إعداداً محفوظاً؛ commit حتى ينجو الاختيار من قتل العملية.
+        val editor = prefs.edit().putString("provider", provider.name)
+        if (model.isNotBlank()) editor.putString("model:${provider.name}", model.trim())
+        if (keyId.isNotBlank()) editor.putString("key:${provider.name}", keyId.trim())
+        editor.commit()
+    }
     fun connection(provider: AiProvider): String? = prefs.getString("connection:${provider.name}", null)
-    fun setConnection(provider: AiProvider, status: String) = prefs.edit().putString("connection:${provider.name}", status.take(500)).apply()
+    fun setConnection(provider: AiProvider, status: String) { prefs.edit().putString("connection:${provider.name}", status.take(500)).commit() }
 }

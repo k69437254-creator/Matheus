@@ -1,29 +1,57 @@
 package com.matheus.app
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.matheus.app.ai.*
-import kotlinx.coroutines.Dispatchers
+import com.matheus.app.api.ApiDiscovery
+import com.matheus.app.crypto.CryptoLab
+import com.matheus.app.secrets.SecretDiscovery
+import com.matheus.app.webapi.HttpRequestSpec
+import com.matheus.app.webapi.HttpWorkbench
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.net.URI
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-private val MatheuxPanel = Color(0xFF151B24)
-private val MatheuxMuted = Color(0xFF8994A4)
-private val MatheuxSilver = Color(0xFFC5CCD6)
+private val ChatBg = Color(0xFF0B141A)
+private val ChatPanel = Color(0xFF1F2C34)
+private val BubbleMine = Color(0xFF005C4B)
+private val BubbleTheirs = Color(0xFF1F2C34)
+private val BubbleTool = Color(0xFF2A3942)
+private val ChatMuted = Color(0xFF8696A0)
+private val ChatSilver = Color(0xFFE9EDEF)
+private val ChatAccent = Color(0xFF00A884)
 
 @Composable
 fun AiProvidersDashboard(modifier: Modifier = Modifier) {
@@ -37,24 +65,190 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
     var visible by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf(settings.connection(selected).orEmpty()) }
     var busy by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+    // تبديل المزود لا يمسح شيئاً محفوظاً؛ حقل الإدخال فقط يفرغ حتى لا يُلصق مفتاح مزود في آخر.
     LaunchedEffect(selected) { model = settings.model(selected); keyId = settings.keyId(selected); key = ""; status = settings.connection(selected).orEmpty() }
-    LazyColumn(modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
-        item { Text("MATHEUX", color = MatheuxSilver, fontSize = 12.sp); Text("مزودو الذكاء الاصطناعي", color = Color.White, fontSize = 24.sp) }
-        item { Text("تُحفظ المفاتيح محلياً داخل Android Keystore بصيغة AES-GCM versioned. لا تُكتب في Logcat أو GitHub.", color = MatheuxMuted, fontSize = 12.sp) }
+    val savedState = remember(selected, keyId, refresh) { runCatching { vault.state(selected, keyId.ifBlank { "default" }) }.getOrDefault(ApiKeyVault.KeyState.UNREADABLE) }
+    LazyColumn(modifier.fillMaxSize().background(ChatBg).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
+        item { Text("MATHEUX", color = ChatMuted, fontSize = 12.sp); Text("مزودو الذكاء الاصطناعي", color = Color.White, fontSize = 24.sp) }
+        item { Text("تُحفظ المفاتيح مشفّرة محلياً (Android Keystore + AES-GCM) بكتابة متزامنة على القرص، وتبقى بعد إغلاق التطبيق. لا تُكتب في السجلات ولا تظهر كاملة.", color = ChatMuted, fontSize = 12.sp) }
         item { FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) { AiProvider.values().forEach { provider -> FilterChip(selected == provider, { selected = provider }, label = { Text(provider.title) }) } } }
+        item {
+            Surface(color = ChatPanel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    when (savedState) {
+                        ApiKeyVault.KeyState.SAVED -> "✓ مفتاح ${selected.title} محفوظ (${vault.masked(selected, keyId.ifBlank { "default" })}) — لا حاجة لإدخاله مجدداً"
+                        ApiKeyVault.KeyState.UNREADABLE -> "⚠ يوجد مفتاح محفوظ لكن تعذّر فك تشفيره (تغيّر Keystore الجهاز؟)؛ لم يُحذف، أدخل مفتاحاً جديداً لاستبداله"
+                        ApiKeyVault.KeyState.MISSING -> "لا يوجد مفتاح محفوظ لهذا المزود بعد"
+                    },
+                    color = if (savedState == ApiKeyVault.KeyState.SAVED) Color(0xFF8FE0A7) else Color(0xFFFFD08A),
+                    fontSize = 12.sp, modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
         item { OutlinedTextField(keyId, { keyId = it.take(40) }, label = { Text("معرّف المفتاح") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
-        item { OutlinedTextField(key, { key = it.take(4096) }, label = { Text("API Key") }, singleLine = true, visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), trailingIcon = { TextButton({ visible = !visible }) { Text(if (visible) "إخفاء" else "إظهار") } }) }
+        item { OutlinedTextField(key, { key = it.take(4096) }, label = { Text(if (savedState == ApiKeyVault.KeyState.SAVED) "API Key جديد (اختياري للاستبدال)" else "API Key") }, singleLine = true, visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), trailingIcon = { TextButton({ visible = !visible }) { Text(if (visible) "إخفاء" else "إظهار") } }) }
         item { OutlinedTextField(model, { model = it.take(160) }, label = { Text("النموذج") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = key.length >= 8 && keyId.isNotBlank(), onClick = { runCatching { vault.put(selected, keyId, key); settings.select(selected, model, keyId); status = "تم حفظ المفتاح وإعداد المزود" }.onFailure { status = it.message ?: "فشل الحفظ" } }, modifier = Modifier.weight(1f)) { Text("حفظ") }
-                OutlinedButton(onClick = { vault.delete(selected, keyId); key = ""; status = "تم حذف المفتاح" }, modifier = Modifier.weight(1f)) { Text("حذف") }
+                Button(enabled = key.trim().length >= 8 && keyId.isNotBlank(), onClick = {
+                    runCatching { vault.put(selected, keyId.trim(), key); settings.select(selected, model, keyId.trim()); key = ""; refresh++; status = "تم حفظ المفتاح نهائياً والتحقق من قراءته" }
+                        .onFailure { status = it.message ?: "فشل الحفظ" }
+                }, modifier = Modifier.weight(1f)) { Text("حفظ المفتاح") }
+                OutlinedButton(enabled = savedState != ApiKeyVault.KeyState.MISSING, onClick = { vault.delete(selected, keyId.ifBlank { "default" }); key = ""; refresh++; status = "تم حذف المفتاح" }, modifier = Modifier.weight(1f)) { Text("حذف") }
             }
         }
-        item { Text("المفاتيح المحفوظة: ${vault.ids(selected).joinToString().ifBlank { "لا توجد" }}", color = MatheuxMuted, fontSize = 11.sp) }
-        item { Button(enabled = !busy, onClick = { scope.launch { busy = true; settings.select(selected, model, keyId); val result = withContext(Dispatchers.IO) { AiProviderClient(vault).test(ProviderConfig(selected, model, keyId)) }; status = result.message; settings.setConnection(selected, result.message); busy = false } }, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "جارٍ الاختبار…" else "اختبار الاتصال وحفظ الإعداد") } }
-        if (status.isNotBlank()) item { Text(status, color = if (status.contains("ناجح")) Color(0xFF8FE0A7) else Color(0xFFFFD08A), fontSize = 12.sp) }
+        item { Text("المفاتيح المحفوظة: ${vault.ids(selected).joinToString().ifBlank { "لا توجد" }}", color = ChatMuted, fontSize = 11.sp) }
+        item {
+            Button(enabled = !busy, onClick = {
+                scope.launch {
+                    busy = true
+                    try {
+                        settings.select(selected, model, keyId)
+                        val result = withContext(Dispatchers.IO) { AiProviderClient(vault).test(ProviderConfig(selected, model, keyId.ifBlank { "default" })) }
+                        status = result.message; settings.setConnection(selected, result.message)
+                    } catch (error: CancellationException) { throw error }
+                    catch (error: Exception) { status = error.message ?: "فشل اختبار الاتصال" }
+                    finally { busy = false }
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "جارٍ الاختبار…" else "اختبار الاتصال وحفظ الإعداد") }
+        }
+        if (status.isNotBlank()) item { Text(status, color = if (status.contains("ناجح") || status.contains("نهائياً")) Color(0xFF8FE0A7) else Color(0xFFFFD08A), fontSize = 12.sp) }
+    }
+}
+
+private data class CommandOutcome(val text: String, val evidenceIds: List<String> = emptyList(), val suggestions: List<String> = emptyList())
+
+/** تنفيذ حقيقي للأوامر عبر محركات التطبيق الحالية. */
+private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: FridaEngine?): CommandOutcome = when (command) {
+    MatheuxCommand.Help -> CommandOutcome(MatheuxCommandParser.helpText, suggestions = listOf("افحص التطبيق", "استخرج API", "حالة فريدا"))
+    is MatheuxCommand.Decode -> MatheuxTextTools.decode(command.kind, command.input)
+        .fold({ CommandOutcome("نتيجة فك ${command.kind}:\n$it") }, { CommandOutcome("تعذّر الفك: ${it.message}") })
+    is MatheuxCommand.Encode -> MatheuxTextTools.encode(command.kind, command.input)
+        .fold({ CommandOutcome("نتيجة ترميز ${command.kind}:\n$it") }, { CommandOutcome("تعذّر الترميز: ${it.message}") })
+    is MatheuxCommand.Hash -> MatheuxTextTools.hash(command.algorithm, command.input)
+        .fold({ CommandOutcome("${command.algorithm.uppercase()}:\n$it") }, { CommandOutcome("تعذّر الهاش: ${it.message}") })
+    MatheuxCommand.FridaStatus -> {
+        val engine = frida ?: return CommandOutcome("محرك Frida غير متاح في هذه الشاشة.")
+        val status = engine.inspect()
+        CommandOutcome(
+            "حالة Frida: ${status.state}\n${status.message}" +
+                (status.version?.let { "\nالإصدار: $it" } ?: "") +
+                (status.host?.let { "\nEndpoint: $it:${status.port}" } ?: ""),
+            suggestions = listOf("افحص التطبيق", "الأدلة")
+        )
+    }
+    is MatheuxCommand.WebsiteScan -> {
+        val uri = runCatching { URI(command.url) }.getOrNull()
+        val host = uri?.host
+        if (uri == null || host.isNullOrBlank() || !uri.scheme.equals("https", true)) {
+            CommandOutcome("أدخل رابط HTTPS صالحاً، مثال: افحص موقع https://example.com")
+        } else {
+            HttpWorkbench().execute(HttpRequestSpec(url = command.url, allowedHost = host)).fold(
+                { exchange ->
+                    val links = MatheuxTextTools.extractApiLinks(exchange.responseBody, host)
+                    CommandOutcome(
+                        buildString {
+                            appendLine("فحص $host: HTTP ${exchange.status} خلال ${exchange.elapsedMs}ms${if (exchange.truncated) " (استجابة مقتطعة)" else ""}")
+                            appendLine("روابط API مرشحة (${links.size}):")
+                            if (links.isEmpty()) appendLine("لم تظهر روابط API في الصفحة؛ قد تُبنى ديناميكياً بجافاسكربت.")
+                            links.forEach { appendLine("• $it") }
+                        },
+                        suggestions = listOf("استخرج API", "الأدلة")
+                    )
+                },
+                { CommandOutcome("تعذّر فحص الموقع: ${it.message ?: it.javaClass.simpleName}") }
+            )
+        }
+    }
+    else -> {
+        val current = report ?: return CommandOutcome(
+            "لا يوجد APK محلَّل بعد. افتح تبويب «فحص APK» واختر تطبيقاً، أو جرّب: افحص موقع https://example.com أو فك base64 …",
+            suggestions = listOf("مساعدة", "حالة فريدا")
+        )
+        when (command) {
+            MatheuxCommand.ApkSummary -> CommandOutcome(
+                buildString {
+                    appendLine("التطبيق: ${current.name}")
+                    appendLine("الحزمة: ${current.packageName} • الإصدار: ${current.version}")
+                    appendLine("minSdk ${current.minSdk} • targetSdk ${current.targetSdk} • الحجم ${current.bytes / 1024} KB")
+                    appendLine("SHA-256: ${current.sha256}")
+                    appendLine("DEX: ${current.dex.size} • مكتبات أصلية: ${current.nativeLibs.size} • صلاحيات: ${current.permissions.size}")
+                    current.api?.let { appendLine("واجهات API: ${it.endpoints.size} • مضيفون: ${it.hosts.size}") }
+                    current.secrets?.let { appendLine("مرشحات أسرار: ${it.candidates.size}") }
+                    current.crypto?.let { appendLine("مؤشرات تشفير: ${it.findings.size}") }
+                },
+                suggestions = listOf("استخرج API", "ابحث عن الأسرار", "ملخص التقرير")
+            )
+            MatheuxCommand.ApiScan -> ApiDiscovery().analyze(current.apkFile).fold(
+                { api -> CommandOutcome(
+                    buildString {
+                        appendLine("استخراج API من ${current.name}: ${api.endpoints.size} نقطة، ${api.hosts.size} مضيفاً${if (api.truncated) " (مقتطع عند الحد)" else ""}")
+                        api.endpoints.take(30).forEach { appendLine("• ${it.value} [${it.confidence}]") }
+                        if (api.hosts.isNotEmpty()) appendLine("المضيفون: ${api.hosts.take(15).joinToString()}")
+                    },
+                    api.evidence.map { it.id }, listOf("ابحث عن الأسرار", "الأدلة")
+                ) },
+                { CommandOutcome("فشل فحص API: ${it.message}") }
+            )
+            MatheuxCommand.SecretScan -> SecretDiscovery().analyze(current.apkFile).fold(
+                { secrets -> CommandOutcome(
+                    buildString {
+                        appendLine("فحص الأسرار: ${secrets.candidates.size} مرشحاً في ${secrets.scannedFiles} ملفاً (القيم مخفية دائماً)")
+                        secrets.candidates.take(20).forEach { appendLine("• ${it.label} • ${it.provider} [${it.confidence}]") }
+                    },
+                    suggestions = listOf("استخرج API", "ملخص التقرير")
+                ) },
+                { CommandOutcome("فشل فحص الأسرار: ${it.message}") }
+            )
+            MatheuxCommand.CryptoScan -> CryptoLab().analyze(current.apkFile).fold(
+                { crypto -> CommandOutcome(
+                    buildString {
+                        appendLine("مؤشرات التشفير في DEX: ${crypto.findings.size} (مراجع نصية، لا تثبت الاستخدام وقت التشغيل)")
+                        crypto.findings.take(20).forEach { appendLine("• ${it.title} [${it.severity}/${it.confidence}]") }
+                        crypto.warnings.forEach { appendLine("⚠ $it") }
+                    },
+                    crypto.evidence.map { it.id }, listOf("الأدلة", "حالة فريدا")
+                ) },
+                { CommandOutcome("فشل فحص التشفير: ${it.message}") }
+            )
+            MatheuxCommand.EvidenceList -> {
+                val evidence = current.analysis.session.evidence
+                CommandOutcome(
+                    buildString {
+                        appendLine("أدلة جلسة ${current.name}: ${evidence.size}")
+                        evidence.groupBy { it.kind }.entries.sortedByDescending { it.value.size }.take(15)
+                            .forEach { appendLine("• ${it.key}: ${it.value.size}") }
+                        appendLine("ابحث بكلمة: ابحث عن login")
+                    },
+                    evidence.take(30).map { it.id }, listOf("ملخص التقرير", "استخرج API")
+                )
+            }
+            MatheuxCommand.ReportSummary -> CommandOutcome(
+                buildString {
+                    appendLine("تقرير ${current.name} (${current.packageName})")
+                    AnalysisPresentation.engines(current.analysis).forEach {
+                        appendLine("• ${it.engine}: ${it.status} — ${it.message}")
+                        it.warning?.let { warning -> appendLine("  ⚠ $warning") }
+                    }
+                    appendLine("نتائج: ${current.analysis.session.findings.size} • أدلة: ${current.analysis.session.evidence.size} • محفوظ: ${if (current.analysis.saved) "نعم" else "لا"}")
+                },
+                suggestions = listOf("الأدلة", "ابحث عن الأسرار")
+            )
+            is MatheuxCommand.EvidenceSearch -> {
+                val matches = MatheuxEvidenceRetriever().find(current.analysis, command.query)
+                CommandOutcome(
+                    if (matches.isEmpty()) "لا أدلة مطابقة لـ«${command.query}» في الجلسة الحالية."
+                    else buildString {
+                        appendLine("أدلة مطابقة (${matches.size}):")
+                        matches.take(15).forEach { appendLine("• ${it.title} • ${it.source} [${it.confidence}]\n  ${it.detail.take(220)}") }
+                    },
+                    matches.map { it.evidenceId }, listOf("الأدلة", "ملخص التقرير")
+                )
+            }
+            else -> CommandOutcome(MatheuxCommandParser.helpText)
+        }
     }
 }
 
@@ -66,81 +260,238 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
     val repository = remember(context) { MatheuxConversationRepository(context) }
     val taskRepository = remember(context) { MatheuxTaskRepository(context) }
     val planner = remember { MatheuxPlanner() }
-    var conversations by remember { mutableStateOf(repository.list()) }
+    var conversations by remember { mutableStateOf(runCatching { repository.list() }.getOrDefault(emptyList())) }
     var activeId by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
-    var answer by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var title by remember { mutableStateOf("محادثة جديدة") }
+    var status by remember { mutableStateOf("") }
+    var suggestions by remember { mutableStateOf(listOf("مساعدة", "افحص التطبيق", "استخرج API", "حالة فريدا")) }
     var provider by remember { mutableStateOf(settings.provider()) }
-    var model by remember { mutableStateOf(settings.model(provider)) }
-    var keyId by remember { mutableStateOf(settings.keyId(provider)) }
-    var pendingExport by remember { mutableStateOf("") }
+    var showConversations by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/javascript")) { uri ->
-        if (uri != null && pendingExport.isNotBlank()) runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(pendingExport.toByteArray()) } }.onSuccess { status = "تم تصدير السكربت عبر Storage Access Framework" }.onFailure { status = it.message ?: "فشل التصدير" }
-    }
+    val listState = rememberLazyListState()
+
     LaunchedEffect(report?.projectId, report?.analysis?.session?.id) {
-        val project = report?.projectId; val session = report?.analysis?.session?.id
-        val existing = conversations.firstOrNull { it.projectId == project && it.sessionId == session }
-        val selected = existing ?: repository.new(project, session)
-        conversations = repository.list(); activeId = selected.id; title = selected.title
+        runCatching {
+            val project = report?.projectId; val session = report?.analysis?.session?.id
+            val existing = conversations.firstOrNull { it.projectId == project && it.sessionId == session }
+            val selected = existing ?: repository.new(project, session)
+            conversations = repository.list(); activeId = selected.id
+        }.onFailure { status = "تعذّر فتح المحادثة: ${it.message}" }
     }
-    LaunchedEffect(provider) { model = settings.model(provider); keyId = settings.keyId(provider) }
     val active = conversations.firstOrNull { it.id == activeId }
-    val plan = if (report != null && query.isNotBlank()) planner.plan(report.analysis, query) else null
-    LazyColumn(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
-        item { Text("MATHEUX", color = MatheuxSilver, fontSize = 12.sp); Text("المساعد داخل Matheus", color = Color.White, fontSize = 24.sp) }
-        item { Text(if (report == null) "لا توجد جلسة تحليل APK مفتوحة." else "السياق: ${report.name} • ${report.packageName} • session=${report.analysis.session.id.take(12)}", color = MatheuxMuted, fontSize = 11.sp) }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(onClick = { val created = repository.new(report?.projectId, report?.analysis?.session?.id); conversations = repository.list(); activeId = created.id; title = created.title; query = ""; answer = "" }) { Text("محادثة جديدة") }
-                OutlinedButton(enabled = active != null, onClick = { active?.let { repository.delete(it.id); conversations = repository.list(); activeId = conversations.firstOrNull()?.id } }) { Text("حذف") }
+    val messages = active?.messages.orEmpty()
+    LaunchedEffect(messages.size, busy) {
+        val target = messages.size + if (busy) 1 else 0
+        if (target > 0) runCatching { listState.animateScrollToItem(target - 1) }
+    }
+
+    fun send(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty() || busy) return
+        val conversation = active ?: runCatching { repository.new(report?.projectId, report?.analysis?.session?.id) }.getOrNull()
+        if (conversation == null) { status = "تعذّر إنشاء محادثة"; return }
+        query = ""; busy = true; status = ""
+        scope.launch {
+            val task = runCatching { taskRepository.update(taskRepository.create(conversation.id, text), "running") }.getOrNull()
+            try {
+                val withUser = conversation.copy(
+                    title = if (conversation.messages.isEmpty()) text.take(60) else conversation.title,
+                    messages = conversation.messages + MatheuxMessage(role = "user", text = text),
+                    updatedAt = System.currentTimeMillis()
+                )
+                withContext(Dispatchers.IO) { repository.save(withUser) }
+                conversations = repository.list(); activeId = conversation.id
+
+                val command = MatheuxCommandParser.parse(text)
+                val outcome: CommandOutcome
+                val role: String
+                if (command != null) {
+                    outcome = withContext(Dispatchers.IO) { runCatching { executeCommand(command, report, frida) }
+                        .getOrElse { CommandOutcome("فشل تنفيذ الأمر: ${it.message ?: it.javaClass.simpleName}") } }
+                    role = "tool"
+                } else {
+                    // سؤال حر: سياق آخر تحليل + أدلة مسترجعة يذهبان للمزود إن وُجد مفتاح محفوظ.
+                    val model = settings.model(provider); val keyId = settings.keyId(provider)
+                    if (!vault.has(provider, keyId)) {
+                        outcome = CommandOutcome(
+                            "لا يوجد مفتاح محفوظ لمزود ${provider.title}. احفظه مرة واحدة من تبويب الإعدادات وسيبقى محفوظاً، أو استخدم أوامري المحلية (اكتب: مساعدة).",
+                            suggestions = listOf("مساعدة", "افحص التطبيق")
+                        )
+                        role = "assistant"
+                    } else {
+                        val plan = report?.let { planner.plan(it.analysis, text) }
+                        val contextText = plan?.let { planner.userContext(it, text) }
+                            ?: "طلب المستخدم: $text\nلا توجد جلسة تحليل APK مفتوحة حالياً؛ أجب دون اختراع نتائج فحص."
+                        val result = withContext(Dispatchers.IO) {
+                            settings.select(provider, model, keyId)
+                            AiProviderClient(vault).complete(ProviderConfig(provider, model, keyId), planner.systemPrompt(), contextText)
+                        }
+                        outcome = result.fold(
+                            { reply -> CommandOutcome(reply, plan?.evidence?.map { it.evidenceId }.orEmpty(), listOf("الأدلة", "ملخص التقرير")) },
+                            { error -> CommandOutcome("تعذّر رد ${provider.title}: ${error.message ?: "خطأ غير معروف"}\nالمفتاح ما زال محفوظاً؛ تحقق من الاتصال أو النموذج (${model}).", suggestions = listOf("مساعدة")) }
+                        )
+                        role = "assistant"
+                    }
+                }
+                val finalConversation = withUser.copy(
+                    messages = withUser.messages + MatheuxMessage(role = role, text = outcome.text, evidenceIds = outcome.evidenceIds),
+                    updatedAt = System.currentTimeMillis()
+                )
+                withContext(Dispatchers.IO) { repository.save(finalConversation) }
+                conversations = repository.list(); activeId = conversation.id
+                if (outcome.suggestions.isNotEmpty()) suggestions = outcome.suggestions
+                task?.let { runCatching { taskRepository.update(it, "succeeded") } }
+            } catch (error: CancellationException) {
+                task?.let { runCatching { taskRepository.update(it, "cancelled", "أُلغيت") } }
+                throw error
+            } catch (error: Exception) {
+                task?.let { runCatching { taskRepository.update(it, "failed", error.message) } }
+                status = "حدث خطأ دون إغلاق التطبيق: ${error.message ?: error.javaClass.simpleName}"
+            } finally { busy = false }
+        }
+    }
+
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        Column(modifier.fillMaxSize().background(ChatBg)) {
+            // ترويسة مثل واتساب
+            Surface(color = ChatPanel, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(color = ChatAccent, shape = CircleShape, modifier = Modifier.size(42.dp)) {
+                        Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.SmartToy, null, tint = Color.White) }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Matheux", color = ChatSilver, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(
+                            when {
+                                busy -> "جارٍ التنفيذ…"
+                                report != null -> "متصل بتحليل ${report.name}"
+                                else -> "متصل بأدوات Matheus"
+                            },
+                            color = ChatMuted, fontSize = 11.sp
+                        )
+                    }
+                    IconButton(onClick = {
+                        runCatching { val created = repository.new(report?.projectId, report?.analysis?.session?.id); conversations = repository.list(); activeId = created.id }
+                            .onFailure { status = it.message ?: "تعذّر إنشاء محادثة" }
+                    }) { Icon(Icons.Default.Add, "محادثة جديدة", tint = ChatSilver) }
+                    TextButton(onClick = { showConversations = !showConversations }) { Text("المحادثات", color = ChatSilver, fontSize = 12.sp) }
+                }
+            }
+            if (showConversations) {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 180.dp).background(ChatPanel)) {
+                    items(conversations.take(20), key = { it.id }) { conversation ->
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { activeId = conversation.id; showConversations = false }, modifier = Modifier.weight(1f)) {
+                                Text("${conversation.title} • ${conversation.messages.size} رسالة", color = if (conversation.id == activeId) Color.White else ChatMuted, fontSize = 12.sp)
+                            }
+                            IconButton(onClick = {
+                                runCatching { repository.delete(conversation.id); conversations = repository.list(); if (activeId == conversation.id) activeId = conversations.firstOrNull()?.id }
+                            }) { Icon(Icons.Default.Delete, "حذف", tint = ChatMuted, modifier = Modifier.size(18.dp)) }
+                        }
+                    }
+                }
+            }
+            // مزود AI
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                AiProvider.values().forEach { p ->
+                    FilterChip(provider == p, { provider = p; settings.select(p, settings.model(p), settings.keyId(p)) },
+                        label = { Text(p.title.substringBefore(' '), fontSize = 11.sp) })
+                }
+            }
+            // الرسائل
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(vertical = 10.dp)
+            ) {
+                if (messages.isEmpty()) item {
+                    Surface(color = BubbleTool, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "مرحباً، أنا Matheux متصل بأدوات Matheus وأنفّذ بنفسي من المحادثة.\nجرّب: «افحص التطبيق» أو «استخرج API» أو «افحص موقع https://example.com» أو اكتب «مساعدة».",
+                            color = ChatSilver, fontSize = 12.sp, modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+                items(messages, key = { it.id }) { message -> ChatBubble(message) }
+                if (busy) item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                        Surface(color = BubbleTheirs, shape = RoundedCornerShape(12.dp)) {
+                            Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(14.dp), color = ChatAccent, strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text("جارٍ التنفيذ…", color = ChatMuted, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            if (status.isNotBlank()) Text(status, color = Color(0xFFFFD08A), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp))
+            // اقتراحات قابلة للضغط تنفّذ فعلاً
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                suggestions.take(4).forEach { suggestion ->
+                    AssistChip(onClick = { send(suggestion) }, enabled = !busy, label = { Text(suggestion, fontSize = 11.sp) })
+                }
+            }
+            // شريط إدخال سفلي
+            Row(
+                Modifier.fillMaxWidth().background(ChatBg).padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it },
+                    placeholder = { Text("اكتب أمراً أو سؤالاً…", color = ChatMuted) },
+                    modifier = Modifier.weight(1f), maxLines = 4,
+                    shape = RoundedCornerShape(24.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = ChatPanel, unfocusedContainerColor = ChatPanel,
+                        focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = ChatSilver, unfocusedTextColor = ChatSilver
+                    )
+                )
+                Spacer(Modifier.width(8.dp))
+                FloatingActionButton(
+                    onClick = { send(query) },
+                    containerColor = ChatAccent, contentColor = Color.White,
+                    shape = CircleShape, modifier = Modifier.size(50.dp)
+                ) { Icon(Icons.AutoMirrored.Filled.Send, "إرسال") }
             }
         }
-        item { Text("المحادثات السابقة", color = MatheuxSilver, fontSize = 12.sp) }
-        items(conversations.take(20), key = { it.id }) { conversation -> TextButton(onClick = { activeId = conversation.id; title = conversation.title; answer = "" }, modifier = Modifier.fillMaxWidth()) { Text("${conversation.title} • ${conversation.messages.size} رسائل", color = if (conversation.id == activeId) Color.White else MatheuxMuted) } }
-        item { OutlinedTextField(title, { title = it.take(120) }, label = { Text("عنوان المحادثة") }, singleLine = true, trailingIcon = { TextButton(onClick = { active?.let { repository.rename(it.id, title); conversations = repository.list() } }) { Text("حفظ") } }, modifier = Modifier.fillMaxWidth()) }
-        active?.messages?.forEach { message -> item(key = message.id) { Surface(color = if (message.role == "user") Color(0xFF253246) else MatheuxPanel, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { Text(if (message.role == "user") "أنت" else "Matheux", color = MatheuxSilver, fontSize = 10.sp); SelectionContainer { Text(message.text, color = Color.White, fontSize = 12.sp) }; if (message.evidenceIds.isNotEmpty()) Text("Evidence: ${message.evidenceIds.joinToString().take(500)}", color = MatheuxMuted, fontSize = 9.sp) } } } }
-        item { OutlinedTextField(query, { query = it }, label = { Text("اكتب طلباً بالعربية أو الإنجليزية") }, modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp)) }
-        item { FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) { AiProvider.values().forEach { p -> FilterChip(provider == p, { provider = p }, label = { Text(p.title.substringBefore(' ')) }) } } }
-        item { OutlinedTextField(model, { model = it }, label = { Text("النموذج: ${provider.title}") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
-        item {
-            Button(enabled = report != null && query.isNotBlank() && !busy, onClick = {
-                val current = report ?: return@Button; val activeConversation = active ?: repository.new(current.projectId, current.analysis.session.id)
-                scope.launch {
-                    busy = true; status = "تحليل الطلب واسترجاع الأدلة…"
-                    val task = taskRepository.update(taskRepository.create(activeConversation.id, query), "running")
-                    try {
-                        val localPlan = planner.plan(current.analysis, query); val userMessage = MatheuxMessage(role = "user", text = query, evidenceIds = localPlan.evidence.map { it.evidenceId })
-                        val withUser = activeConversation.copy(messages = activeConversation.messages + userMessage, updatedAt = System.currentTimeMillis()); repository.save(withUser)
-                        val contextText = planner.userContext(localPlan, query)
-                        val result = withContext(Dispatchers.IO) { settings.select(provider, model, keyId); AiProviderClient(vault).complete(ProviderConfig(provider, model, keyId), planner.systemPrompt(), contextText) }
-                        val text = result.getOrElse { "لم يُستخدم مزود خارجي: ${it.message ?: "خطأ غير معروف"}\n\nالأدلة المسترجعة:\n${localPlan.evidence.joinToString("\n") { "- ${it.title}: ${it.source} [${it.confidence}] id=${it.evidenceId}" }}" }
-                        val finalText = if (localPlan.generatedFridaScript.isBlank()) text else "$text\n\n--- Generated Frida draft (review only) ---\n${localPlan.generatedFridaScript}"
-                        repository.save(withUser.copy(messages = withUser.messages + MatheuxMessage(role = "assistant", text = finalText, evidenceIds = localPlan.evidence.map { it.evidenceId }), updatedAt = System.currentTimeMillis()))
-                        taskRepository.update(task, "succeeded")
-                        conversations = repository.list(); activeId = activeConversation.id; answer = finalText; status = "تمت المهمة مع ${localPlan.evidence.size} أدلة؛ ${localPlan.executionNote}"; query = ""
-                    } catch (error: CancellationException) {
-                        taskRepository.update(task, "cancelled", "تم إلغاء المهمة")
-                        status = "أُلغيت المهمة"
-                        throw error
-                    } catch (error: Exception) {
-                        taskRepository.update(task, "failed", error.message ?: "خطأ غير معروف")
-                        status = error.message ?: "فشلت المهمة"
-                    } finally { busy = false }
+    }
+}
+
+@Composable
+private fun ChatBubble(message: MatheuxMessage) {
+    val mine = message.role == "user"
+    val tool = message.role == "tool"
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
+        Surface(
+            color = when { mine -> BubbleMine; tool -> BubbleTool; else -> BubbleTheirs },
+            shape = RoundedCornerShape(
+                topStart = 12.dp, topEnd = 12.dp,
+                bottomStart = if (mine) 12.dp else 2.dp,
+                bottomEnd = if (mine) 2.dp else 12.dp
+            ),
+            modifier = Modifier.fillMaxWidth(0.86f)
+        ) {
+            Column(Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                if (tool) Text("⚙ نتيجة تنفيذ", color = ChatAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                SelectionContainer { Text(message.text, color = ChatSilver, fontSize = 13.sp, lineHeight = 19.sp) }
+                if (message.evidenceIds.isNotEmpty()) Text("أدلة: ${message.evidenceIds.size}", color = ChatMuted, fontSize = 9.sp)
+                Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.createdAt)),
+                        color = ChatMuted, fontSize = 9.sp
+                    )
+                    if (mine) {
+                        Spacer(Modifier.width(3.dp))
+                        Icon(Icons.Default.DoneAll, null, tint = Color(0xFF53BDEB), modifier = Modifier.size(14.dp))
+                    }
                 }
-            }, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "جارٍ التنفيذ…" else "حلّل مع Matheux") }
+            }
         }
-        plan?.let { selectedPlan ->
-            item { Text("الأدلة القابلة للاستكشاف", color = MatheuxSilver, fontSize = 12.sp) }
-            items(selectedPlan.evidence, key = { it.evidenceId }) { evidence -> Surface(color = MatheuxPanel, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(10.dp)) { Text("${evidence.title} • ${evidence.confidence}", color = MatheuxSilver, fontSize = 10.sp); Text(evidence.source, color = MatheuxMuted, fontSize = 10.sp); SelectionContainer { Text(evidence.detail, color = Color.White, fontSize = 11.sp) }; Text("Evidence ID: ${evidence.evidenceId}", color = MatheuxMuted, fontSize = 9.sp); if (evidence.title == "DEX_METHOD" || evidence.title == "DEX_CLASS") TextButton(onClick = { onOpenDex(evidence.detail) }) { Text("فتح في DEX Explorer") } } } }
-            if (selectedPlan.generatedFridaScript.isNotBlank()) item { Surface(color = Color(0xFF0B0E13), shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { Text("Generated • Validated locally • Not executed", color = MatheuxSilver, fontSize = 11.sp); SelectionContainer { Text(selectedPlan.generatedFridaScript, color = Color.White, fontSize = 10.sp) }; Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Button(onClick = { val engine = frida; if (engine == null) status = "Frida engine غير متاح" else runCatching { engine.scripts.validate(selectedPlan.generatedFridaScript).also { require(it.valid) { it.reason } }; engine.saveScript("matheux-${System.currentTimeMillis()}", selectedPlan.generatedFridaScript); status = "تم حفظ السكربت في ScriptManager؛ لم يُنفذ" }.onFailure { status = it.message ?: "فشل الحفظ" } }) { Text("حفظ") }; OutlinedButton(onClick = { pendingExport = selectedPlan.generatedFridaScript; exportLauncher.launch("matheux-hook.js") }) { Text("تصدير") } } } } }
-        }
-        if (status.isNotBlank()) item { Text(status, color = MatheuxMuted, fontSize = 11.sp) }
-        if (answer.isNotBlank()) item { Text("آخر نتيجة محفوظة في المحادثة الحالية.", color = Color(0xFF8FE0A7), fontSize = 10.sp) }
-        item { Text("لا يملك Matheux Shell عاماً. لا تُعرض حالة Executed إلا من FridaEngine بعد Backend متحقق.", color = MatheuxMuted, fontSize = 10.sp) }
     }
 }
 

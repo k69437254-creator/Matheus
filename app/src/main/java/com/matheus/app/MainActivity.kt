@@ -58,9 +58,50 @@ class MainActivity : ComponentActivity() {
     private lateinit var frida: FridaEngine
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashGuard()
         frida = FridaEngine(this)
-        setContent { MatheusScreen(::inspectApk, frida) }
+        val crashMessage = intent?.getStringExtra(EXTRA_CRASH_MESSAGE)
+        setContent {
+            var showCrash by remember { mutableStateOf(crashMessage) }
+            MatheusScreen(::inspectApk, frida)
+            showCrash?.let { message ->
+                AlertDialog(
+                    onDismissRequest = { showCrash = null },
+                    title = { Text("حدث خطأ وتمت استعادة التطبيق") },
+                    text = { Text(message) },
+                    confirmButton = { TextButton(onClick = { showCrash = null }) { Text("متابعة") } }
+                )
+            }
+        }
     }
+
+    /**
+     * معالج أخطاء عام: يحفظ سبب الانهيار ويعيد فتح التطبيق برسالة واضحة بدل الخروج الصامت.
+     * حماية من حلقة إعادة التشغيل: لا إعادة إذا انهار مرتين خلال 30 ثانية.
+     */
+    private fun installCrashGuard() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        val prefs = getSharedPreferences("matheus_crash_guard", MODE_PRIVATE)
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            val now = System.currentTimeMillis()
+            val lastCrash = prefs.getLong("last_crash_ms", 0L)
+            prefs.edit().putLong("last_crash_ms", now).commit()
+            if (now - lastCrash < 30_000L) {
+                previous?.uncaughtException(thread, error)
+                return@setDefaultUncaughtExceptionHandler
+            }
+            runCatching {
+                val intent = android.content.Intent(this, MainActivity::class.java).apply {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    putExtra(EXTRA_CRASH_MESSAGE, "أُغلق التطبيق بسبب خطأ غير متوقع (${error.javaClass.simpleName}: ${error.message ?: "بدون تفاصيل"}). بياناتك ومفاتيح API المحفوظة لم تُمسح.")
+                }
+                startActivity(intent)
+            }
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
+    }
+
+    companion object { const val EXTRA_CRASH_MESSAGE = "matheus_crash_message" }
     private fun inspectApk(uri: Uri, isCancelled: () -> Boolean, onProgress: (AnalysisProgress) -> Unit): ApkReport {
         val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
             val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (c.moveToFirst() && i >= 0) c.getString(i) else "selected.apk"
@@ -226,6 +267,70 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(top = 22.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { Header() }
         item { FridaEmbeddedPanel(engine) }
+        item { FridaServerTargetsPanel(engine) }
+    }
+}
+
+
+@Composable private fun FridaServerTargetsPanel(engine: FridaEngine) {
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var targets by remember { mutableStateOf<List<FridaEngine.Target>>(emptyList()) }
+    var selected by remember { mutableStateOf<FridaEngine.Target?>(null) }
+    var output by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    fun run(label: String, block: () -> Result<String>) {
+        scope.launch {
+            busy = true
+            try {
+                val result = withContext(Dispatchers.IO) { runCatching { block() }.getOrElse { Result.failure(it) } }
+                output = result.fold({ it }, { it.message ?: "فشل $label" })
+            } finally { busy = false; progress = null }
+        }
+    }
+    LaunchedEffect(query) {
+        targets = withContext(Dispatchers.IO) { runCatching { engine.searchTargets(query) }.getOrDefault(emptyList()) }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("Frida Server وحقن التطبيقات", color = Silver, fontWeight = FontWeight.Bold)
+                Text("نزّل frida-server الرسمي الموثّق البصمة، وشغّله عبر Root إن توفر، ثم اختر التطبيق المستهدف. دون Root لا يمكن حقن تطبيق آخر، وسيعرض التطبيق مسار الحقن الصادق لكل تطبيق.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = !busy, onClick = { run("تنزيل Server") { engine.downloadServer { done, total -> progress = done to total } } }, modifier = Modifier.weight(1f)) { Text("تنزيل Server") }
+                    OutlinedButton(enabled = !busy, onClick = { run("تشغيل Server") { engine.startRootServer() } }, modifier = Modifier.weight(1f)) { Text("تشغيل Root") }
+                    OutlinedButton(enabled = !busy, onClick = { run("إيقاف Server") { engine.stopRootServer() } }, modifier = Modifier.weight(1f)) { Text("إيقاف") }
+                }
+                if (busy) {
+                    progress?.let { (done, total) ->
+                        val fraction = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
+                        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                        Text("التنزيل: ${(fraction * 100).toInt()}% • $done/$total bytes", color = Muted, fontSize = 10.sp)
+                    }
+                    OutlinedButton(onClick = { engine.cancelServerDownload() }) { Text("إلغاء التنزيل") }
+                }
+                if (output.isNotBlank()) Text(output, color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
+            }
+        }
+        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("اختيار التطبيق المستهدف (${targets.size})", color = Silver, fontWeight = FontWeight.Bold)
+                OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("بحث بالاسم أو الحزمة") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                targets.take(30).forEach { target ->
+                    TargetRow(target, selected?.packageName == target.packageName) {
+                        selected = target
+                        scope.launch {
+                            output = withContext(Dispatchers.IO) {
+                                runCatching { "مسار الحقن: " + com.matheus.app.frida.FridaTargets.injectionPathLabel(engine.injectionPathFor(target)) }
+                                    .getOrElse { it.message ?: "تعذر تحديد مسار الحقن" }
+                            }
+                        }
+                    }
+                }
+                if (targets.isEmpty()) Text("لا تطبيقات مطابقة أو لم يكتمل التعداد بعد.", color = Muted, fontSize = 11.sp)
+            }
+        }
     }
 }
 

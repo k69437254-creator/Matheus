@@ -3,7 +3,6 @@ package com.matheus.app.ai
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -13,6 +12,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import java.util.Base64
 
 /** Provider metadata is intentionally separate from credentials; no key is bundled in the APK. */
 enum class AiProvider(val title: String, val baseUrl: String, val defaultModel: String, val nativeGemini: Boolean = false) {
@@ -40,19 +40,33 @@ class ApiKeyVault(context: Context) {
         return generator.generateKey()
     }
     fun ids(provider: AiProvider): List<String> = prefs.all.keys.filter { it.startsWith("${provider.name}:") }.map { it.substringAfter(':') }.sorted()
+    /** حالة مفتاح محفوظ دون كشف قيمته. */
+    enum class KeyState { MISSING, SAVED, UNREADABLE }
+    fun state(provider: AiProvider, id: String = "default"): KeyState {
+        if (!prefs.contains("${provider.name}:$id")) return KeyState.MISSING
+        return if (get(provider, id) != null) KeyState.SAVED else KeyState.UNREADABLE
+    }
+    fun has(provider: AiProvider, id: String = "default"): Boolean = state(provider, id) == KeyState.SAVED
+    fun masked(provider: AiProvider, id: String = "default"): String = maskApiKey(get(provider, id))
+
     fun put(provider: AiProvider, id: String, value: String) {
         require(id.matches(Regex("[A-Za-z0-9_.-]{1,40}"))) { "معرّف المفتاح غير صالح" }
-        require(value.length in 8..4096) { "طول API Key غير صالح" }
+        val trimmed = value.trim()
+        // لا نكتب قيمة فارغة/قصيرة فوق مفتاح محفوظ أبداً.
+        require(trimmed.length in 8..4096) { "طول API Key غير صالح؛ لم يُغيَّر المفتاح المحفوظ" }
         // Android Keystore owns IV generation for GCM. Supplying an IV here is rejected
         // by real Keystore implementations with "Caller-provided IV not permitted".
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
-        val blob = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        prefs.edit().putString("${provider.name}:$id", versionPrefix + Base64.encodeToString(blob, Base64.NO_WRAP)).apply()
+        val blob = cipher.iv + cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
+        // commit متزامن: apply غير المتزامن كان يفقد المفتاح عند قتل العملية قبل الكتابة على القرص.
+        val written = prefs.edit().putString("${provider.name}:$id", versionPrefix + Base64.getEncoder().encodeToString(blob)).commit()
+        check(written) { "فشلت كتابة المفتاح على القرص" }
+        check(get(provider, id) == trimmed) { "حُفظ المفتاح لكن تعذرت قراءته للتحقق" }
     }
     fun get(provider: AiProvider, id: String = "default"): String? = prefs.getString("${provider.name}:$id", null)?.let { encoded ->
         runCatching {
             val versioned = encoded.startsWith(versionPrefix)
-            val blob = Base64.decode(if (versioned) encoded.removePrefix(versionPrefix) else encoded, Base64.NO_WRAP)
+            val blob = Base64.getDecoder().decode(if (versioned) encoded.removePrefix(versionPrefix) else encoded)
             require(blob.size > 12)
             val plain = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, blob.copyOfRange(0, 12))) }
                 .doFinal(blob.copyOfRange(12, blob.size)).toString(Charsets.UTF_8)
@@ -62,7 +76,7 @@ class ApiKeyVault(context: Context) {
             plain
         }.getOrNull()
     }
-    fun delete(provider: AiProvider, id: String = "default") = prefs.edit().remove("${provider.name}:$id").apply()
+    fun delete(provider: AiProvider, id: String = "default"): Boolean = prefs.edit().remove("${provider.name}:$id").commit()
 }
 
 class AiProviderClient(private val vault: ApiKeyVault) {
