@@ -44,7 +44,7 @@ private fun normalizedTokens(text: String): List<String> =
 private val STOP_WORDS: Set<String> = setOf(
     // عربية (بصورتها المطبّعة)
     "في", "من", "الي", "علي", "عن", "ما", "ماذا", "هل", "هو", "هي", "ان",
-    "هذا", "هذه", "ذلك", "تلك", "مع", "او", "ثم", "لا", "لم", "لن", "كان", "يكون",
+    "هذا", "هذه", "ذلك", "الذي", "التي", "يلي", "موجود", "قائمه", "قائمة", "فحص", "الحاليه", "الحالية", "الحالي", "ضمن", "عبر", "تلك", "مع", "او", "ثم", "لا", "لم", "لن", "كان", "يكون",
     "عند", "لدى", "بين", "غير", "كل", "اي", "أي", "بعد", "قبل", "عبر", "لدى",
     "انا", "انت", "نحن", "هم", "لي", "لك", "له", "لها", "به", "بها", "فيه", "فيها",
     "عليه", "عليها", "منه", "منها", "ذو", "ذات", "نحو", "لدى", "كي", "حتى", "اذا",
@@ -81,6 +81,10 @@ private val STOP_WORDS: Set<String> = setOf(
 object AssistantTextCleaner {
 
     private val headingPatterns: List<Regex> = listOf(
+        Regex(
+            """^\s*(?:#{1,6}\s*)?(?:\*\*|__)(?:تحليل\s+الطلب\s+والأدلة\s+(?:المتوفرة|المتاحة)|analysis\s+of\s+the\s+request\s+and\s+(?:the\s+)?available\s+evidence)[:：]?\s*(?:\*\*|__)\s*[:：]?\s+""",
+            RegexOption.IGNORE_CASE,
+        ),
         Regex(
             """^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*(?:تحليل\s+الطلب\s+والأدلة\s+(?:المتوفرة|المتاحة)|analysis\s+of\s+the\s+request\s+and\s+(?:the\s+)?available\s+evidence)\s*[:：]?\s*(?:\*\*|__)?\s*(?:[:：]\s*|[.!؟]\s+|\n\s*|$)""",
             RegexOption.IGNORE_CASE,
@@ -133,7 +137,7 @@ object AssistantTextCleaner {
         ),
         // إخلاء المسؤولية القالبي عربياً
         Regex(
-            """^\s*(?:\.\.\.|…)?\s*بناء[ًٌ]?\s+على\s+الأدلة[^.!؟\n]*(?:فقط\s+في\s+الجلسة|دون\s+اختراع)[^.!؟\n]*(?:[.!؟]\s*|\n\s*|$)""",
+            """^\s*(?:\.{1,3}|…)?\s*بناء[ًٌ]?\s+على\s+الأدلة[^.!؟\n]*(?:فقط\s+في\s+الجلسة|دون\s+اختراع)[^.!؟\n]*(?:[.!؟]\s*|\n\s*|$)""",
         ),
         // «ودون اختراع أي أسماء Classes أو Methods أو نتائج تنفيذ.» مستقلة
         Regex(
@@ -141,7 +145,7 @@ object AssistantTextCleaner {
         ),
         // إخلاء المسؤولية القالبي إنجليزياً
         Regex(
-            """^\s*(?:\.\.\.|…)?\s*based\s+(?:only\s+)?on\s+the\s+evidence\s+available[^.!?\n]*(?:without\s+inventing|only)[^.!?\n]*(?:[.!?]\s*|\n\s*|$)""",
+            """^\s*(?:\.{1,3}|…)?\s*based\s+(?:only\s+)?on\s+the\s+evidence\s+available[^.!?\n]*(?:without\s+inventing|only)[^.!?\n]*(?:[.!?]\s*|\n\s*|$)""",
             RegexOption.IGNORE_CASE,
         ),
         Regex(
@@ -464,7 +468,7 @@ object AgentIntentPlanner {
     private val nonAppTokens: Set<String> = setOf(
         "في", "من", "علي", "الي", "بهدف", "دون", "لكي", "عشان", "مكان",
         "موقع", "صوره", "صورة", "ادوات", "أدوات", "التطبيق", "تطبيق", "هذا",
-        "هذه", "ذلك", "the", "a", "an", "app", "application", "to", "for",
+        "هذه", "ذلك", "الذي", "التي", "يلي", "موجود", "قائمه", "قائمة", "فحص", "الحاليه", "الحالية", "الحالي", "ضمن", "عبر", "the", "a", "an", "app", "application", "to", "for",
         "into", "with", "location", "place", "image", "photo",
     )
 
@@ -859,8 +863,8 @@ object AgentIntentPlanner {
     private fun detectGoal(rawNormalized: String): String? {
         // «قائمة الفحص» ليست هدف فحص
         val normalized = rawNormalized
-            .replace("قائمه الفحص", " ")
-            .replace("قائمه فحص", " ")
+            .replace("قايمه الفحص", " ")
+            .replace("قايمه فحص", " ")
         return when {
         normalized.contains("تسجيل الدخول") || normalized.contains("تسجيل دخول") ||
             normalized.contains("login") || normalized.contains("sign in") ->
@@ -918,18 +922,21 @@ object AgentIntentPlanner {
         normalized.contains("التطبيق") || normalized.contains("هذا التطبيق") ||
             normalized.contains("the app") || normalized.contains("this app")
 
+    private fun isPackageName(value: String): Boolean =
+        Regex("""[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+""").matches(value)
+
     /**
      * أسماء العرض في قائمة الفحص دون أسماء الحزم؛ القائمة قد تحوي اسم
      * التطبيق وحزمته معاً وهما تطبيق واحد لا اثنان.
      */
     private fun displayKnownApps(knownApps: List<String>): List<String> =
-        knownApps.filter { it.isNotBlank() && !packageRegex.matches(it.trim()) }
+        knownApps.filter { it.isNotBlank() && !isPackageName(it.trim()) }
 
     /** التطبيق الوحيد في قائمة الفحص إن كان واحداً فعلاً، وإلا null. */
     private fun singleKnownApp(knownApps: List<String>): String? {
         val displayApps = displayKnownApps(knownApps)
         if (displayApps.size == 1) return displayApps.single()
-        val packages = knownApps.filter { packageRegex.matches(it.trim()) }
+        val packages = knownApps.filter { isPackageName(it.trim()) }
         return if (displayApps.isEmpty() && packages.size == 1) {
             packages.single()
         } else {
@@ -1425,7 +1432,7 @@ object AttachmentContext {
             position++
             val original = match.value
                 .trim('.', '$', '-', '_', '،', '؟', '؛', ':', '(', ')')
-            if (original.length < 3) continue
+            if (original.length < 3 || original.length > 64) continue
             val key = normalizeForMatching(original)
             if (key.length < 3 || key in STOP_WORDS) continue
             if (key.all { it.isDigit() }) continue

@@ -13,7 +13,7 @@ import java.util.zip.ZipOutputStream
 
 /**
  * Extract translatable strings from an APK (ZIP) and apply translations to
- * source-form `res/values*/strings.xml` entries in a new APK copy.
+ * source-form `res/values-<locale>/strings.xml` entries in a new APK copy.
  *
  * Honest limits (also surfaced in every report):
  * - In a compiled APK, `res/values/strings.xml` normally does NOT exist as
@@ -196,7 +196,7 @@ object AppTranslator {
         }
         if (hasArsc) warnings += "يوجد resources.arsc: نصوص الموارد المصرّفة فيه لن تتغير باستبدال strings.xml"
         if (stringsXmlPaths.isEmpty()) {
-            warnings += "لا ملفات res/values*/strings.xml مصدرية نصية في الأرشيف (المعتاد في APK مصرّف)؛ التطبيق المباشر للترجمات لن يجد ما يستبدله"
+            warnings += "لا ملفات res/values-<locale>/strings.xml مصدرية نصية في الأرشيف (المعتاد في APK مصرّف)؛ التطبيق المباشر للترجمات لن يجد ما يستبدله"
         }
         warnings += LIMIT_WARNINGS
         return TranslationBundle(apk.name, entries, stringsXmlPaths, dexPaths, hasArsc, warnings.distinct())
@@ -205,7 +205,7 @@ object AppTranslator {
     // --------------------------------------------------------------- apply
     /**
      * Write a new APK copy with [translations] applied to source-text
-     * `res/values*/strings.xml` entries; every other entry is copied
+     * `res/values-<locale>/strings.xml` entries; every other entry is copied
      * byte-for-byte. Translation keys may be plain string names (`app_name`)
      * or path-qualified (`res/values-ar/strings.xml:app_name`).
      *

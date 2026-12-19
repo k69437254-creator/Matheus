@@ -32,7 +32,7 @@ class GadgetHostService : Service() {
         FridaEventStore.configure(applicationContext)
         when (intent?.action) {
             GadgetProcessClient.ACTION_STOP -> executor.execute {
-                val result = runCatching { (runtime ?: LocalGadgetRuntime(this).also { runtime = it }).stop() }
+                val result = (runtime ?: LocalGadgetRuntime(this).also { runtime = it }).stop()
                 GadgetProcessClient.writeResult(
                     this, intent.getStringExtra(GadgetProcessClient.EXTRA_REQUEST_ID).orEmpty(),
                     result.isSuccess,

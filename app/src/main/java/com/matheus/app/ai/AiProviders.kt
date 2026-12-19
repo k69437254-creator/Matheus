@@ -158,12 +158,8 @@ class AiProviderClient(private val vault: ApiKeyVault) {
                 if (text.isBlank() && combined.isEmpty()) error("استجابة ${config.provider.title} بلا نص")
                 combined.append(text)
                 if (!truncated) break
-                prompt = user + "
-
-[تابِع إجابتك السابقة من حيث توقفت تماماً دون إعادة أي جزء ودون مقدمة جديدة. آخر ما كتبتَه:
-" +
-                    combined.takeLast(2_000) + "
-]"
+                prompt = user + "\n\n[تابِع إجابتك السابقة من حيث توقفت تماماً دون إعادة أي جزء ودون مقدمة جديدة. آخر ما كتبتَه:\n" +
+                    combined.takeLast(2_000) + "\n]"
             }
             if (modelFailed404) continue
             if (combined.isNotBlank()) { onModelUsed(model); return@runCatching combined.toString() }
