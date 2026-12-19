@@ -13,6 +13,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -111,11 +112,30 @@ private val ChatGold = Color(0xFFC9A44C)
 private val ChatGoldSoft = Color(0xFF8A7134)
 
 @Composable
+private fun ProviderStatusDot(linked: Boolean, unreadable: Boolean = false) {
+    Box(
+        Modifier.size(10.dp).clip(CircleShape).background(
+            when {
+                linked -> Color(0xFF2ECC71)
+                unreadable -> Color(0xFFF5B041)
+                else -> Color(0xFFE74C3C)
+            }
+        )
+    )
+}
+
+/**
+ * صفحة المزودين: بطاقة لكل مزود (نقطة خضراء = مفتاح محفوظ، حمراء = غير مربوط)
+ * مع بحث، وتفاصيل مزود واحد مختار في كل مرة: المفتاح، النموذج (قائمة حية
+ * قابلة للبحث من API المزود + نموذج مخصص)، وحالة اختبار الاتصال الفعلي.
+ */
+@Composable
 fun AiProvidersDashboard(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val vault = remember(context) { ApiKeyVault(context) }
     val settings = remember(context) { MatheuxSettingsStore(context) }
     val readinessStore = remember(context) { ProviderReadinessStore(context) }
+    val modelCache = remember(context) { ProviderModelCacheStore(context) }
     var selected by remember { mutableStateOf(settings.provider()) }
     var keyId by remember { mutableStateOf(settings.keyId(selected)) }
     var key by remember { mutableStateOf("") }
@@ -129,56 +149,226 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
     var status by remember { mutableStateOf(settings.connection(selected).orEmpty()) }
     var busy by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
+    var providerQuery by remember { mutableStateOf("") }
+    var modelQuery by remember { mutableStateOf("") }
+    var customModel by remember { mutableStateOf("") }
+    var modelList by remember { mutableStateOf<ModelListResult?>(null) }
+    var fetchingModels by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    // تبديل المزود لا يمسح شيئاً محفوظاً؛ حقل الإدخال فقط يفرغ حتى لا يُلصق مفتاح مزود في آخر.
-    LaunchedEffect(selected) { model = settings.model(selected); keyId = settings.keyId(selected); key = ""; status = settings.connection(selected).orEmpty() }
-    val savedState: ApiKeyVault.KeyState = remember(selected, keyId, refresh) { runCatching { vault.state(selected, keyId.ifBlank { "default" }) }.getOrDefault(ApiKeyVault.KeyState.UNREADABLE) }
+
+    fun fetchModels(provider: AiProvider, id: String) {
+        if (fetchingModels) return
+        scope.launch {
+            fetchingModels = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    AiProviderClient(vault).listModels(ProviderConfig(provider, settings.model(provider), id.ifBlank { "default" }))
+                }
+                if (provider == selected) {
+                    modelList = result
+                    if (result.isLive) modelCache.save(provider, result)
+                    status = result.message
+                }
+            } catch (error: CancellationException) { throw error }
+            catch (error: Exception) { if (provider == selected) status = error.message ?: "تعذّر جلب النماذج" }
+            finally { fetchingModels = false }
+        }
+    }
+
+    // تبديل المزود لا يمسح شيئاً محفوظاً؛ حقول الإدخال فقط تفرغ حتى لا يُلصق مفتاح مزود في آخر.
+    // تظهر القائمة المخزنة مؤقتاً فوراً، وتُجلب الحية تلقائياً إن وُجد مفتاح (أو نهاية عامة) وقدمت المخزنة.
+    LaunchedEffect(selected) {
+        model = settings.model(selected); keyId = settings.keyId(selected); key = ""
+        customModel = ""; modelQuery = ""
+        status = settings.connection(selected).orEmpty()
+        modelList = modelCache.load(selected)
+        val hasKey = runCatching { vault.has(selected, settings.keyId(selected)) }.getOrDefault(false)
+        if ((hasKey || ProviderModelCatalog.publicWithoutKey(selected)) && modelCache.isStale(selected)) {
+            fetchModels(selected, settings.keyId(selected))
+        }
+    }
+    val savedState: ApiKeyVault.KeyState = remember(selected, keyId, refresh) {
+        runCatching { vault.state(selected, keyId.ifBlank { "default" }) }.getOrDefault(ApiKeyVault.KeyState.UNREADABLE)
+    }
+    // حالة كل مزود لبطاقاته: مربوط بمفتاح أم لا، ونموذجه الحالي، وجاهزيته المختبرة.
+    val providerStates = remember(refresh, selected, model) {
+        AiProvider.values().associateWith { provider ->
+            val id = settings.keyId(provider)
+            Triple(
+                runCatching { vault.state(provider, id) }.getOrDefault(ApiKeyVault.KeyState.UNREADABLE),
+                settings.model(provider),
+                readinessStore.readiness(provider, settings.model(provider), id, vault)
+            )
+        }
+    }
+    val linkedCount = providerStates.values.count { it.first == ApiKeyVault.KeyState.SAVED }
+    val shownProviders = ProviderModelCatalog.filterProviders(providerQuery)
+    val allModels = modelList?.models ?: selected.fallbackModels
+    val shownModels = ProviderModelCatalog.filter(allModels, modelQuery)
+
     LazyColumn(modifier.fillMaxSize().background(ChatBg).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
         item { Text("MATHEUX", color = ChatMuted, fontSize = 12.sp); Text("مزودو الذكاء الاصطناعي", color = Color.White, fontSize = 24.sp) }
-        item { Text("تُحفظ المفاتيح مشفّرة محلياً (Android Keystore + AES-GCM) بكتابة متزامنة على القرص، وتبقى بعد إغلاق التطبيق. لا تُكتب في السجلات ولا تظهر كاملة. «جاهز» تعني نجاح اختبار اتصال فعلي بنفس المفتاح والنموذج؛ المفتاح المحفوظ وحده يظهر «لم يُختبر».", color = ChatMuted, fontSize = 12.sp) }
-        item { FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) { AiProvider.values().forEach { provider -> FilterChip(selected == provider, { selected = provider }, label = { Text(provider.title) }) } } }
         item {
-            Surface(color = ChatPanel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    when (savedState) {
-                        ApiKeyVault.KeyState.SAVED -> "✓ مفتاح ${selected.title} محفوظ (${vault.masked(selected, keyId.ifBlank { "default" })}) — لا حاجة لإدخاله مجدداً"
-                        ApiKeyVault.KeyState.UNREADABLE -> "⚠ يوجد مفتاح محفوظ لكن تعذّر فك تشفيره (تغيّر Keystore الجهاز؟)؛ لم يُحذف، أدخل مفتاحاً جديداً لاستبداله"
-                        ApiKeyVault.KeyState.MISSING -> "لا يوجد مفتاح محفوظ لهذا المزود بعد"
-                    },
-                    color = if (savedState == ApiKeyVault.KeyState.SAVED) Color(0xFF8FE0A7) else Color(0xFFFFD08A),
-                    fontSize = 12.sp, modifier = Modifier.padding(12.dp)
-                )
+            Text(
+                "مربوط بمفتاح: $linkedCount من ${AiProvider.values().size} مزوداً (النقطة الخضراء = مفتاح محفوظ، الحمراء = غير مربوط). " +
+                    "اختر مزوداً واحداً لتعديل مفتاحه ونموذجه واختبار اتصاله. تُحفظ المفاتيح مشفّرة محلياً " +
+                    "(Android Keystore + AES-GCM) ولا تظهر كاملة؛ «جاهز» تعني نجاح اختبار اتصال فعلي بنفس المفتاح والنموذج.",
+                color = ChatMuted, fontSize = 12.sp, lineHeight = 18.sp
+            )
+        }
+        item {
+            OutlinedTextField(
+                providerQuery, { providerQuery = it.take(60) },
+                label = { Text("بحث عن مزود") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (shownProviders.isEmpty()) item { Text("لا مزود يطابق «$providerQuery».", color = ChatMuted, fontSize = 12.sp) }
+        items(shownProviders) { provider ->
+            val (state, providerModel, readiness) = providerStates.getValue(provider)
+            val isSelected = provider == selected
+            Surface(
+                color = if (isSelected) Color(0xFF16382A) else ChatPanel,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .border(if (isSelected) 1.5.dp else 0.dp, if (isSelected) ChatAccent else Color.Transparent, RoundedCornerShape(14.dp))
+                    .clickable { selected = provider }
+            ) {
+                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ProviderStatusDot(state == ApiKeyVault.KeyState.SAVED, state == ApiKeyVault.KeyState.UNREADABLE)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(provider.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(
+                            when (state) {
+                                ApiKeyVault.KeyState.SAVED -> "مربوط بمفتاح • النموذج: $providerModel"
+                                ApiKeyVault.KeyState.UNREADABLE -> "مفتاح محفوظ تعذّر فك تشفيره • النموذج: $providerModel"
+                                ApiKeyVault.KeyState.MISSING -> "غير مربوط — لا مفتاح محفوظ"
+                            },
+                            color = ChatMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        if (state == ApiKeyVault.KeyState.SAVED) {
+                            Text(
+                                if (readiness.isReady) "✓ مختبر فعلياً وجاهز" else "لم يُختبر الاتصال بعد",
+                                color = if (readiness.isReady) Color(0xFF8FE0A7) else Color(0xFFFFD08A),
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    if (isSelected) Text("المختار", color = ChatAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
-        AiModelResolver.migrationNotice(selected, rawSavedModel)?.let { notice ->
-            item { Text("⚠ $notice", color = Color(0xFFFFD08A), fontSize = 12.sp) }
-        }
+
+        // ---------- تفاصيل المزود المختار وحده ----------
         item {
-            // الجاهزية من اختبار فعلي محفوظ فقط؛ تتغير بتغيّر المفتاح أو النموذج.
             val readiness = remember(selected, keyId, model, refresh) {
                 readinessStore.readiness(selected, model, keyId.ifBlank { "default" }, vault)
             }
-            Surface(color = ChatPanel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    "حالة ${selected.title}: ${readiness.arabicLabel()}",
-                    color = if (readiness.isReady) Color(0xFF8FE0A7) else Color(0xFFFFD08A),
-                    fontSize = 12.sp, modifier = Modifier.padding(12.dp)
-                )
+            Surface(color = ChatPanel, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ProviderStatusDot(savedState == ApiKeyVault.KeyState.SAVED, savedState == ApiKeyVault.KeyState.UNREADABLE)
+                        Text("إعداد ${selected.title}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    }
+                    Text(
+                        "المفتاح: " + when (savedState) {
+                            ApiKeyVault.KeyState.SAVED -> "محفوظ (${vault.masked(selected, keyId.ifBlank { "default" })}) — لا حاجة لإدخاله مجدداً"
+                            ApiKeyVault.KeyState.UNREADABLE -> "محفوظ لكن تعذّر فك تشفيره (تغيّر Keystore الجهاز؟)؛ لم يُحذف، أدخل مفتاحاً جديداً لاستبداله"
+                            ApiKeyVault.KeyState.MISSING -> "لا يوجد مفتاح محفوظ لهذا المزود بعد"
+                        },
+                        color = if (savedState == ApiKeyVault.KeyState.SAVED) Color(0xFF8FE0A7) else Color(0xFFFFD08A),
+                        fontSize = 12.sp, lineHeight = 17.sp
+                    )
+                    Text("النموذج الحالي: $model", color = ChatSilver, fontSize = 12.sp)
+                    Text(
+                        "اختبار الاتصال: ${readiness.arabicLabel()}",
+                        color = if (readiness.isReady) Color(0xFF8FE0A7) else Color(0xFFFFD08A),
+                        fontSize = 12.sp, lineHeight = 17.sp
+                    )
+                    AiModelResolver.migrationNotice(selected, rawSavedModel)?.let { notice ->
+                        Text("⚠ $notice", color = Color(0xFFFFD08A), fontSize = 12.sp, lineHeight = 17.sp)
+                    }
+                }
             }
         }
         item { OutlinedTextField(keyId, { keyId = it.take(40) }, label = { Text("معرّف المفتاح") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
         item { OutlinedTextField(key, { key = it.take(4096) }, label = { Text(if (savedState == ApiKeyVault.KeyState.SAVED) "API Key جديد (اختياري للاستبدال)" else "API Key") }, singleLine = true, visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), trailingIcon = { TextButton({ visible = !visible }) { Text(if (visible) "إخفاء" else "إظهار") } }) }
-        item { OutlinedTextField(model, { model = it.take(160) }, label = { Text("النموذج") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = key.trim().length >= 8 && keyId.isNotBlank(), onClick = {
-                    runCatching { vault.put(selected, keyId.trim(), key); settings.select(selected, model, keyId.trim()); key = ""; refresh++; status = "تم حفظ المفتاح نهائياً والتحقق من قراءته — الحالة الآن «مفتاح محفوظ لم يُختبر» حتى ينجح اختبار الاتصال الفعلي" }
-                        .onFailure { status = it.message ?: "فشل الحفظ" }
+                    runCatching {
+                        vault.put(selected, keyId.trim(), key); settings.select(selected, model, keyId.trim())
+                        key = ""; refresh++
+                        status = "تم حفظ المفتاح نهائياً والتحقق من قراءته — الحالة الآن «مفتاح محفوظ لم يُختبر» حتى ينجح اختبار الاتصال الفعلي"
+                        fetchModels(selected, keyId.trim())
+                    }.onFailure { status = it.message ?: "فشل الحفظ" }
                 }, modifier = Modifier.weight(1f)) { Text("حفظ المفتاح") }
                 OutlinedButton(enabled = savedState != ApiKeyVault.KeyState.MISSING, onClick = { vault.delete(selected, keyId.ifBlank { "default" }); readinessStore.clear(selected, keyId.ifBlank { "default" }); key = ""; refresh++; status = "تم حذف المفتاح ونتيجة اختباره" }, modifier = Modifier.weight(1f)) { Text("حذف") }
             }
         }
-        item { Text("المفاتيح المحفوظة: ${vault.ids(selected).joinToString().ifBlank { "لا توجد" }}", color = ChatMuted, fontSize = 11.sp) }
+        item { Text("المفاتيح المحفوظة لهذا المزود: ${vault.ids(selected).joinToString().ifBlank { "لا توجد" }}", color = ChatMuted, fontSize = 11.sp) }
+
+        // ---------- النماذج: قائمة حية قابلة للبحث + مخصص ----------
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("نماذج ${selected.title}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(
+                    modelList?.message
+                        ?: "لم تُجلب القائمة الحية بعد؛ تُعرض نماذج موثقة مقترحة. احفظ المفتاح واضغط «جلب النماذج» للقائمة الكاملة من API المزود.",
+                    color = ChatMuted, fontSize = 11.sp, lineHeight = 16.sp
+                )
+                OutlinedButton(
+                    enabled = !fetchingModels,
+                    onClick = { fetchModels(selected, keyId) },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (fetchingModels) "جارٍ جلب النماذج…" else "جلب / تحديث قائمة النماذج من API") }
+                OutlinedTextField(
+                    modelQuery, { modelQuery = it.take(80) },
+                    label = { Text("بحث في النماذج (${allModels.size})") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        if (shownModels.isEmpty()) item { Text("لا نموذج يطابق «$modelQuery» في القائمة المعروضة؛ جرّب بحثاً آخر أو أدخل نموذجاً مخصصاً بالأسفل.", color = ChatMuted, fontSize = 12.sp) }
+        items(shownModels.take(200)) { candidate ->
+            val isCurrent = candidate == model
+            Surface(
+                color = if (isCurrent) Color(0xFF16382A) else ChatPanel,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().clickable {
+                    model = candidate
+                    settings.select(selected, candidate, keyId)
+                    refresh++
+                    status = "اختير النموذج «$candidate» لمزود ${selected.title} وحُفظ (أصبح المزود النشط)؛ اختبر الاتصال للتأكد من صلاحيته لمفتاحك."
+                }
+            ) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(candidate, color = if (isCurrent) Color(0xFF8FE0A7) else ChatSilver, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    if (isCurrent) Text("✓ الحالي", color = ChatAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        if (shownModels.size > 200) item { Text("تُعرض أول 200 من ${shownModels.size} نموذجاً مطابقاً؛ ضيّق البحث لعرض الباقي.", color = ChatMuted, fontSize = 11.sp) }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    customModel, { customModel = it.take(160) },
+                    label = { Text("نموذج مخصص (أي اسم نموذج يدعمه المزود)") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    enabled = customModel.isNotBlank(),
+                    onClick = {
+                        val chosen = customModel.trim()
+                        model = chosen
+                        settings.select(selected, chosen, keyId)
+                        refresh++
+                        status = "حُفظ النموذج المخصص «$chosen» لمزود ${selected.title} (أصبح المزود النشط)؛ اختبر الاتصال للتأكد منه."
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("استخدام النموذج المخصص") }
+            }
+        }
         item {
             Button(enabled = !busy, onClick = {
                 scope.launch {
@@ -189,7 +379,7 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
                         val result = withContext(Dispatchers.IO) { AiProviderClient(vault).test(config) }
                         // نتيجة الاختبار الفعلي تُحفظ مربوطة ببصمة المفتاح والنموذج لتحديد «جاهز».
                         readinessStore.record(config, vault.get(selected, config.keyId), result)
-                        // نجاح ببديل عند 404 المطلوب: يُحفظ البديل الصالح مكان النموذج الميت.
+                        // نجاح ببديل عند تعذّر المطلوب: يُحفظ البديل الصالح مكان النموذج الميت.
                         if (result.ok && result.modelUsed != null && result.modelUsed != model) {
                             model = result.modelUsed; settings.select(selected, result.modelUsed, keyId)
                         }
@@ -201,7 +391,7 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
                 }
             }, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "جارٍ الاختبار…" else "اختبار الاتصال وحفظ الإعداد") }
         }
-        if (status.isNotBlank()) item { Text(status, color = if (status.contains("ناجح") || status.contains("نهائياً")) Color(0xFF8FE0A7) else Color(0xFFFFD08A), fontSize = 12.sp) }
+        if (status.isNotBlank()) item { Text(status, color = if (status.contains("ناجح") || status.contains("نهائياً") || status.contains("حية")) Color(0xFF8FE0A7) else Color(0xFFFFD08A), fontSize = 12.sp, lineHeight = 17.sp) }
         item {
             val memoryStore = remember(context) { UserMemoryStore(context) }
             var memoryCount by remember { mutableIntStateOf(memoryStore.count()) }

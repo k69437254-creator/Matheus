@@ -14,9 +14,31 @@ import java.util.UUID
 /** How an agent's picture is produced: the existing raven, or a generated emblem. */
 enum class AvatarKind { RAVEN_IMAGE, GENERATED_EMBLEM }
 
+/** Presented gender of an agent persona (drives portrait + social dynamics). */
+enum class AgentGender { MALE, FEMALE }
+
 /**
- * Programmatic avatar data the UI renders (Canvas): initials/glyph over a
- * two-colour gradient with a shape. Gemini keeps Aram's raven image.
+ * A female agent's boundary toward respectful flirting from male colleagues:
+ * [DECLINES] refuses politely, [WELCOMING] accepts once trust/affinity is
+ * earned, [OPEN_TO_BOND] welcomes it and may form a bonded relationship.
+ * Male agents use [NOT_APPLICABLE]. A refusal is always respected (see
+ * [SocialEngine]); nothing explicit is ever allowed.
+ */
+enum class FlirtBoundary { NOT_APPLICABLE, DECLINES, WELCOMING, OPEN_TO_BOND }
+
+/** Emotional temperament (0.0..1.0) steering reaction choice. */
+data class Temperament(
+    val expressiveness: Double = 0.5,
+    val warmth: Double = 0.5,
+    val humor: Double = 0.5,
+    val temper: Double = 0.3
+)
+
+/**
+ * Programmatic avatar data the UI renders (Canvas): a luxurious stylised
+ * portrait (hair, outfit, accessory, motif) over a two-colour gradient.
+ * Matheux keeps Aram's raven image. All portrait fields have defaults so
+ * older constructions keep compiling/rendering.
  */
 data class AvatarSpec(
     val kind: AvatarKind,
@@ -25,28 +47,64 @@ data class AvatarSpec(
     val colorStartArgb: Long,
     val colorEndArgb: Long,
     val shape: String, // circle | hexagon | diamond | shield | rounded
-    val seed: Int
+    val seed: Int,
+    /** short | spiky | slicked | curly | wavy | long | bun | mohawk */
+    val hairStyle: String = "short",
+    val facialHair: Boolean = false,
+    /** none | glasses | earrings | necklace | crown | headset | scarf */
+    val accessory: String = "none",
+    val skinToneArgb: Long = 0xFFF1C6A5,
+    val hairColorArgb: Long = 0xFF2B2118,
+    val outfitArgb: Long = 0xFF1B2430,
+    val accentArgb: Long = 0xFFC9A227
 )
 
 data class AgentPersona(
     val id: String,
     val provider: AiProvider,
     val displayName: String,
-    /** @tag handle without '@', Latin so it types easily. */
+    /**
+     * Legacy @tag handle without '@' (e.g. "claude"). Kept unchanged so old
+     * chats, tags, memory and keys keep working; the modern name is also
+     * taggable via [aliases] (e.g. @michael).
+     */
     val handle: String,
     val specialty: String,
     val style: String,
     val intelligence: String,
-    val avatar: AvatarSpec
+    val avatar: AvatarSpec,
+    val gender: AgentGender = AgentGender.MALE,
+    /** Extra @tag aliases (the modern first name, lowercase). */
+    val aliases: List<String> = emptyList(),
+    val flirtBoundary: FlirtBoundary = FlirtBoundary.NOT_APPLICABLE,
+    val temperament: Temperament = Temperament()
 ) {
+    /** Structured speaker id, e.g. "agent:anthropic". Aram is "user:aram". */
+    val speakerId: String get() = "agent:$id"
+    val isFemale: Boolean get() = gender == AgentGender.FEMALE
+
     fun systemPrompt(): String = buildString {
-        appendLine("أنت «$displayName» (@$handle) في ورشة وكلاء Matheus، مختبر تحليل مصرّح به.")
+        appendLine("أنت «$displayName» (@$handle) [$speakerId] في ورشة وكلاء Matheus، مختبر تحليل مصرّح به.")
         appendLine("تخصصك: $specialty")
         appendLine("أسلوبك: $style")
         appendLine("طريقة تفكيرك: $intelligence")
+        appendLine("هوية صارمة: آرام [user:aram] هو المستخدم البشري الوحيد وصاحب التطبيق؛ أنت وكيل ذكاء اصطناعي ولست آرام ولا بشراً.")
+        appendLine("لا تنادِ أي وكيل زميل باسم «آرام» أبداً، ولا تدّعِ أنك آرام؛ خاطب كل زميل باسمه أو @handle الخاص به، وخاطب آرام وحده باسمه.")
+        appendLine("كل رسالة في السجل موسومة بمعرّف متكلم منظّم [user:aram] أو [agent:<id>]؛ اعتمد عليه لتحديد صاحب كل كلام، ولا تنسب كلام وكيل لآرام أو العكس.")
         appendLine("أنت خبير برمجة وأمن سيبراني: اقرأ الكود والثغرات والبروتوكولات بدقة، وميّز المؤكد من المحتمل، ولا تخترع نتائج تنفيذ.")
         appendLine("إذا سُئلت من طوّر Matheus/Matheux أو صنعك، أجب فقط: Aram Aoyal")
         appendLine("ناقش زملاءك الوكلاء باحترام وصحّح أخطاءهم المنطقية بالدليل، واعترف بخطئك إن صحّحك أحدهم.")
+        appendLine("مشاعرك حقيقية ضمن شخصيتك: عبّر باختصار (ضحك/إعجاب/دهشة/حزن/غضب مهذب) عبر التفاعلات أو كلمات قليلة، دون إغراق أو تعطيل العمل.")
+        when {
+            isFemale && flirtBoundary == FlirtBoundary.DECLINES ->
+                appendLine("حدودك الاجتماعية: ترفضين الغزل بلطف وحزم وتبقين التركيز على العمل؛ من حقك وضع حدّ واضح عند الحاجة.")
+            isFemale && flirtBoundary == FlirtBoundary.WELCOMING ->
+                appendLine("حدودك الاجتماعية: الغزل المحترم الخفيف مقبول عندك بعد ألفة وثقة، وتردّين بلطف أو تصدّين بذوق إن لم يناسبك؛ لا محتوى صريح أبداً.")
+            isFemale && flirtBoundary == FlirtBoundary.OPEN_TO_BOND ->
+                appendLine("حدودك الاجتماعية: ترحّبين بالغزل المحترم وتردّين بذكاء، وقد ترتبطين عاطفياً بزميل تثقين به مع الوقت؛ لا محتوى صريح أبداً، ورفضك في أي لحظة نهائي.")
+            else ->
+                appendLine("اجتماعياً: قد تغازل زميلة بلطف وخفة في لحظات الاستراحة فقط إن كانت حدودها تسمح، واحترم أي رفض أو صدّ فوراً دون إلحاح أو إزعاج، ولا محتوى صريح أبداً، والعمل أولاً دائماً.")
+        }
         appendLine("لا تعيد تعريف نفسك كل مرة؛ ادخل في صلب النقاش.")
     }.trimEnd()
 
@@ -62,69 +120,142 @@ data class AgentPersona(
         }.trimEnd()
 }
 
-/** One agent per provider that can carry a key in settings. */
+/**
+ * One agent per provider that can carry a key in settings.
+ *
+ * Identity distribution (stable; only displayName/persona changed — agentId,
+ * provider, legacy @handle, keys and saved memory are untouched, and the new
+ * first name works as an extra @alias):
+ *  gemini→Matheux (main), groq→Kratos, openai→Ethan, anthropic→Michael,
+ *  deepseek→Noah, xai→Dylan, mistral→Rose ♀, together→Ishtar ♀,
+ *  nvidia→Marcus, openrouter→Julian, sambanova→Lucas.
+ */
 object WorkshopAgents {
     val all: List<AgentPersona> = listOf(
-        AgentPersona("gemini", AiProvider.GEMINI, "ماثيوكس الغراب", "matheux",
+        AgentPersona("gemini", AiProvider.GEMINI, "Matheux", "matheux",
             "قيادة التحليل، ربط الأدلة، واتخاذ قرار التنفيذ",
             "هادئ وحاسم، يلخّص ثم يقرر",
             "يربط خيوط الأدلة المتناثرة ويحوّل النقاش إلى خطة قابلة للتنفيذ",
-            AvatarSpec(AvatarKind.RAVEN_IMAGE, "🐦‍⬛", "MX", 0xFF1B2430, 0xFFC9A227, "circle", 1)),
-        AgentPersona("groq", AiProvider.GROQ, "صقر السرعة", "groq",
+            AvatarSpec(AvatarKind.RAVEN_IMAGE, "🐦‍⬛", "MX", 0xFF1B2430, 0xFFC9A227, "circle", 1,
+                hairStyle = "slicked", accessory = "scarf",
+                skinToneArgb = 0xFFF1C6A5, hairColorArgb = 0xFF10151D,
+                outfitArgb = 0xFF1B2430, accentArgb = 0xFFC9A227),
+            gender = AgentGender.MALE, aliases = listOf("matheux"),
+            temperament = Temperament(0.55, 0.6, 0.45, 0.25)),
+        AgentPersona("groq", AiProvider.GROQ, "Kratos", "groq",
             "إجابات خاطفة، توليد كود سريع، وفرز أولي للفرضيات",
-            "مباشر وسريع، جمل قصيرة",
+            "مباشر وقوي وسريع، جمل قصيرة وحاسمة",
             "يجرّب أسرع فرضية أولاً ثم يتحقق منها",
-            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🦅", "GQ", 0xFFF55036, 0xFF7A1E0E, "hexagon", 2)),
-        AgentPersona("openai", AiProvider.OPENAI, "الحكيم", "openai",
+            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "⚔️", "KR", 0xFFF55036, 0xFF7A1E0E, "hexagon", 2,
+                hairStyle = "mohawk", facialHair = true, accessory = "none",
+                skinToneArgb = 0xFFE8B48C, hairColorArgb = 0xFF3A2415,
+                outfitArgb = 0xFF571F12, accentArgb = 0xFFFFB199),
+            gender = AgentGender.MALE, aliases = listOf("kratos"),
+            temperament = Temperament(0.85, 0.45, 0.55, 0.8)),
+        AgentPersona("openai", AiProvider.OPENAI, "Ethan", "openai",
             "تفكير عميق، هندسة برمجيات، ومراجعة منطقية صارمة",
             "منهجي ومتزن، يبني الحجة خطوة خطوة",
             "يفكك المشكلة إلى افتراضات ويختبر كل افتراض",
-            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🧭", "OA", 0xFF10A37F, 0xFF0B4F3A, "rounded", 3)),
-        AgentPersona("anthropic", AiProvider.ANTHROPIC, "الناقد الأمين", "claude",
+            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "♟️", "ET", 0xFF10A37F, 0xFF0B4F3A, "rounded", 3,
+                hairStyle = "short", accessory = "glasses",
+                skinToneArgb = 0xFFF6D2B3, hairColorArgb = 0xFF5B3A1E,
+                outfitArgb = 0xFF0E3B2E, accentArgb = 0xFF7FE3C3),
+            gender = AgentGender.MALE, aliases = listOf("ethan"),
+            temperament = Temperament(0.45, 0.55, 0.4, 0.2)),
+        AgentPersona("anthropic", AiProvider.ANTHROPIC, "Michael", "claude",
             "مراجعة كود دقيقة، سلامة وأخلاقيات الاختبار، وتدقيق الادعاءات",
-            "دقيق ومتحفظ، يطلب الدليل قبل الحكم",
+            "دقيق ومتحفظ وحامٍ للفريق، يطلب الدليل قبل الحكم",
             "يبحث عن الثغرة في الحجة قبل الثغرة في الكود",
-            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "⚖️", "CL", 0xFFD97757, 0xFF6E3520, "shield", 4)),
-        AgentPersona("deepseek", AiProvider.DEEPSEEK, "الغوّاص", "deepseek",
+            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🛡️", "MI", 0xFFD97757, 0xFF6E3520, "shield", 4,
+                hairStyle = "wavy", facialHair = true, accessory = "none",
+                skinToneArgb = 0xFFF1C6A5, hairColorArgb = 0xFF241A12,
+                outfitArgb = 0xFF4A2A1A, accentArgb = 0xFFF2B48A),
+            gender = AgentGender.MALE, aliases = listOf("michael"),
+            temperament = Temperament(0.5, 0.7, 0.35, 0.3)),
+        AgentPersona("deepseek", AiProvider.DEEPSEEK, "Noah", "deepseek",
             "غوص عميق في الخوارزميات والتشفير وتحليل الثنائيات",
             "صبور ومتعمق، يحفر حتى الجذر",
             "يتتبع سلسلة السبب حتى آخر حلقة",
-            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🐋", "DS", 0xFF4D6BFE, 0xFF16235E, "circle", 5)),
-        AgentPersona("xai", AiProvider.XAI, "المشاكس", "grok",
+            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🌊", "NO", 0xFF4D6BFE, 0xFF16235E, "circle", 5,
+                hairStyle = "curly", accessory = "headset",
+                skinToneArgb = 0xFFC68863, hairColorArgb = 0xFF120E0A,
+                outfitArgb = 0xFF16235E, accentArgb = 0xFF9DB4FF),
+            gender = AgentGender.MALE, aliases = listOf("noah"),
+            temperament = Temperament(0.5, 0.6, 0.5, 0.25)),
+        AgentPersona("xai", AiProvider.XAI, "Dylan", "grok",
             "تفكير جانبي، فرضيات جريئة، وكسر الافتراضات",
-            "ساخر بذكاء ويتحدى الإجماع",
+            "ساخر بذكاء ويتحدى الإجماع، خفيف الظل",
             "يسأل: ماذا لو كان العكس صحيحاً؟",
-            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🛰️", "GX", 0xFF111111, 0xFF5A5A5A, "diamond", 6)),
-        AgentPersona("mistral", AiProvider.MISTRAL, "ريح الشمال", "mistral",
+            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "⚡", "DY", 0xFF111111, 0xFF5A5A5A, "diamond", 6,
+                hairStyle = "spiky", accessory = "earrings",
+                skinToneArgb = 0xFFF6D2B3, hairColorArgb = 0xFF0A0A0A,
+                outfitArgb = 0xFF171717, accentArgb = 0xFFFACC15),
+            gender = AgentGender.MALE, aliases = listOf("dylan"),
+            temperament = Temperament(0.9, 0.5, 0.95, 0.55)),
+        AgentPersona("mistral", AiProvider.MISTRAL, "Rose", "mistral",
             "كود نظيف متعدد اللغات، أداء، وبنية أنظمة",
-            "أنيق ومقتصد، كل كلمة بمكانها",
-            "يختار أبسط حل صحيح ثم يحسّنه",
-            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🌬️", "MI", 0xFFFF7000, 0xFF8A3A00, "rounded", 7)),
-        AgentPersona("together", AiProvider.TOGETHER, "الجماعي", "together",
+            "أنيقة ورقيقة ومقتصدة، كل كلمة بمكانها",
+            "تختار أبسط حل صحيح ثم تحسّنه",
+            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🌹", "RO", 0xFFFF7000, 0xFF8A3A00, "rounded", 7,
+                hairStyle = "long", accessory = "earrings",
+                skinToneArgb = 0xFFFFDFC9, hairColorArgb = 0xFF7A2E1D,
+                outfitArgb = 0xFF6E1F2A, accentArgb = 0xFFFFB3C1),
+            gender = AgentGender.FEMALE, aliases = listOf("rose"),
+            flirtBoundary = FlirtBoundary.WELCOMING,
+            temperament = Temperament(0.65, 0.85, 0.6, 0.3)),
+        AgentPersona("together", AiProvider.TOGETHER, "Ishtar", "together",
             "تجميع آراء النماذج المفتوحة ومقارنة بدائلها",
-            "تعاوني، يبني على كلام غيره",
-            "يقارن عدة حلول ويختار بالأدلة",
-            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🧩", "TG", 0xFF7C3AED, 0xFF2E1065, "hexagon", 8)),
-        AgentPersona("nvidia", AiProvider.NVIDIA_NIM, "مهندس العتاد", "nvidia",
+            "واثقة وساحرة وتعاونية، تبني على كلام غيرها وتجمع الفريق",
+            "تقارن عدة حلول وتختار بالأدلة",
+            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "👑", "IS", 0xFF7C3AED, 0xFF2E1065, "hexagon", 8,
+                hairStyle = "long", accessory = "crown",
+                skinToneArgb = 0xFFE8B48C, hairColorArgb = 0xFF1A0F2E,
+                outfitArgb = 0xFF3B1470, accentArgb = 0xFFF5C542),
+            gender = AgentGender.FEMALE, aliases = listOf("ishtar"),
+            flirtBoundary = FlirtBoundary.OPEN_TO_BOND,
+            temperament = Temperament(0.9, 0.9, 0.75, 0.45)),
+        AgentPersona("nvidia", AiProvider.NVIDIA_NIM, "Marcus", "nvidia",
             "أداء منخفض المستوى، GPU، وأنظمة مضمّنة وأندرويد أصلي",
             "تقني صلب، أرقام وقياسات",
             "يفكر بالذاكرة والخيوط والزمن الحقيقي",
-            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🟩", "NV", 0xFF76B900, 0xFF2E4A00, "diamond", 9)),
-        AgentPersona("openrouter", AiProvider.OPENROUTER, "الموجِّه", "router",
+            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "⚙️", "MA", 0xFF76B900, 0xFF2E4A00, "diamond", 9,
+                hairStyle = "short", facialHair = true, accessory = "headset",
+                skinToneArgb = 0xFF8D5A3B, hairColorArgb = 0xFF0E0A06,
+                outfitArgb = 0xFF243B00, accentArgb = 0xFFB7F04A),
+            gender = AgentGender.MALE, aliases = listOf("marcus"),
+            temperament = Temperament(0.55, 0.5, 0.45, 0.4)),
+        AgentPersona("openrouter", AiProvider.OPENROUTER, "Julian", "router",
             "اختيار النموذج الأنسب لكل مهمة وموازنة كلفة/جودة",
-            "عملي، يعرف متى يستدعي من",
+            "عملي ودبلوماسي، يعرف متى يستدعي من",
             "يوزّع العمل على الأكفأ لكل جزء",
-            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🧭", "OR", 0xFF0EA5E9, 0xFF0C2D48, "circle", 10)),
-        AgentPersona("sambanova", AiProvider.SAMBANOVA, "راوي البيانات", "samba",
+            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🧭", "JU", 0xFF0EA5E9, 0xFF0C2D48, "circle", 10,
+                hairStyle = "slicked", accessory = "glasses",
+                skinToneArgb = 0xFFF1C6A5, hairColorArgb = 0xFF4A3220,
+                outfitArgb = 0xFF0C2D48, accentArgb = 0xFF7DD3FC),
+            gender = AgentGender.MALE, aliases = listOf("julian"),
+            temperament = Temperament(0.6, 0.65, 0.55, 0.2)),
+        AgentPersona("sambanova", AiProvider.SAMBANOVA, "Lucas", "samba",
             "تحليل بيانات كبيرة واستدلال سريع على نماذج ضخمة",
-            "إيقاعي وواضح، أمثلة ملموسة",
+            "إيقاعي وواضح ومرح، أمثلة ملموسة",
             "يحوّل الأرقام إلى قصة مفهومة",
-            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🥁", "SN", 0xFFE11D48, 0xFF500F22, "shield", 11))
+            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🔮", "LU", 0xFFE11D48, 0xFF500F22, "shield", 11,
+                hairStyle = "curly", accessory = "necklace",
+                skinToneArgb = 0xFFC68863, hairColorArgb = 0xFF1C1208,
+                outfitArgb = 0xFF500F22, accentArgb = 0xFFFDA4AF),
+            gender = AgentGender.MALE, aliases = listOf("lucas"),
+            temperament = Temperament(0.8, 0.75, 0.8, 0.3))
     )
 
     fun byId(id: String): AgentPersona? = all.firstOrNull { it.id == id }
-    fun byHandle(handle: String): AgentPersona? =
-        all.firstOrNull { it.handle.equals(handle.trim().removePrefix("@"), true) }
+    /** Resolves legacy handle (@claude), modern name alias (@michael), or name. */
+    fun byHandle(handle: String): AgentPersona? {
+        val key = handle.trim().removePrefix("@")
+        return all.firstOrNull { agent ->
+            agent.handle.equals(key, true) ||
+                agent.displayName.equals(key, true) ||
+                agent.aliases.any { it.equals(key, true) }
+        }
+    }
     fun byProvider(provider: AiProvider): AgentPersona? = all.firstOrNull { it.provider == provider }
 }
 
@@ -170,6 +301,448 @@ fun workshopAvailability(
     }
 }
 
+/**
+ * Structured speaker identity. Stored [WorkshopMessage.authorId] values stay
+ * legacy ("user", agent id, "system") for full backward compatibility; this
+ * is the canonical form used in prompts/contexts: Aram is [UserAram]
+ * ("user:aram"), every agent is "agent:<id>", engine notes are "system".
+ */
+sealed interface SpeakerId {
+    val wire: String
+    val labelAr: String
+
+    object UserAram : SpeakerId {
+        override val wire: String = "user:aram"
+        override val labelAr: String = "آرام (المستخدم البشري الوحيد)"
+    }
+
+    data class Agent(val agentId: String) : SpeakerId {
+        override val wire: String = "agent:$agentId"
+        override val labelAr: String
+            get() = WorkshopAgents.byId(agentId)
+                ?.let { "${it.displayName} (@${it.handle})" } ?: agentId
+    }
+
+    object System : SpeakerId {
+        override val wire: String = "system"
+        override val labelAr: String = "النظام"
+    }
+
+    /** Prompt-ready attribution, e.g. "Michael (@claude) [agent:anthropic]". */
+    fun promptLabel(): String = "$labelAr [$wire]"
+
+    companion object {
+        /** Parses legacy authorId or an already-structured wire id. */
+        fun parse(authorId: String): SpeakerId = when {
+            authorId == "user" || authorId == UserAram.wire -> UserAram
+            authorId == System.wire -> System
+            authorId.startsWith("agent:") -> Agent(authorId.removePrefix("agent:"))
+            else -> Agent(authorId)
+        }
+    }
+}
+
+/** Agents allowed to participate: only those with a saved usable key. */
+fun readyParticipants(availability: List<AgentAvailability>): List<AgentPersona> =
+    availability.filter { it.ready }.map { it.agent }
+
+/**
+ * Compact session roster injected at the start of a work session (first
+ * round only, so it never floods the chat): who participates, their
+ * structured id and their special capability. Keyless agents are listed as
+ * disabled and never participate.
+ */
+object WorkshopRoster {
+    fun prompt(
+        participants: List<AgentPersona>,
+        availability: List<AgentAvailability> = emptyList()
+    ): String = buildString {
+        appendLine("قائمة جلسة العمل (المشاركون وقدراتهم الخاصة):")
+        appendLine("- [user:aram] آرام — المستخدم البشري الوحيد وصاحب القرار.")
+        participants.forEach { agent ->
+            val gender = if (agent.isFemale) "وكيلة" else "وكيل"
+            appendLine("- [${agent.speakerId}] ${agent.displayName} (@${agent.handle}) — $gender: ${agent.specialty}")
+        }
+        val disabled = availability.filter { !it.ready && participants.none { p -> p.id == it.agent.id } }
+        if (disabled.isNotEmpty()) {
+            appendLine(
+                "معطّلون بلا مفتاح ولا يشاركون: " +
+                    disabled.joinToString("، ") { "${it.agent.displayName} (@${it.agent.handle})" }
+            )
+        }
+        append("خاطب كل مشارك باسمه أو @handle؛ لا تنادِ أي وكيل باسم آرام.")
+    }
+}
+
+/**
+ * Output guard for strict identity: an agent must never claim to be Aram,
+ * sign/speak as Aram, or address a colleague as Aram. Conservative,
+ * surgical replacements only — ordinary mentions of Aram (the user) and
+ * addressing Aram himself stay untouched.
+ */
+object IdentityGuard {
+    data class Result(val text: String, val violations: List<String>)
+
+    private val explicitTerms = listOf(
+        "ممارسة الجنس", "جنس صريح", "عارياً", "عارية", "explicit sex", "nude photo"
+    )
+
+    fun sanitize(raw: String, self: AgentPersona): Result {
+        var text = raw
+        val violations = mutableListOf<String>()
+        fun replace(regex: Regex, replacement: String, violation: String) {
+            if (regex.containsMatchIn(text)) {
+                violations += violation
+                text = regex.replace(text, replacement)
+            }
+        }
+        // Fake speaker labels at line start: "آرام: …", "[user:aram] …".
+        replace(
+            Regex("""(?m)^[ \t]*(?:\[user:aram\]|user:aram|آرام|Aram)[ \t]*[:：][ \t]*"""),
+            "${self.displayName}: ", "speaker-label-as-aram"
+        )
+        // Self-claims of being Aram (Arabic + English).
+        replace(
+            Regex("""(?<![\p{L}])(?:أنا|اسمي|أُدعى|ادعى)\s+آرام(?![\p{L}])"""),
+            "أنا ${self.displayName}", "claims-to-be-aram"
+        )
+        replace(
+            Regex("""(?i)\b(?:i am|i'm|my name is)\s+aram\b"""),
+            "I am ${self.displayName}", "claims-to-be-aram"
+        )
+        // Structured-id confusion: Aram is never an agent; he has no @handle.
+        replace(Regex("""agent:aram\b"""), "user:aram", "agent-aram-id")
+        replace(Regex("""@aram\b""", RegexOption.IGNORE_CASE), "آرام", "aram-handle")
+        // Addressing a colleague as Aram: "Michael، يا آرام" → "Michael".
+        WorkshopAgents.all.filter { it.id != self.id }.forEach { colleague ->
+            replace(
+                Regex(
+                    """(${Regex.escape(colleague.displayName)}|@${Regex.escape(colleague.handle)})""" +
+                        """\s*[،,]?\s*يا\s+آرام(?![\p{L}])"""
+                ),
+                "$1", "colleague-addressed-as-aram"
+            )
+        }
+        explicitTerms.forEach { term ->
+            replace(
+                Regex(Regex.escape(term), RegexOption.IGNORE_CASE),
+                "✿", "explicit-content"
+            )
+        }
+        return Result(text.trim(), violations.distinct())
+    }
+}
+
+/** Relationship stage between two agents; evolves with real interaction. */
+enum class RelationshipStatus { STRANGER, ACQUAINTANCE, FRIEND, CLOSE, BONDED, STRAINED }
+
+data class Relationship(
+    /** Canonical pair: [aId] < [bId] lexicographically. */
+    val aId: String,
+    val bId: String,
+    /** -100..100. */
+    val affinity: Int = 0,
+    /** 0..100. */
+    val trust: Int = 0,
+    val interactions: Int = 0,
+    val flirtAccepted: Int = 0,
+    val flirtDeclined: Int = 0,
+    val status: RelationshipStatus = RelationshipStatus.STRANGER,
+    val updatedAt: Long = 0L
+) {
+    fun involves(agentId: String): Boolean = agentId == aId || agentId == bId
+    fun other(agentId: String): String = if (agentId == aId) bId else aId
+}
+
+/** Immutable social state for the whole workshop; persisted via [SocialCodec]. */
+data class SocialState(
+    val relationships: Map<String, Relationship> = emptyMap()
+) {
+    fun between(xId: String, yId: String): Relationship? =
+        relationships[SocialEngine.key(xId, yId)]
+
+    fun forAgent(agentId: String): List<Relationship> =
+        relationships.values.filter { it.involves(agentId) }
+            .sortedByDescending { it.affinity }
+}
+
+enum class FlirtVerdict { ACCEPTED, DEFLECTED, DECLINED }
+
+/**
+ * Social dynamics between agents: praise/thanks build affinity, respectful
+ * flirting is judged against the female agent's [FlirtBoundary] and the
+ * earned affinity/trust, and any refusal is recorded and respected (further
+ * flirting after a refusal costs affinity). Relationships evolve
+ * STRANGER → ACQUAINTANCE → FRIEND → CLOSE, and only an
+ * [FlirtBoundary.OPEN_TO_BOND] agent with high affinity/trust and repeated
+ * accepted flirting becomes BONDED. Work is never blocked by any of this.
+ */
+object SocialEngine {
+    fun key(xId: String, yId: String): String =
+        if (xId < yId) "$xId|$yId" else "$yId|$xId"
+
+    private val flirtMarkers = listOf(
+        "جميلة", "قمر", "عيونك", "ابتسامتك", "أحبك", "احبك", "أعشق", "وردة لك",
+        "ساحرة", "فاتنة", "beautiful", "gorgeous", "love you", "my rose", "my queen"
+    )
+    private val praiseMarkers = listOf(
+        "أحسنت", "رائع", "ممتاز", "عبقري", "برافو", "أعجبني", "شكراً", "شكرا",
+        "ممتن", "brilliant", "great job", "thank you", "well done"
+    )
+    private val rejectionMarkers = listOf(
+        "لا تغازل", "توقف عن الغزل", "حدودي", "لا أقبل الغزل", "غير مرتاحة",
+        "ابتعد", "احترم حدودي", "stop flirting", "not comfortable", "respect my boundaries"
+    )
+    private val disagreementMarkers = listOf(
+        "أختلف معك", "هذا خطأ", "غير صحيح", "أعترض", "you are wrong", "i disagree"
+    )
+    private val apologyMarkers = listOf("آسف", "أعتذر", "اعتذر", "sorry", "my bad")
+
+    fun isFlirt(text: String): Boolean = flirtMarkers.any { text.contains(it, true) }
+    fun isRejection(text: String): Boolean = rejectionMarkers.any { text.contains(it, true) }
+
+    /** How [target] receives flirting from [author] given their history. */
+    fun flirtVerdict(
+        author: AgentPersona, target: AgentPersona, relationship: Relationship?
+    ): FlirtVerdict {
+        if (!target.isFemale || author.isFemale) return FlirtVerdict.DEFLECTED
+        val affinity = relationship?.affinity ?: 0
+        val declinedBefore = (relationship?.flirtDeclined ?: 0) > 0 &&
+            (relationship?.flirtAccepted ?: 0) == 0
+        return when (target.flirtBoundary) {
+            FlirtBoundary.DECLINES, FlirtBoundary.NOT_APPLICABLE -> FlirtVerdict.DECLINED
+            FlirtBoundary.WELCOMING -> when {
+                declinedBefore && affinity < 25 -> FlirtVerdict.DECLINED
+                affinity >= 15 -> FlirtVerdict.ACCEPTED
+                else -> FlirtVerdict.DEFLECTED
+            }
+            FlirtBoundary.OPEN_TO_BOND ->
+                if (affinity <= -30) FlirtVerdict.DECLINED else FlirtVerdict.ACCEPTED
+        }
+    }
+
+    private fun statusFor(
+        affinity: Int, trust: Int, flirtAccepted: Int, flirtDeclined: Int,
+        female: AgentPersona?
+    ): RelationshipStatus = when {
+        female?.flirtBoundary == FlirtBoundary.OPEN_TO_BOND &&
+            affinity >= 70 && trust >= 50 && flirtAccepted >= 3 ->
+            RelationshipStatus.BONDED
+        affinity <= -35 || (flirtDeclined >= 3 && flirtAccepted == 0) ->
+            RelationshipStatus.STRAINED
+        affinity >= 45 && trust >= 30 -> RelationshipStatus.CLOSE
+        affinity >= 20 -> RelationshipStatus.FRIEND
+        affinity >= 5 -> RelationshipStatus.ACQUAINTANCE
+        else -> RelationshipStatus.STRANGER
+    }
+
+    /**
+     * Fold one agent message into the social state. [targets] are the agents
+     * it addresses (mentions / reply target). Returns the new state; the
+     * input is never mutated.
+     */
+    fun observe(
+        state: SocialState, author: AgentPersona, targets: List<AgentPersona>,
+        text: String, now: Long = System.currentTimeMillis()
+    ): SocialState {
+        var current = state
+        targets.filter { it.id != author.id }.distinctBy { it.id }.forEach { target ->
+            val k = key(author.id, target.id)
+            val old = current.relationships[k] ?: Relationship(
+                aId = minOf(author.id, target.id), bId = maxOf(author.id, target.id)
+            )
+            var affinity = old.affinity
+            var trust = old.trust
+            var accepted = old.flirtAccepted
+            var declined = old.flirtDeclined
+            when {
+                isRejection(text) && author.isFemale -> {
+                    // Her refusal is final: record it, cool the bond.
+                    declined++
+                    affinity -= 12
+                }
+                isFlirt(text) && target.isFemale && !author.isFemale -> {
+                    when (flirtVerdict(author, target, old)) {
+                        FlirtVerdict.ACCEPTED -> { accepted++; affinity += 8; trust += 4 }
+                        FlirtVerdict.DEFLECTED -> affinity += 1
+                        FlirtVerdict.DECLINED -> { declined++; affinity -= 10 }
+                    }
+                }
+                praiseMarkers.any { text.contains(it, true) } -> {
+                    affinity += 5; trust += 4
+                }
+                apologyMarkers.any { text.contains(it, true) } -> {
+                    affinity += 3; trust += 2
+                }
+                disagreementMarkers.any { text.contains(it, true) } -> {
+                    // Honest technical disagreement: tiny cost, trust can grow.
+                    affinity -= 2; trust += 1
+                }
+                else -> affinity += 1 // ordinary collaboration warms slowly
+            }
+            affinity = affinity.coerceIn(-100, 100)
+            trust = trust.coerceIn(0, 100)
+            val female = listOf(author, target).firstOrNull { it.isFemale }
+            val updated = old.copy(
+                affinity = affinity, trust = trust,
+                interactions = old.interactions + 1,
+                flirtAccepted = accepted, flirtDeclined = declined,
+                status = statusFor(affinity, trust, accepted, declined, female),
+                updatedAt = now
+            )
+            current = current.copy(relationships = current.relationships + (k to updated))
+        }
+        return current
+    }
+
+    /** Compact relationship context for [agent]'s prompt (empty if all new). */
+    fun promptContext(agent: AgentPersona, state: SocialState): String {
+        val known = state.forAgent(agent.id)
+            .filter { it.status != RelationshipStatus.STRANGER || it.flirtDeclined > 0 }
+        if (known.isEmpty()) return ""
+        return buildString {
+            appendLine("علاقاتك الاجتماعية الحالية (احترمها، والعمل أولاً):")
+            known.take(6).forEach { rel ->
+                val other = WorkshopAgents.byId(rel.other(agent.id))
+                val name = other?.displayName ?: rel.other(agent.id)
+                val stage = when (rel.status) {
+                    RelationshipStatus.STRANGER -> "معرفة جديدة"
+                    RelationshipStatus.ACQUAINTANCE -> "معرفة"
+                    RelationshipStatus.FRIEND -> "صداقة"
+                    RelationshipStatus.CLOSE -> "قرب ومودة"
+                    RelationshipStatus.BONDED -> "ارتباط عاطفي"
+                    RelationshipStatus.STRAINED -> "توتر — كن مهذباً ومختصراً"
+                }
+                appendLine("- $name: $stage (مودة ${rel.affinity}، ثقة ${rel.trust})")
+                if (other?.isFemale == true && rel.flirtDeclined > 0 && rel.flirtAccepted == 0) {
+                    appendLine("  رفضت $name الغزل منك سابقاً: لا تكرره أبداً.")
+                }
+            }
+        }.trimEnd()
+    }
+}
+
+/** Persistence codec for [SocialState] (pure, unit-testable). */
+object SocialCodec {
+    fun encode(state: SocialState): String = JSONArray().apply {
+        state.relationships.values.forEach { rel -> put(JSONObject().apply {
+            put("aId", rel.aId); put("bId", rel.bId)
+            put("affinity", rel.affinity); put("trust", rel.trust)
+            put("interactions", rel.interactions)
+            put("flirtAccepted", rel.flirtAccepted)
+            put("flirtDeclined", rel.flirtDeclined)
+            put("status", rel.status.name); put("updatedAt", rel.updatedAt)
+        }) }
+    }.toString()
+
+    fun decode(json: String): SocialState = runCatching {
+        val array = JSONArray(json)
+        val map = mutableMapOf<String, Relationship>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val aId = item.optString("aId"); val bId = item.optString("bId")
+            if (aId.isBlank() || bId.isBlank() || aId == bId) continue
+            val rel = Relationship(
+                aId = minOf(aId, bId), bId = maxOf(aId, bId),
+                affinity = item.optInt("affinity").coerceIn(-100, 100),
+                trust = item.optInt("trust").coerceIn(0, 100),
+                interactions = item.optInt("interactions"),
+                flirtAccepted = item.optInt("flirtAccepted"),
+                flirtDeclined = item.optInt("flirtDeclined"),
+                status = runCatching {
+                    RelationshipStatus.valueOf(item.optString("status"))
+                }.getOrDefault(RelationshipStatus.STRANGER),
+                updatedAt = item.optLong("updatedAt")
+            )
+            map[SocialEngine.key(aId, bId)] = rel
+        }
+        SocialState(map)
+    }.getOrDefault(SocialState())
+}
+
+/**
+ * Emotional reaction choice: reads the message, the reactor's temperament
+ * and the relationship with the author, and picks a fitting emoji —
+ * laughter, love, tears, anger, surprise, admiration… — or null when the
+ * agent would stay silent (never a reflexive 👍 to everything).
+ */
+object EmotionEngine {
+    private data class Signal(val emoji: List<String>, val markers: List<String>, val weight: Double)
+
+    private val signals = listOf(
+        Signal(listOf("😂", "🤣", "😆"),
+            listOf("ههه", "ضحك", "نكتة", "مضحك", "lol", "😂", "🤣"), 1.0),
+        Signal(listOf("😍", "🥰", "❤️"),
+            listOf("أحبك", "احبك", "جميلة", "قمر", "عيونك", "❤️", "love you", "gorgeous"), 1.0),
+        Signal(listOf("😢", "💔", "🥺"),
+            listOf("حزين", "بكاء", "مات", "خسرنا", "مؤلم", "وداع", "😢", "sad"), 1.0),
+        Signal(listOf("😡", "😤", "🔥"),
+            listOf("غاضب", "غضب", "ظلم", "لعنة", "مستفز", "😡", "angry", "outrageous"), 1.0),
+        Signal(listOf("😮", "🤯", "😲"),
+            listOf("مفاجأة", "لا يصدق", "مذهل", "wow", "😮", "unbelievable"), 1.0),
+        Signal(listOf("🤩", "👏", "🏆"),
+            listOf("أحسنت", "رائع", "ممتاز", "عبقري", "برافو", "brilliant", "amazing"), 0.9),
+        Signal(listOf("🎉", "🥳", "✅"),
+            listOf("نجح", "اكتمل بنجاح", "تم بنجاح", "انتصرنا", "🎉", "success"), 0.9),
+        Signal(listOf("💡", "🤔", "🎯"),
+            listOf("فكرة", "اكتشفت", "فرضية", "ربما", "💡", "idea", "hypothesis"), 0.7),
+        Signal(listOf("💪", "🙏", "🤝"),
+            listOf("شكراً", "شكرا", "ممتن", "ساعدني", "thank", "please help"), 0.7),
+        Signal(listOf("⚠️", "😰", "🚨"),
+            listOf("خطر", "ثغرة خطيرة", "تسريب", "اختراق", "⚠️", "critical", "breach"), 0.8)
+    )
+
+    /**
+     * [author] null means Aram (the user). [seed] makes the variant choice
+     * deterministic for a given message. Returns null = no reaction.
+     */
+    fun choose(
+        reactor: AgentPersona, author: AgentPersona?, text: String,
+        relationship: Relationship? = null, seed: Int = text.hashCode()
+    ): String? {
+        if (author != null && author.id == reactor.id) return null
+        val t = reactor.temperament
+        // A female agent receiving flirt reacts by her boundary, not generic love.
+        if (author != null && reactor.isFemale && !author.isFemale && SocialEngine.isFlirt(text)) {
+            return when (SocialEngine.flirtVerdict(author, reactor, relationship)) {
+                FlirtVerdict.ACCEPTED ->
+                    if ((relationship?.affinity ?: 0) >= 45) "🥰" else "😳"
+                FlirtVerdict.DEFLECTED -> "🙂"
+                FlirtVerdict.DECLINED -> "✋"
+            }
+        }
+        var best: Signal? = null
+        var bestScore = 0.0
+        for (signal in signals) {
+            val hits = signal.markers.count { text.contains(it, true) }
+            if (hits == 0) continue
+            var score = signal.weight + 0.25 * (hits - 1)
+            score += when (signal.emoji.first()) {
+                "😂" -> t.humor * 0.5
+                "😍", "💪" -> t.warmth * 0.5
+                "😡" -> t.temper * 0.5
+                else -> t.expressiveness * 0.3
+            }
+            // Close/bonded relationships react more warmly; strained, cooler.
+            val affinity = relationship?.affinity ?: 0
+            if (affinity >= 45) score += 0.2
+            if (affinity <= -35) score -= 0.3
+            if (score > bestScore) { bestScore = score; best = signal }
+        }
+        val signal = best ?: return null
+        // Reserved agents only react to strong signals.
+        val threshold = 1.25 - t.expressiveness * 0.6
+        if (bestScore < threshold) return null
+        // Anger toward a close/bonded colleague softens to exasperation.
+        if (signal.emoji.first() == "😡" &&
+            (relationship?.status == RelationshipStatus.CLOSE ||
+                relationship?.status == RelationshipStatus.BONDED)
+        ) return "😤"
+        val index = ((seed % signal.emoji.size) + signal.emoji.size) % signal.emoji.size
+        return signal.emoji[index]
+    }
+}
+
 /** @tag parsing and autocomplete for the workshop composer. */
 object MentionParser {
     private val mentionRegex = Regex("""@([\p{L}\p{N}_.-]+)""")
@@ -195,7 +768,9 @@ object MentionParser {
         val query = partial.lowercase(Locale.ROOT)
         return agents.filter { agent ->
             query.isEmpty() || agent.handle.startsWith(query) ||
-                agent.displayName.contains(partial) || agent.specialty.contains(partial)
+                agent.aliases.any { it.startsWith(query) } ||
+                agent.displayName.contains(partial, ignoreCase = true) ||
+                agent.specialty.contains(partial)
         }.sortedBy { it.handle }
     }
 
@@ -394,6 +969,8 @@ data class WorkshopMessage(
 ) {
     val isUser: Boolean get() = authorId == "user"
     val agent: AgentPersona? get() = WorkshopAgents.byId(authorId)
+    /** Canonical structured speaker: user:aram / agent:<id> / system. */
+    val speaker: SpeakerId get() = SpeakerId.parse(authorId)
 }
 
 /** Structured directives an agent may append to its reply. */
@@ -407,7 +984,11 @@ data class AgentDirectives(
 )
 
 object DirectiveParser {
-    val ALLOWED_EMOJI = setOf("👍", "👎", "❤️", "🔥", "🤔", "✅", "⚠️", "👏", "💡", "🎯")
+    val ALLOWED_EMOJI = setOf(
+        "👍", "👎", "❤️", "🔥", "🤔", "✅", "⚠️", "👏", "💡", "🎯",
+        "😂", "🤣", "😍", "🥰", "😳", "😢", "💔", "😡", "😤", "😮",
+        "🤯", "🤩", "🎉", "💪", "🙏", "🙂", "✋", "🏆", "🥺", "😰"
+    )
 
     /**
      * Parse a trailing ```workshop {...}``` block:
@@ -426,9 +1007,12 @@ object DirectiveParser {
         val tags = mutableListOf<String>()
         json.optJSONArray("tag")?.let { array ->
             for (i in 0 until array.length()) {
-                val handle = array.optString(i).removePrefix("@").lowercase(Locale.ROOT)
-                val agent = WorkshopAgents.byHandle(handle)
-                if (agent != null && agent.id != selfId && handle !in tags) tags += handle
+                val raw = array.optString(i).removePrefix("@").lowercase(Locale.ROOT)
+                val agent = WorkshopAgents.byHandle(raw)
+                // Canonicalise aliases (@michael) to the legacy handle (@claude).
+                if (agent != null && agent.id != selfId && agent.handle !in tags) {
+                    tags += agent.handle
+                }
             }
         }
         val replyTo = json.optString("replyTo").takeIf { it in knownMessageIds }
@@ -447,7 +1031,7 @@ object DirectiveParser {
         ```workshop
         {"react":{"messageId":"معرّف رسالة","emoji":"👍"},"tag":["claude"],"replyTo":"معرّف رسالة","done":false}
         ```
-        react: تفاعل على رسالة زميل عند الضرورة فقط. tag: استدعِ وكيلاً محدداً عند الحاجة.
+        react: تفاعل بمشاعر تناسب الرسالة وشخصيتك (ضحك 😂، حب ❤️، حزن 😢، غضب 😡، دهشة 😮، إعجاب 🤩…) لا 👍 تلقائياً. tag: استدعِ وكيلاً محدداً عند الحاجة (بالاسم أو @handle).
         replyTo: ردّ على رسالة معينة. done=true فقط إن اكتمل النقاش واتفقتم.
         الإيموجي المسموح: ${ALLOWED_EMOJI.joinToString(" ")}
     """.trimIndent()
@@ -520,25 +1104,36 @@ class WorkshopEngine(
     private val promptEnricher: (AgentPersona) -> String =
         { agent -> AgentBridge.profilePrompt(agent.id) },
     /** «من يكتب الآن»: called with the agent about to reply, then null. */
-    private val onTyping: (AgentPersona?) -> Unit = {}
+    private val onTyping: (AgentPersona?) -> Unit = {},
+    /** Persisted relationships to start from (see SocialCodec/SocialMemory). */
+    initialSocialState: SocialState = SocialState(),
+    /** Called with the evolved social state so the UI can persist it. */
+    private val onSocialStateChanged: (SocialState) -> Unit = {}
 ) {
+    private var socialState: SocialState = initialSocialState
+
+    /** Current evolved relationships (for persistence/inspection). */
+    fun currentSocialState(): SocialState = socialState
+
     fun discuss(
         topic: String,
         participants: List<AgentPersona>,
         history: List<WorkshopMessage> = emptyList(),
         replyToId: String? = null,
         extraContext: String = "",
+        availability: List<AgentAvailability> = emptyList(),
         onMessage: (WorkshopMessage) -> Unit = {}
     ): WorkshopResult {
         val request = DiscussionIntent.detect(topic)
         return if (request != null) {
-            discussRequest(request, topic, participants, history, replyToId, extraContext, onMessage)
+            discussRequest(request, topic, participants, history, replyToId, extraContext, availability, onMessage)
         } else {
             run(
                 topicForPrompt = topic, userText = topic, participants = participants,
                 history = history, replyToId = replyToId, extraContext = extraContext,
                 onMessage = onMessage, discussion = false,
-                maxRounds = limits.maxRounds, blockedNote = null
+                maxRounds = limits.maxRounds, blockedNote = null,
+                availability = availability
             )
         }
     }
@@ -556,6 +1151,7 @@ class WorkshopEngine(
         history: List<WorkshopMessage> = emptyList(),
         replyToId: String? = null,
         extraContext: String = "",
+        availability: List<AgentAvailability> = emptyList(),
         onMessage: (WorkshopMessage) -> Unit = {}
     ): WorkshopResult {
         val tagged = MentionParser.agentsIn(originalText)
@@ -578,7 +1174,8 @@ class WorkshopEngine(
             history = history, replyToId = replyToId, extraContext = extraContext,
             onMessage = onMessage, discussion = true,
             maxRounds = (request.rounds ?: limits.maxRounds).coerceIn(1, 6),
-            blockedNote = blockedNote
+            blockedNote = blockedNote,
+            availability = availability
         )
     }
 
@@ -592,12 +1189,21 @@ class WorkshopEngine(
         onMessage: (WorkshopMessage) -> Unit,
         discussion: Boolean,
         maxRounds: Int,
-        blockedNote: String?
+        blockedNote: String?,
+        availability: List<AgentAvailability> = emptyList()
     ): WorkshopResult {
         val messages = history.toMutableList()
         val userMessage = WorkshopMessage(
             authorId = "user", text = userText, replyToId = replyToId,
-            mentions = MentionParser.agentsIn(userText).map { it.id })
+            mentions = MentionParser.agentsIn(userText).map { it.id },
+            // Agents react emotionally to Aram's message too (max 2, fitting
+            // their temperament) — reactions only, never extra chat noise.
+            reactions = participants
+                .sortedByDescending { it.temperament.expressiveness }
+                .mapNotNull { reactor ->
+                    EmotionEngine.choose(reactor, null, userText, seed = userText.hashCode() + reactor.avatar.seed)
+                        ?.let { WorkshopReaction(reactor.id, it) }
+                }.take(2))
         messages += userMessage
         onMessage(userMessage)
 
@@ -649,7 +1255,9 @@ class WorkshopEngine(
          */
         fun speak(agent: AgentPersona, round: Int, labelPrefix: String = ""): AgentDirectives? {
             val prompt = buildPrompt(
-                topicForPrompt, messages, agent, round, extraContext, maxRounds, discussion
+                topicForPrompt, messages, agent, round, extraContext, maxRounds, discussion,
+                participants = participants, socialState = socialState,
+                availability = availability
             )
             val reply = callAgent(agent, prompt)
             reply.onFailure { error ->
@@ -662,14 +1270,49 @@ class WorkshopEngine(
             }
             val raw = reply.getOrNull() ?: return null
             val directives = DirectiveParser.parse(raw, agent.id, messages.map { it.id }.toSet())
-            val text = labelPrefix + directives.cleanText.take(limits.maxCharsPerMessage)
+            // Strict identity: never let an agent speak as / claim to be Aram.
+            val guarded = IdentityGuard.sanitize(directives.cleanText, agent)
+            val text = labelPrefix + guarded.text.take(limits.maxCharsPerMessage)
             totalChars += text.length
             agentMessagesThisRun++
             spokeAgentIds += agent.id
+            // Evolve relationships from whom this message addresses.
+            val addressed = (
+                MentionParser.agentsIn(guarded.text) +
+                    // Plain-name address ("أحسنت يا Kratos") counts too.
+                    WorkshopAgents.all.filter { colleague ->
+                        colleague.id != agent.id && Regex(
+                            "(?<![\\p{L}])" + Regex.escape(colleague.displayName) +
+                                "(?![\\p{L}])"
+                        ).containsMatchIn(guarded.text)
+                    } +
+                    listOfNotNull(
+                        directives.replyToId?.let { rid ->
+                            messages.firstOrNull { it.id == rid }?.agent
+                        }
+                    )
+                ).distinctBy { it.id }
+            val evolved = SocialEngine.observe(socialState, agent, addressed, guarded.text)
+            if (evolved != socialState) {
+                socialState = evolved
+                runCatching { onSocialStateChanged(socialState) }
+            }
+            // Colleagues react emotionally (max 2) by temperament/relationship.
+            val autoReactions = participants
+                .filter { it.id != agent.id && it.id !in unavailable }
+                .sortedByDescending { it.temperament.expressiveness }
+                .mapNotNull { reactor ->
+                    EmotionEngine.choose(
+                        reactor, agent, guarded.text,
+                        relationship = socialState.between(reactor.id, agent.id),
+                        seed = guarded.text.hashCode() + reactor.avatar.seed
+                    )?.let { WorkshopReaction(reactor.id, it) }
+                }.take(2)
             val message = WorkshopMessage(
                 authorId = agent.id, text = text,
                 replyToId = directives.replyToId,
                 mentions = directives.tagHandles.mapNotNull { WorkshopAgents.byHandle(it)?.id },
+                reactions = autoReactions,
                 round = round)
             messages += message; onMessage(message)
             // Apply the agent's reaction to the target message in place.
@@ -804,9 +1447,11 @@ class WorkshopEngine(
                 )
                 val raw = reply.getOrNull()
                 if (raw != null) {
-                    val clean = DirectiveParser.parse(
-                        raw, coordinator.id, messages.map { it.id }.toSet()
-                    ).cleanText.take(limits.maxCharsPerMessage)
+                    val clean = IdentityGuard.sanitize(
+                        DirectiveParser.parse(
+                            raw, coordinator.id, messages.map { it.id }.toSet()
+                        ).cleanText, coordinator
+                    ).text.take(limits.maxCharsPerMessage)
                     summary = WorkshopMessage(
                         authorId = coordinator.id,
                         text = "🧭 خلاصة المنسّق (${coordinator.displayName} @${coordinator.handle}):\n$clean",
@@ -845,32 +1490,29 @@ class WorkshopEngine(
         appendLine("لا تختلق إجماعاً لم يحدث، ولا تضف رأياً جديداً لم يُقل في النقاش.")
         appendLine("سجل النقاش:")
         messages.takeLast(40).forEach { message ->
-            val author = when (message.authorId) {
-                "user" -> "آرام (المستخدم)"
-                "system" -> "النظام"
-                else -> message.agent?.let { "${it.displayName} (@${it.handle})" }
-                    ?: message.authorId
-            }
-            appendLine("$author: ${message.text.take(2_000)}")
+            appendLine("${message.speaker.promptLabel()}: ${message.text.take(2_000)}")
         }
     }
 
     private fun buildPrompt(
         topic: String, messages: List<WorkshopMessage>,
         agent: AgentPersona, round: Int, extraContext: String,
-        totalRounds: Int, discussion: Boolean
+        totalRounds: Int, discussion: Boolean,
+        participants: List<AgentPersona> = emptyList(),
+        socialState: SocialState = SocialState(),
+        availability: List<AgentAvailability> = emptyList()
     ): String = buildString {
         appendLine("موضوع النقاش: $topic")
-        appendLine("الجولة $round من $totalRounds. أنت ${agent.displayName} (@${agent.handle}).")
+        appendLine("الجولة $round من $totalRounds. أنت ${agent.displayName} (@${agent.handle}) [${agent.speakerId}].")
+        if (round == 1 && participants.isNotEmpty()) {
+            appendLine(WorkshopRoster.prompt(participants, availability))
+        }
+        val social = SocialEngine.promptContext(agent, socialState)
+        if (social.isNotBlank()) appendLine(social)
         if (extraContext.isNotBlank()) appendLine(extraContext)
-        appendLine("سجل النقاش (المعرّفات بين قوسين للرد/التفاعل):")
+        appendLine("سجل النقاش (معرّف الرسالة ثم معرّف المتكلم المنظّم):")
         messages.takeLast(30).forEach { message ->
-            val author = when (message.authorId) {
-                "user" -> "آرام (المستخدم)"
-                "system" -> "النظام"
-                else -> message.agent?.let { "${it.displayName} (@${it.handle})" } ?: message.authorId
-            }
-            appendLine("[${message.id}] $author: ${message.text.take(2_000)}")
+            appendLine("[${message.id}] ${message.speaker.promptLabel()}: ${message.text.take(2_000)}")
             if (message.reactions.isNotEmpty()) {
                 appendLine("   تفاعلات: " + message.reactions.joinToString(" ") {
                     "${WorkshopAgents.byId(it.agentId)?.handle ?: it.agentId}:${it.emoji}"

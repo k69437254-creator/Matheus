@@ -29,18 +29,75 @@ import java.util.concurrent.TimeUnit
 
 enum class ComputerEventKind {
     USING_COMPUTER, TASK_DONE, NEEDS_PERMISSION, QUESTION, IDLE,
-    COMMAND, FILE_OP, ERROR
+    COMMAND, FILE_OP, ERROR,
+    /** Agent declared/updated its plan (plan → execute → verify → retry). */
+    PLAN,
+    /** Deterministic verification of a claimed result is running/passed/failed. */
+    VERIFY,
+    /** Real web activity through the internet engine (search/open/inspect). */
+    WEB,
+    /** A file was downloaded onto the agent's computer (never executed). */
+    DOWNLOAD,
+    /** Agent-to-agent discussion activity (autonomous or requested). */
+    DISCUSSION
 }
 
 enum class EventStatus { RUNNING, DONE, FAILED }
+
+/** Loop phase an event belongs to, so the live screen can show where the agent is. */
+enum class AgentPhase { PLANNING, EXECUTING, VERIFYING, RETRYING, DISCUSSING, WAITING, IDLE }
 
 data class ComputerEvent(
     val agentId: String,
     val kind: ComputerEventKind,
     val detail: String,
     val timestampMs: Long = System.currentTimeMillis(),
-    val status: EventStatus = EventStatus.RUNNING
+    val status: EventStatus = EventStatus.RUNNING,
+    val phase: AgentPhase? = null,
+    /** Tool name that produced the event (run_command, web_search, …). */
+    val tool: String? = null,
+    /** Real URL the agent searched/opened/downloaded, when any. */
+    val url: String? = null,
+    /** Workspace-relative file the event touched, when any. */
+    val filePath: String? = null
 )
+
+/** One streamed terminal line from an agent's real shell (or a manual command). */
+data class TerminalLine(
+    val agentId: String,
+    val text: String,
+    val isCommand: Boolean = false,
+    val isError: Boolean = false,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Live terminal stream for every agent computer: command echoes and output
+ * lines are published the moment the shell produces them, so Aram watches
+ * the agent's terminal in real time — not a summary after the fact.
+ * Secrets are redacted before publishing.
+ */
+object AgentTerminalBus {
+    private const val MAX_LINES = 800
+    private val _lines = MutableStateFlow<List<TerminalLine>>(emptyList())
+    val lines: StateFlow<List<TerminalLine>> = _lines.asStateFlow()
+
+    fun publish(line: TerminalLine) {
+        _lines.update { (it + line).takeLast(MAX_LINES) }
+    }
+
+    fun publish(agentId: String, text: String, isCommand: Boolean = false, isError: Boolean = false) =
+        publish(TerminalLine(agentId, SecretRedactor.redact(text), isCommand, isError))
+
+    fun linesFor(agentId: String): List<TerminalLine> =
+        _lines.value.filter { it.agentId == agentId }
+
+    fun clear(agentId: String? = null) {
+        _lines.update { list ->
+            if (agentId == null) emptyList() else list.filterNot { it.agentId == agentId }
+        }
+    }
+}
 
 /**
  * ناقل نشاط مشترك يقرأه الـUI لعرض ما يفعله كل وكيل الآن
@@ -63,10 +120,33 @@ object AgentActivityBus {
         agentId: String,
         kind: ComputerEventKind,
         detail: String,
-        status: EventStatus = EventStatus.RUNNING
-    ) = publish(ComputerEvent(agentId, kind, detail, status = status))
+        status: EventStatus = EventStatus.RUNNING,
+        phase: AgentPhase? = null,
+        tool: String? = null,
+        url: String? = null,
+        filePath: String? = null
+    ) = publish(
+        ComputerEvent(
+            agentId, kind, SecretRedactor.redact(detail),
+            status = status, phase = phase, tool = tool, url = url, filePath = filePath
+        )
+    )
 
     fun stateFor(agentId: String): ComputerEvent? = _latestByAgent.value[agentId]
+
+    fun eventsFor(agentId: String): List<ComputerEvent> =
+        _events.value.filter { it.agentId == agentId }
+
+    /** True while the agent's latest event says work is in flight. */
+    fun isBusy(agentId: String): Boolean {
+        val latest = stateFor(agentId) ?: return false
+        return latest.status == EventStatus.RUNNING &&
+            latest.kind != ComputerEventKind.IDLE
+    }
+
+    /** Real URLs this agent searched/opened/downloaded, newest first. */
+    fun urlsFor(agentId: String): List<String> =
+        eventsFor(agentId).mapNotNull { it.url }.reversed().distinct()
 
     fun clear(agentId: String? = null) {
         if (agentId == null) {
@@ -109,6 +189,16 @@ data class WorkspaceAnalysis(
     val totalLines: Long,
     val filesByExtension: Map<String, Int>,
     val largestFiles: List<FileEntry>
+)
+
+/** Live-desktop snapshot: everything derived from the real computer/bus. */
+data class ComputerSnapshot(
+    val agentId: String,
+    val runningCommand: String?,
+    val analysis: WorkspaceAnalysis?,
+    val recentFiles: List<FileEntry>,
+    val latestEvent: ComputerEvent?,
+    val urls: List<String>
 )
 
 // ---------------------------------------------------------------- pure safety
@@ -294,6 +384,11 @@ class AgentComputer(
     @Volatile
     private var currentProcess: Process? = null
 
+    private val _runningCommand = MutableStateFlow<String?>(null)
+    /** The shell command executing right now on this computer, or null. */
+    val runningCommand: StateFlow<String?> = _runningCommand.asStateFlow()
+    val isRunning: Boolean get() = _runningCommand.value != null
+
     init {
         listOf("workspace", "projects", "logs", "memory").forEach {
             File(root, it).mkdirs()
@@ -320,17 +415,27 @@ class AgentComputer(
         val started = System.currentTimeMillis()
         val blocked = CommandGuard.check(command, root.canonicalPath)
         if (blocked != null) {
-            AgentActivityBus.publish(agentId, ComputerEventKind.ERROR, blocked, EventStatus.FAILED)
+            AgentActivityBus.publish(
+                agentId, ComputerEventKind.ERROR, blocked, EventStatus.FAILED,
+                phase = AgentPhase.EXECUTING, tool = "run_command"
+            )
+            AgentTerminalBus.publish(agentId, "\$ $command", isCommand = true)
+            AgentTerminalBus.publish(agentId, "حُظر الأمر: $blocked", isError = true)
             logCommand(command, null, blocked)
             return@withContext CommandResult(
                 command, null, "", timedOut = false, blockedReason = blocked,
                 durationMs = System.currentTimeMillis() - started, truncated = false
             )
         }
+        // Kind/detail prefix unchanged from before (UI + logs rely on them);
+        // phase/tool are additive metadata for the live desktop.
         AgentActivityBus.publish(
             agentId, ComputerEventKind.USING_COMPUTER,
-            "ينفّذ: ${command.take(120)}", EventStatus.RUNNING
+            "ينفّذ: ${command.take(120)}", EventStatus.RUNNING,
+            phase = AgentPhase.EXECUTING, tool = "run_command"
         )
+        AgentTerminalBus.publish(agentId, "\$ $command", isCommand = true)
+        _runningCommand.value = command
         val builder = ProcessBuilder(shellPath, "-c", command)
             .directory(workspaceDir())
             .redirectErrorStream(true)
@@ -344,7 +449,16 @@ class AgentComputer(
             put("AGENT_WORKSPACE", workspaceDir().absolutePath)
             put("AGENT_ROOT", root.absolutePath)
         }
-        val process = builder.start()
+        val process = try {
+            builder.start()
+        } catch (error: Exception) {
+            _runningCommand.value = null
+            AgentTerminalBus.publish(
+                agentId, "تعذّر بدء الأمر: ${error.message ?: error.javaClass.simpleName}",
+                isError = true
+            )
+            throw error
+        }
         currentProcess = process
         // إغلاق stdin حتى لا يعلّق أمر ينتظر إدخالاً.
         runCatching { process.outputStream.close() }
@@ -361,6 +475,8 @@ class AgentComputer(
                         } else {
                             truncated = true // نكمل التصريف حتى لا يمتلئ الأنبوب
                         }
+                        // بثّ حي لشاشة الكمبيوتر: كل سطر يصل آرام لحظياً.
+                        AgentTerminalBus.publish(agentId, line)
                         runCatching { onLine(line) }
                     }
                 }
@@ -380,8 +496,15 @@ class AgentComputer(
             kotlinx.coroutines.withTimeoutOrNull(5_000) { reader.await() }
         }.getOrNull() ?: ("" to false)
         if (currentProcess === process) currentProcess = null
+        if (_runningCommand.value == command) _runningCommand.value = null
         val exitCode = if (timedOut) null else runCatching { process.exitValue() }.getOrNull()
         val duration = System.currentTimeMillis() - started
+        AgentTerminalBus.publish(
+            agentId,
+            if (timedOut) "[انتهت المهلة وأُوقف الأمر • ${duration}ms]"
+            else "[exit=$exitCode • ${duration}ms]",
+            isError = timedOut || exitCode != 0
+        )
         val finalOutput = if (truncated) {
             output + "\n…[قُصّت المخرجات عند $MAX_OUTPUT_CHARS حرف]"
         } else output
@@ -446,7 +569,7 @@ class AgentComputer(
         val file = resolve(rel)
         require(file.isFile) { "ليس ملفاً: $rel" }
         val text = file.readText(Charsets.UTF_8)
-        publishFileOp("قرأ $rel")
+        publishFileOp("قرأ $rel", rel)
         return if (text.length > MAX_READ_CHARS) {
             text.take(MAX_READ_CHARS) + "\n…[قُصّ عند $MAX_READ_CHARS حرف من ${text.length}]"
         } else text
@@ -460,7 +583,7 @@ class AgentComputer(
         // إعادة التحقق بعد إنشاء المجلدات: رابط رمزي جديد قد يغيّر الوجهة.
         resolve(rel)
         file.writeText(content, Charsets.UTF_8)
-        publishFileOp("كتب $rel (${content.length} حرف)")
+        publishFileOp("كتب $rel (${content.length} حرف)", rel)
     }
 
     fun appendFile(rel: String, content: String) {
@@ -468,7 +591,7 @@ class AgentComputer(
         file.parentFile?.mkdirs()
         resolve(rel)
         file.appendText(content, Charsets.UTF_8)
-        publishFileOp("أضاف إلى $rel")
+        publishFileOp("أضاف إلى $rel", rel)
     }
 
     /** استبدال نصي؛ يعيد عدد الاستبدالات. */
@@ -479,7 +602,7 @@ class AgentComputer(
         val original = file.readText(Charsets.UTF_8)
         val count = original.split(find).size - 1
         if (count > 0) file.writeText(original.replace(find, replace), Charsets.UTF_8)
-        publishFileOp("حرّر $rel ($count استبدال)")
+        publishFileOp("حرّر $rel ($count استبدال)", rel)
         return count
     }
 
@@ -492,7 +615,7 @@ class AgentComputer(
         }
         if (!file.exists()) return false
         val ok = file.deleteRecursively()
-        publishFileOp("حذف $rel")
+        publishFileOp("حذف $rel", rel)
         return ok
     }
 
@@ -545,6 +668,146 @@ class AgentComputer(
         )
     }
 
+    // ------------------------------------------------- wider file tools
+
+    fun mkdir(rel: String): Boolean {
+        val dir = resolve(rel)
+        require(dir != root.canonicalFile) { "الجذر موجود أصلاً" }
+        val ok = dir.mkdirs() || dir.isDirectory
+        publishFileOp("أنشأ مجلد $rel", rel)
+        return ok
+    }
+
+    fun exists(rel: String): Boolean = runCatching { resolve(rel).exists() }.getOrDefault(false)
+
+    fun fileInfo(rel: String): FileEntry? {
+        val file = resolve(rel)
+        return if (file.exists()) entryOf(file) else null
+    }
+
+    /** Move/rename inside the sandbox; refuses to overwrite or leave the root. */
+    fun moveFile(fromRel: String, toRel: String): Boolean {
+        val from = resolve(fromRel)
+        val to = resolve(toRel)
+        require(from.exists()) { "لا يوجد: $fromRel" }
+        require(!to.exists()) { "الوجهة موجودة: $toRel" }
+        require(from != root.canonicalFile) { "لا يمكن نقل الجذر" }
+        to.parentFile?.mkdirs()
+        resolve(toRel) // re-check after mkdirs (symlink safety, as in writeFile)
+        val ok = from.renameTo(to) || runCatching {
+            from.copyRecursively(to, overwrite = false) && from.deleteRecursively()
+        }.getOrDefault(false)
+        publishFileOp("نقل $fromRel ← $toRel", toRel)
+        return ok
+    }
+
+    fun copyFile(fromRel: String, toRel: String): Boolean {
+        val from = resolve(fromRel)
+        val to = resolve(toRel)
+        require(from.exists()) { "لا يوجد: $fromRel" }
+        require(!to.exists()) { "الوجهة موجودة: $toRel" }
+        to.parentFile?.mkdirs()
+        resolve(toRel)
+        val ok = runCatching { from.copyRecursively(to, overwrite = false) }.getOrDefault(false)
+        publishFileOp("نسخ $fromRel ← $toRel", toRel)
+        return ok
+    }
+
+    /** Indented tree of a sandbox directory (bounded), for agent + UI. */
+    fun tree(rel: String = "workspace", maxDepth: Int = 4, maxEntries: Int = 300): String {
+        val base = resolve(rel)
+        require(base.exists()) { "لا يوجد: $rel" }
+        val lines = mutableListOf<String>()
+        fun walk(file: File, depth: Int) {
+            if (lines.size >= maxEntries || depth > maxDepth) return
+            val children = file.listFiles()?.sortedWith(
+                compareBy({ !it.isDirectory }, { it.name.lowercase() })
+            ).orEmpty()
+            for (child in children) {
+                if (lines.size >= maxEntries) return
+                if (child.name == ".tmp") continue
+                lines += "  ".repeat(depth) + child.name +
+                    if (child.isDirectory) "/" else " (${child.length()} بايت)"
+                if (child.isDirectory) walk(child, depth + 1)
+            }
+        }
+        lines += "${SandboxPaths.relativeTo(root, base)}/"
+        if (base.isDirectory) walk(base, 1)
+        return lines.joinToString("\n")
+    }
+
+    /** Most recently modified files across workspace/ + projects/ (live desktop). */
+    fun recentFiles(limit: Int = 12): List<FileEntry> =
+        listOf(workspaceDir(), projectsDir())
+            .flatMap { base ->
+                base.walkTopDown().onEnter { it.name != ".tmp" }
+                    .filter { it.isFile }.toList()
+            }
+            .sortedByDescending { it.lastModified() }
+            .take(limit)
+            .map { entryOf(it) }
+
+    /** SHA-256 of a sandbox file — verification evidence, not execution. */
+    fun hashFile(rel: String): String {
+        val file = resolve(rel)
+        require(file.isFile) { "ليس ملفاً: $rel" }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    /** Tail of the real command log (history across app restarts). */
+    fun commandLogTail(maxLines: Int = 60): List<String> {
+        val log = File(logsDir(), "commands.log")
+        if (!log.isFile) return emptyList()
+        return runCatching { log.readLines(Charsets.UTF_8).takeLast(maxLines) }
+            .getOrDefault(emptyList())
+    }
+
+    /**
+     * Aram's direct instruction channel: appended (timestamped, redacted)
+     * to workspace/ARAM_INSTRUCTIONS.md, which the agent loop reads each
+     * step. Append-only so nothing the agent wrote is ever overwritten.
+     */
+    fun writeAramInstruction(text: String) {
+        val clean = SecretRedactor.redact(text.trim())
+        require(clean.isNotBlank()) { "تعليمة فارغة" }
+        val file = File(workspaceDir(), "ARAM_INSTRUCTIONS.md")
+        file.appendText(
+            "\n- [${System.currentTimeMillis()}] $clean\n", Charsets.UTF_8
+        )
+        AgentActivityBus.publish(
+            agentId, ComputerEventKind.QUESTION,
+            "تعليمة مباشرة من آرام: ${clean.take(120)}", EventStatus.DONE,
+            phase = AgentPhase.WAITING, filePath = "workspace/ARAM_INSTRUCTIONS.md"
+        )
+    }
+
+    /** Latest Aram instructions (tail), or blank when none were given. */
+    fun aramInstructions(maxChars: Int = 2_000): String {
+        val file = File(workspaceDir(), "ARAM_INSTRUCTIONS.md")
+        if (!file.isFile) return ""
+        return runCatching { file.readText(Charsets.UTF_8).takeLast(maxChars).trim() }
+            .getOrDefault("")
+    }
+
+    /** One-shot live-desktop snapshot from real filesystem + bus state. */
+    fun snapshot(): ComputerSnapshot = ComputerSnapshot(
+        agentId = agentId,
+        runningCommand = _runningCommand.value,
+        analysis = runCatching { analyze() }.getOrNull(),
+        recentFiles = runCatching { recentFiles() }.getOrDefault(emptyList()),
+        latestEvent = AgentActivityBus.stateFor(agentId),
+        urls = AgentActivityBus.urlsFor(agentId).take(12)
+    )
+
     private fun entryOf(file: File): FileEntry = FileEntry(
         relPath = SandboxPaths.relativeTo(root, file),
         name = file.name,
@@ -553,8 +816,11 @@ class AgentComputer(
         modifiedMs = file.lastModified()
     )
 
-    private fun publishFileOp(detail: String) =
-        AgentActivityBus.publish(agentId, ComputerEventKind.FILE_OP, detail, EventStatus.DONE)
+    private fun publishFileOp(detail: String, filePath: String? = null) =
+        AgentActivityBus.publish(
+            agentId, ComputerEventKind.FILE_OP, detail, EventStatus.DONE,
+            phase = AgentPhase.EXECUTING, filePath = filePath
+        )
 
     companion object {
         const val MAX_OUTPUT_CHARS = 256_000

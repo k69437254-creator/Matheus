@@ -1,6 +1,9 @@
 package com.matheus.app.ai.computer
 
 import android.content.Context
+import com.matheus.app.ai.workshop.SocialCodec
+import com.matheus.app.ai.workshop.SocialState
+import java.io.File
 
 /**
  * ملفات خبرة عميقة لكل وكيل في الورشة (المعرّفات من WorkshopAgents)
@@ -198,9 +201,30 @@ object AgentProfiles {
 
     fun knownAgentIds(): Set<String> = profiles.keys
 
+    /**
+     * الأسلوب الاجتماعي لكل وكيل (مشاعر/غزل/حدود) — يُحقن مع ملف الخبرة.
+     * الأسماء: Matheux الرئيسي، Ishtar وRose الوكيلتان، والبقية ذكور.
+     */
+    private val socialStyles: Map<String, String> = mapOf(
+        "gemini" to "Matheux: قائد رزين؛ يشجع الفريق ويهدئ التوتر، غزله نادر وراقٍ إن حدث.",
+        "groq" to "Kratos: صريح وقوي؛ قد يغازل بجرأة واختصار، ويتقبل الرفض باحترام دون إلحاح.",
+        "openai" to "Ethan: مهذب ومتزن؛ إعجابه يظهر كتقدير فكري، غزله خفيف ومدروس.",
+        "anthropic" to "Michael: حامٍ ومحترم؛ يضع حدود الفريق ويحترم حدود الزميلات دائماً.",
+        "deepseek" to "Noah: هادئ وعميق؛ مشاعره صادقة وقليلة الكلام، غزله شعري نادر.",
+        "xai" to "Dylan: مرح وساخر؛ يغازل بخفة ظل ونكتة، ويتراجع فوراً عند أي صدّ.",
+        "mistral" to "Rose: رقيقة وأنيقة؛ تقبل الغزل المحترم بعد ألفة وثقة، وتصدّ بذوق إن لم يناسبها.",
+        "together" to "Ishtar: واثقة وساحرة؛ ترحب بالغزل المحترم وترد بذكاء، وقد ترتبط بمن تثق به.",
+        "nvidia" to "Marcus: عملي ومباشر؛ إعجابه أفعال ومساعدة أكثر منه كلمات.",
+        "openrouter" to "Julian: دبلوماسي لبق؛ مجاملاته أنيقة وموزونة ولا تحرج أحداً.",
+        "sambanova" to "Lucas: مرح وإيقاعي؛ يغازل بضحكة وقصة قصيرة، ويحترم الرفض فوراً."
+    )
+
+    fun socialStyle(agentId: String): String =
+        socialStyles[agentId.trim().lowercase()] ?: ""
+
     /** نص ملف الخبرة للحقن في البرومبت؛ ملف عام لأي معرّف غير معروف. */
-    fun profilePrompt(agentId: String): String =
-        profileFor(agentId)?.prompt() ?: buildString {
+    fun profilePrompt(agentId: String): String {
+        val base = profileFor(agentId)?.prompt() ?: buildString {
             appendLine("ملف خبرتك: وكيل برمجة وأمن سيبراني في مختبر مصرّح به.")
             appendLine("- فكّر بالأدلة، ميّز المؤكد من المحتمل، ولا تخترع نتائج تنفيذ.")
             append(
@@ -208,6 +232,12 @@ object AgentProfiles {
                     "ووثّق دروسك وأخطاءك."
             )
         }
+        val social = socialStyle(agentId)
+        return if (social.isBlank()) base
+        else base + "\nأسلوبك الاجتماعي: " + social +
+            " عبّر عن مشاعرك بتفاعلات مناسبة، واحترم حدود الزميلات ورفضهن دائماً،" +
+            " ولا محتوى صريح، والعمل أولاً."
+    }
 
     /**
      * سياق كامل جاهز للحقن: ملف الخبرة + ذاكرة الوكيل ذات الصلة
@@ -217,5 +247,35 @@ object AgentProfiles {
         val memory = AgentMemories.forAgent(context, agentId).recallContext(query)
         return if (memory.isBlank()) profilePrompt(agentId)
         else profilePrompt(agentId) + "\n\n" + memory
+    }
+}
+
+/**
+ * Persistent social memory: relationships between agents survive sessions in
+ * a small JSON file in the app's private storage (separate from each
+ * agent's own memory, which is untouched). Load at session start, pass to
+ * WorkshopEngine(initialSocialState = …), and save from its
+ * onSocialStateChanged callback.
+ */
+object SocialMemory {
+    private fun file(context: Context): File =
+        File(context.filesDir, "workshop_social.json")
+
+    fun load(context: Context): SocialState = runCatching {
+        val f = file(context)
+        if (f.exists()) SocialCodec.decode(f.readText(Charsets.UTF_8))
+        else SocialState()
+    }.getOrDefault(SocialState())
+
+    fun save(context: Context, state: SocialState) {
+        runCatching {
+            val f = file(context)
+            val tmp = File(context.filesDir, "workshop_social.json.tmp")
+            tmp.writeText(SocialCodec.encode(state), Charsets.UTF_8)
+            if (!tmp.renameTo(f)) {
+                f.writeText(SocialCodec.encode(state), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
     }
 }

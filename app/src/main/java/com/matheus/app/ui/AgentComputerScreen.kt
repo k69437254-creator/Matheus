@@ -78,6 +78,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -110,11 +111,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.matheus.app.ai.AgentAvatar
+import com.matheus.app.ai.ApiKeyVault
+import com.matheus.app.ai.MatheuxSettingsStore
 import com.matheus.app.ai.computer.AgentActivityBus
 import com.matheus.app.ai.computer.AgentComputer
 import com.matheus.app.ai.computer.AgentComputers
 import com.matheus.app.ai.computer.AgentMemories
 import com.matheus.app.ai.computer.AgentMemoryStore
+import com.matheus.app.ai.computer.AgentTerminalBus
+import com.matheus.app.ai.computer.TerminalLine
 import com.matheus.app.ai.computer.ComputerEvent
 import com.matheus.app.ai.computer.ComputerEventKind
 import com.matheus.app.ai.computer.EventStatus
@@ -128,7 +133,9 @@ import com.matheus.app.ai.workshop.GitHubTokenVault
 import com.matheus.app.ai.workshop.PendingKind
 import com.matheus.app.ai.workshop.PendingPermission
 import com.matheus.app.ai.workshop.PermissionGate
+import com.matheus.app.ai.workshop.AutonomyStore
 import com.matheus.app.ai.workshop.WorkshopAgents
+import com.matheus.app.ai.workshop.workshopAvailability
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -221,7 +228,12 @@ private object ComputerBridge {
                 event.kind == ComputerEventKind.ERROR -> ActivityKindUi.FAILED
             event.kind == ComputerEventKind.USING_COMPUTER ||
                 event.kind == ComputerEventKind.COMMAND ||
-                event.kind == ComputerEventKind.FILE_OP -> ActivityKindUi.USING_COMPUTER
+                event.kind == ComputerEventKind.FILE_OP ||
+                event.kind == ComputerEventKind.PLAN ||
+                event.kind == ComputerEventKind.VERIFY ||
+                event.kind == ComputerEventKind.WEB ||
+                event.kind == ComputerEventKind.DOWNLOAD ||
+                event.kind == ComputerEventKind.DISCUSSION -> ActivityKindUi.USING_COMPUTER
             event.kind == ComputerEventKind.TASK_DONE -> ActivityKindUi.TASK_DONE
             event.kind == ComputerEventKind.NEEDS_PERMISSION ->
                 ActivityKindUi.NEEDS_PERMISSION
@@ -245,6 +257,27 @@ private object ComputerBridge {
 
     fun computer(context: Context, agentId: String): AgentComputer =
         AgentComputers.forAgent(context.applicationContext, agentId)
+
+    fun terminalLines(): StateFlow<List<TerminalLine>> = AgentTerminalBus.lines
+
+    fun autonomy(context: Context): AutonomyStore =
+        AutonomyStore(context.applicationContext)
+
+    /**
+     * Real key linkage for the green/red dot: true = usable saved key,
+     * false = no key, null = agent unknown / unreadable state.
+     */
+    fun keyReady(context: Context, agentId: String): Boolean? = runCatching {
+        val availability = workshopAvailability(
+            ApiKeyVault(context.applicationContext),
+            MatheuxSettingsStore(context.applicationContext)
+        ).firstOrNull { it.agent.id == agentId } ?: return null
+        when (availability.keyState) {
+            ApiKeyVault.KeyState.SAVED -> true
+            ApiKeyVault.KeyState.MISSING -> false
+            ApiKeyVault.KeyState.UNREADABLE -> null
+        }
+    }.getOrNull()
 
     fun memory(context: Context, agentId: String): AgentMemoryStore =
         AgentMemories.forAgent(context.applicationContext, agentId)
@@ -534,7 +567,11 @@ private fun activityKey(a: AgentActivityUi): String =
 /** One slim status chip: avatar, «فلان يستعمل الكمبيوتر», detail, time. */
 @Composable
 private fun ActivityCard(activity: AgentActivityUi, onClick: () -> Unit) {
+    val context = LocalContext.current
     val agent = WorkshopAgents.byId(activity.agentId)
+    val keyReady = remember(activity.agentId) {
+        ComputerBridge.keyReady(context, activity.agentId)
+    }
     val color = kindColor(activity.kind)
     Surface(
         color = AcPanelDeep.copy(alpha = 0.96f), shape = RoundedCornerShape(14.dp),
@@ -548,7 +585,17 @@ private fun ActivityCard(activity: AgentActivityUi, onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (agent != null) AgentAvatar(agent, 26)
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(4.dp))
+            Box(
+                Modifier.size(8.dp).clip(CircleShape).background(
+                    when (keyReady) {
+                        true -> AcAccent
+                        false -> AcDanger
+                        null -> AcWarn
+                    }
+                )
+            )
+            Spacer(Modifier.width(6.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     "${agent?.displayName ?: activity.agentId} ${kindLabel(activity.kind)}",
@@ -685,6 +732,7 @@ private fun PermissionRequestCards(
 // ═════════════════════════════════════════════════════════════════════
 
 private enum class ComputerTab(val label: String) {
+    DESKTOP("سطح العمل"),
     TERMINAL("التيرمنال"),
     FILES("الملفات"),
     TASKS("المهام والسجل"),
@@ -714,6 +762,8 @@ fun AgentComputerScreen(
     val activities = remember(rawEvents) { rawEvents.map { ComputerBridge.toUi(it) } }
     val pending = remember(rawPending) { rawPending.map { ComputerBridge.toUi(it) } }
     var tab by remember(agentId) { mutableStateOf(ComputerTab.TERMINAL) }
+    var browserUrl by remember(agentId) { mutableStateOf<String?>(null) }
+    val keyReady = remember(agentId) { ComputerBridge.keyReady(context, agentId) }
     var notice by remember(agentId) { mutableStateOf("") }
 
     val myActivities = remember(activities, agentId) {
@@ -737,14 +787,32 @@ fun AgentComputerScreen(
                     )
                 }
                 if (agent != null) AgentAvatar(agent, 42)
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(6.dp))
+                // نقطة الربط بالمفتاح: خضراء = مفتاح محفوظ يعمل، حمراء = لا مفتاح.
+                Box(
+                    Modifier.size(11.dp).clip(CircleShape)
+                        .background(
+                            when (keyReady) {
+                                true -> AcAccent
+                                false -> AcDanger
+                                null -> AcWarn
+                            }
+                        )
+                        .border(1.dp, AcBg, CircleShape)
+                )
+                Spacer(Modifier.width(6.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         "كمبيوتر ${agent?.displayName ?: agentId}",
                         color = AcSilver, fontSize = 19.sp, fontWeight = FontWeight.Bold
                     )
                     Text(
-                        agent?.let { "@${it.handle} • ${it.specialty}" } ?: agentId,
+                        (agent?.let { "@${it.handle} • ${it.specialty}" } ?: agentId) +
+                            when (keyReady) {
+                                true -> " • مربوط بمفتاح"
+                                false -> " • لا مفتاح محفوظ"
+                                null -> " • حالة المفتاح غير مؤكدة"
+                            },
                         color = AcMuted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 2
                     )
                 }
@@ -753,8 +821,11 @@ fun AgentComputerScreen(
                     Spacer(Modifier.width(8.dp))
                 }
                 OutlinedButton(onClick = {
-                    runCatching { computer.stopCurrent() }
-                        .onSuccess { notice = "أُرسل طلب إيقاف العمل الجاري إلى كمبيوتر الوكيل" }
+                    runCatching {
+                        computer.stopCurrent()
+                        ComputerBridge.autonomy(context).stopByUser()
+                    }
+                        .onSuccess { notice = "أُوقف العمل الجاري والحديث التلقائي؛ أعد تفعيل الحديث من سطح العمل متى شئت" }
                         .onFailure { notice = "تعذّر الإيقاف: ${it.message ?: it.javaClass.simpleName}" }
                 }) {
                     Icon(Icons.Default.Stop, null, tint = AcDanger, modifier = Modifier.size(16.dp))
@@ -817,6 +888,7 @@ fun AgentComputerScreen(
                         icon = {
                             Icon(
                                 when (entry) {
+                                    ComputerTab.DESKTOP -> Icons.Default.Computer
                                     ComputerTab.TERMINAL -> Icons.Default.Terminal
                                     ComputerTab.FILES -> Icons.Default.Folder
                                     ComputerTab.TASKS -> Icons.Default.Assignment
@@ -835,12 +907,420 @@ fun AgentComputerScreen(
 
             Box(Modifier.weight(1f)) {
                 when (tab) {
+                    ComputerTab.DESKTOP -> DesktopTab(
+                        computer = computer,
+                        agentId = agentId,
+                        activities = myActivities,
+                        pending = myPending,
+                        keyReady = keyReady,
+                        onOpenTab = { tab = it },
+                        onOpenUrl = { url -> browserUrl = url; tab = ComputerTab.BROWSER }
+                    )
                     ComputerTab.TERMINAL -> TerminalTab(computer, myActivities)
                     ComputerTab.FILES -> FilesTab(computer)
                     ComputerTab.TASKS -> TasksTab(myActivities, myPending)
                     ComputerTab.MEMORY -> MemoryTab(agentId)
-                    ComputerTab.BROWSER -> BrowserTab()
+                    ComputerTab.BROWSER -> BrowserTab(
+                        initialUrl = browserUrl,
+                        agentUrls = remember(rawEvents, agentId) {
+                            rawEvents.filter { it.agentId == agentId }
+                                .mapNotNull { it.url }.reversed().distinct()
+                        }
+                    )
                     ComputerTab.ACCOUNTS -> AccountsTab(agentId)
+                }
+            }
+        }
+    }
+}
+
+
+// ── سطح العمل الحي: كل نوافذ كمبيوتر الوكيل في شاشة واحدة ─────────────
+
+/**
+ * Live desktop for one agent: streaming terminal tail, the code/file it
+ * touched most recently, real links it visited, task/log tail, memory
+ * summary, autonomy controls and a direct-instruction field. Everything
+ * is read from the real computer/bus/memory — refreshed by flows plus a
+ * light filesystem poll while visible.
+ */
+@Composable
+private fun DesktopTab(
+    computer: AgentComputer,
+    agentId: String,
+    activities: List<AgentActivityUi>,
+    pending: List<PendingUi>,
+    keyReady: Boolean?,
+    onOpenTab: (ComputerTab) -> Unit,
+    onOpenUrl: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val busLines by ComputerBridge.terminalLines().collectAsState()
+    val runningCommand by computer.runningCommand.collectAsState()
+    var tick by remember(agentId) { mutableIntStateOf(0) }
+    var instruction by remember(agentId) { mutableStateOf("") }
+    var notice by remember(agentId) { mutableStateOf("") }
+    var autonomyEnabled by remember(agentId) {
+        mutableStateOf(ComputerBridge.autonomy(context).settings().enabled)
+    }
+    var autonomyInfo by remember(agentId) { mutableStateOf("") }
+
+    LaunchedEffect(agentId) {
+        while (true) {
+            delay(2_500)
+            tick++
+        }
+    }
+    LaunchedEffect(agentId, tick) {
+        val store = ComputerBridge.autonomy(context)
+        val state = store.state()
+        val settings = store.settings()
+        autonomyEnabled = settings.enabled
+        autonomyInfo = "نقاشات تلقائية اليوم: ${state.discussionsToday}/${settings.maxDiscussionsPerDay}" +
+            " • كلفة اليوم: ${state.charsToday}/${settings.maxCharsPerDay} حرفاً" +
+            " • تباعد ${settings.minIntervalMs / 60_000} دقيقة • ${settings.maxRoundsPerDiscussion} جولة" +
+            if (state.stoppedByUser) " • موقوف منك" else ""
+    }
+
+    val snapshot = remember(agentId, tick, activities.size) {
+        runCatching { computer.snapshot() }.getOrNull()
+    }
+    val memorySummary = remember(agentId, tick) {
+        runCatching {
+            val memory = ComputerBridge.memory(context, agentId)
+            val metrics = memory.metrics()
+            val latest = memory.all().maxByOrNull { it.createdAtMs }
+            Triple(metrics, latest?.text.orEmpty(), latest?.kind)
+        }.getOrNull()
+    }
+    val codePreview = remember(agentId, tick) {
+        val recent = snapshot?.recentFiles?.firstOrNull { entry ->
+            !entry.isDirectory && entry.sizeBytes in 1..200_000 &&
+                entry.name.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf(
+                    "kt", "java", "py", "js", "ts", "c", "cpp", "h", "sh",
+                    "json", "xml", "md", "txt", "gradle", "toml", "html", "css"
+                )
+        }
+        recent?.let { entry ->
+            entry to runCatching { computer.readFile(entry.relPath).take(1_600) }
+                .getOrDefault("")
+        }
+    }
+    val terminalTail = remember(busLines, agentId) {
+        busLines.filter { it.agentId == agentId }.takeLast(14)
+    }
+    val latest = activities.firstOrNull()
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Status window
+        item {
+            GoldCard(borderColor = if (runningCommand != null) AcAccent else AcGoldSoft) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(10.dp).clip(CircleShape).background(
+                            when (keyReady) {
+                                true -> AcAccent
+                                false -> AcDanger
+                                null -> AcWarn
+                            }
+                        )
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        when (keyReady) {
+                            true -> "مربوط بمفتاح محفوظ"
+                            false -> "لا مفتاح محفوظ — أضفه من الإعدادات ليتحرك الوكيل"
+                            null -> "حالة المفتاح غير مؤكدة"
+                        },
+                        color = AcSilver, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (runningCommand != null) PulseDot(AcAccent)
+                }
+                Text(
+                    when {
+                        runningCommand != null -> "ينفّذ الآن: $runningCommand"
+                        latest != null -> "${kindLabel(latest.kind)} — ${latest.detail}"
+                        else -> "خامل؛ سيظهر عمله هنا حياً فور بدئه"
+                    },
+                    color = AcMuted, fontSize = 11.5.sp, lineHeight = 16.sp
+                )
+                snapshot?.analysis?.let { analysis ->
+                    Text(
+                        "مساحة العمل: ${analysis.totalFiles} ملفاً • ${analysis.totalLines} سطراً • " +
+                            formatSize(analysis.totalBytes),
+                        color = AcMuted, fontSize = 10.5.sp
+                    )
+                }
+            }
+        }
+
+        if (pending.isNotEmpty()) {
+            item { PermissionRequestCards(pending) }
+        }
+
+        // Terminal window
+        item {
+            GoldCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Terminal, null, tint = AcGold, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("التيرمنال الحي", color = AcGold, fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { onOpenTab(ComputerTab.TERMINAL) }) {
+                        Text("فتح كاملاً", color = AcGold, fontSize = 11.sp)
+                    }
+                }
+                Surface(
+                    color = AcTerminalBg, shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    SelectionContainer {
+                        Text(
+                            if (terminalTail.isEmpty()) {
+                                "لا مخرجات بعد؛ أوامر الوكيل ومخرجاتها ستتدفق هنا سطراً سطراً."
+                            } else {
+                                terminalTail.joinToString("\n") { it.text.ifEmpty { " " } }
+                            },
+                            color = AcTerminalText, fontSize = 11.sp, lineHeight = 15.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Code window: most recently touched file
+        item {
+            GoldCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Code, null, tint = AcGold, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "الكود/الملف الحالي" +
+                            (codePreview?.let { ": ${it.first.relPath}" } ?: ""),
+                        color = AcGold, fontSize = 12.5.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f), maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    TextButton(onClick = { onOpenTab(ComputerTab.FILES) }) {
+                        Text("الملفات", color = AcGold, fontSize = 11.sp)
+                    }
+                }
+                if (codePreview == null) {
+                    Text(
+                        "لا ملف كود بعد؛ آخر ملف يلمسه الوكيل سيُعرض هنا حياً.",
+                        color = AcMuted, fontSize = 11.5.sp
+                    )
+                } else {
+                    SelectionContainer {
+                        Text(
+                            codePreview.second.ifBlank { "(ملف فارغ)" },
+                            color = AcSilver, fontSize = 11.sp, lineHeight = 15.sp,
+                            fontFamily = FontFamily.Monospace, maxLines = 14
+                        )
+                    }
+                }
+                snapshot?.recentFiles?.take(5)?.forEach { entry ->
+                    Text(
+                        "• ${entry.relPath} (${formatSize(entry.sizeBytes)}) — ${acTime(entry.modifiedMs)}",
+                        color = AcMuted, fontSize = 10.5.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // Browser/links window
+        item {
+            GoldCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Language, null, tint = AcGold, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("المتصفح والروابط", color = AcGold, fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { onOpenTab(ComputerTab.BROWSER) }) {
+                        Text("فتح المتصفح", color = AcGold, fontSize = 11.sp)
+                    }
+                }
+                val urls = snapshot?.urls.orEmpty()
+                if (urls.isEmpty()) {
+                    Text(
+                        "لم يبحث/يفتح الوكيل روابط بعد؛ بحثه وفتحه وتنزيله سيظهر هنا بمصادره.",
+                        color = AcMuted, fontSize = 11.5.sp, lineHeight = 16.sp
+                    )
+                } else {
+                    urls.take(6).forEach { url ->
+                        Text(
+                            url, color = AcAccent, fontSize = 11.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { onOpenUrl(url) }
+                                .padding(vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Tasks/log + memory windows
+        item {
+            GoldCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Assignment, null, tint = AcGold, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("المهام والسجل", color = AcGold, fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { onOpenTab(ComputerTab.TASKS) }) {
+                        Text("السجل كاملاً", color = AcGold, fontSize = 11.sp)
+                    }
+                }
+                if (activities.isEmpty()) {
+                    Text("لا أحداث بعد.", color = AcMuted, fontSize = 11.5.sp)
+                } else {
+                    activities.take(6).forEach { activity ->
+                        Text(
+                            "[${acTime(activity.timestampMs)}] ${kindLabel(activity.kind)}" +
+                                if (activity.detail.isNotBlank()) " — ${activity.detail}" else "",
+                            color = AcSilver, fontSize = 11.sp, lineHeight = 15.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+        item {
+            GoldCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Psychology, null, tint = AcGold, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("الذاكرة والتعلّم", color = AcGold, fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { onOpenTab(ComputerTab.MEMORY) }) {
+                        Text("الذاكرة كاملة", color = AcGold, fontSize = 11.sp)
+                    }
+                }
+                val summary = memorySummary
+                if (summary == null) {
+                    Text("تعذّرت قراءة الذاكرة الآن.", color = AcMuted, fontSize = 11.5.sp)
+                } else {
+                    val metrics = summary.first
+                    Text(
+                        "${metrics.experienceTitle} • دروس: ${metrics.lessonsLearned} • " +
+                            "أخطاء متعلَّمة: ${metrics.mistakesRecorded} • " +
+                            "مهام ناجحة: ${metrics.tasksCompleted} • فاشلة: ${metrics.tasksFailed}",
+                        color = AcSilver, fontSize = 11.5.sp, lineHeight = 16.sp
+                    )
+                    if (summary.second.isNotBlank()) {
+                        Text(
+                            "آخر ما تعلّمه: ${summary.second.take(240)}",
+                            color = AcMuted, fontSize = 11.sp, lineHeight = 15.sp,
+                            maxLines = 3, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // Autonomy controls + direct instruction
+        item {
+            GoldCard(borderColor = AcGold) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "الحديث التلقائي بين الوكلاء",
+                            color = AcSilver, fontSize = 12.5.sp, fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "نقاش ذكي عند محفزات ذات معنى فقط، بتباعد وحدود جولات وكلفة يومية، " +
+                                "وللوكلاء المربوطين بمفاتيح فقط، ولا مقاطعة أثناء مهمة حساسة.",
+                            color = AcMuted, fontSize = 10.5.sp, lineHeight = 15.sp
+                        )
+                    }
+                    Switch(
+                        checked = autonomyEnabled,
+                        onCheckedChange = { enabled ->
+                            autonomyEnabled = enabled
+                            ComputerBridge.autonomy(context).setEnabled(enabled)
+                            notice = if (enabled) {
+                                "فُعّل الحديث التلقائي ضمن الحدود المعروضة"
+                            } else {
+                                "عُطّل الحديث التلقائي"
+                            }
+                            tick++
+                        }
+                    )
+                }
+                if (autonomyInfo.isNotBlank()) {
+                    Text(autonomyInfo, color = AcMuted, fontSize = 10.5.sp, lineHeight = 15.sp)
+                }
+                OutlinedButton(onClick = {
+                    ComputerBridge.autonomy(context).stopByUser()
+                    notice = "أُوقف الحديث التلقائي حتى تعيد تفعيله"
+                    tick++
+                }) {
+                    Icon(Icons.Default.Stop, null, tint = AcDanger, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("إيقاف الحديث التلقائي الآن", color = AcDanger, fontSize = 11.sp)
+                }
+            }
+        }
+        item {
+            GoldCard {
+                Text(
+                    "تعليمة مباشرة لهذا الوكيل",
+                    color = AcGold, fontSize = 12.5.sp, fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "تُحفظ في مساحة عمله ويقرأها في حلقة عمله التالية/الجارية.",
+                    color = AcMuted, fontSize = 10.5.sp
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = instruction, onValueChange = { instruction = it },
+                        modifier = Modifier.weight(1f), minLines = 1, maxLines = 3,
+                        placeholder = { Text("اكتب تعليمتك…", color = AcMuted) },
+                        colors = acFieldColors()
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val text = instruction.trim()
+                            if (text.isEmpty()) return@Button
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    runCatching { computer.writeAramInstruction(text) }
+                                }
+                                result.fold(
+                                    {
+                                        instruction = ""
+                                        notice = "وصلت التعليمة إلى كمبيوتر الوكيل"
+                                    },
+                                    {
+                                        notice = "تعذّر إرسال التعليمة: " +
+                                            (it.message ?: it.javaClass.simpleName)
+                                    }
+                                )
+                            }
+                        },
+                        enabled = instruction.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AcGold, contentColor = Color(0xFF1A1405)
+                        )
+                    ) {
+                        Icon(Icons.Default.Send, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("إرسال", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    }
+                }
+                if (notice.isNotBlank()) {
+                    Text(notice, color = AcWarn, fontSize = 11.sp, lineHeight = 15.sp)
                 }
             }
         }
@@ -856,14 +1336,17 @@ private fun TerminalTab(computer: AgentComputer, activities: List<AgentActivityU
     val scope = rememberCoroutineScope()
     var command by remember(computer.agentId) { mutableStateOf("") }
     var manualBusy by remember(computer.agentId) { mutableStateOf(false) }
-    var manualLines by remember(computer.agentId) { mutableStateOf<List<TermLine>>(emptyList()) }
+    var manualError by remember(computer.agentId) { mutableStateOf("") }
     val listState = rememberLazyListState()
-    val agentRunning = activities.firstOrNull()?.running == true
+    val runningCommand by computer.runningCommand.collectAsState()
+    val agentRunning = activities.firstOrNull()?.running == true ||
+        runningCommand != null
 
-    // Agent activity events as terminal lines (command echo/done events
-    // are skipped here — they live in the log tab — to avoid duplicates
-    // with the manual echo below), merged with streamed manual output.
-    val lines = remember(activities, manualLines) {
+    // Real streamed shell lines (agent's own commands AND manual ones)
+    // from AgentTerminalBus, plus non-command activity events. Command
+    // echo/done events are skipped to avoid duplicating the bus lines.
+    val busLines by ComputerBridge.terminalLines().collectAsState()
+    val lines = remember(activities, busLines, computer.agentId) {
         val eventLines = activities
             .filterNot {
                 it.detail.startsWith("ينفّذ:") || it.detail.startsWith("أنهى:")
@@ -875,7 +1358,10 @@ private fun TerminalTab(computer: AgentComputer, activities: List<AgentActivityU
                         if (it.detail.isNotBlank()) " — ${it.detail}" else ""
                 )
             }
-        (eventLines + manualLines).sortedBy { it.timestampMs }
+        val shellLines = busLines
+            .filter { it.agentId == computer.agentId }
+            .map { TermLine(it.timestampMs, it.text, isCommand = it.isCommand) }
+        (eventLines + shellLines).sortedBy { it.timestampMs }
     }
 
     // Auto-scroll as output streams in.
@@ -888,34 +1374,16 @@ private fun TerminalTab(computer: AgentComputer, activities: List<AgentActivityU
         if (cmd.isEmpty() || manualBusy) return
         command = ""
         manualBusy = true
-        manualLines = manualLines + TermLine(System.currentTimeMillis(), "$ $cmd", isCommand = true)
+        manualError = ""
         scope.launch {
-            val result = runCatching {
-                computer.runCommand(cmd) { line ->
-                    // onLine is called from an IO thread; snapshot state
-                    // assignment is safe and Compose re-reads it.
-                    manualLines = manualLines + TermLine(System.currentTimeMillis(), line)
-                }
-            }
+            // Output streams into AgentTerminalBus line by line (same
+            // display as before, now shared with the agent's own shell).
+            val result = runCatching { computer.runCommand(cmd) }
             manualBusy = false
-            result.fold(
-                { commandResult ->
-                    val tail = when {
-                        commandResult.blockedReason != null ->
-                            "حُظر الأمر: ${commandResult.blockedReason}"
-                        commandResult.timedOut -> "انتهت مهلة الأمر وأُوقف"
-                        else -> "[exit=${commandResult.exitCode} • ${commandResult.durationMs}ms]"
-                    }
-                    manualLines = manualLines +
-                        TermLine(System.currentTimeMillis(), tail)
-                },
-                { error ->
-                    manualLines = manualLines + TermLine(
-                        System.currentTimeMillis(),
-                        "تعذّر تنفيذ الأمر: ${error.message ?: error.javaClass.simpleName}"
-                    )
-                }
-            )
+            result.onFailure { error ->
+                manualError =
+                    "تعذّر تنفيذ الأمر: ${error.message ?: error.javaClass.simpleName}"
+            }
         }
     }
 
@@ -933,6 +1401,7 @@ private fun TerminalTab(computer: AgentComputer, activities: List<AgentActivityU
                 Text("جارٍ التنفيذ…", color = AcAccent, fontSize = 11.sp)
             }
         }
+        if (manualError.isNotBlank()) Text(manualError, color = AcDanger, fontSize = 11.sp)
         Surface(
             color = AcTerminalBg, shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth().weight(1f)
@@ -1025,6 +1494,14 @@ private fun FilesTab(computer: AgentComputer) {
     var openEntry by remember { mutableStateOf<FileEntry?>(null) }
     var newName by remember { mutableStateOf("") }
     var showNew by remember { mutableStateOf(false) }
+
+    // Live: the agent's files appear/change here without manual refresh.
+    LaunchedEffect(computer.agentId) {
+        while (true) {
+            delay(3_000)
+            if (openEntry == null) refreshTick++
+        }
+    }
 
     LaunchedEffect(currentRel, refreshTick) {
         loading = true
@@ -1590,9 +2067,12 @@ private fun MetricChip(label: String, value: Int, color: Color) {
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun BrowserTab() {
+private fun BrowserTab(
+    initialUrl: String? = null,
+    agentUrls: List<String> = emptyList()
+) {
     val context = LocalContext.current
-    var address by remember { mutableStateOf("https://github.com") }
+    var address by remember { mutableStateOf(initialUrl ?: "https://github.com") }
     var currentUrl by remember { mutableStateOf("") }
     var loadingPage by remember { mutableStateOf(false) }
 
@@ -1624,7 +2104,15 @@ private fun BrowserTab() {
                     CookieManager.getInstance().flush()
                 }
             }
-            loadUrl("https://github.com")
+            loadUrl(initialUrl ?: "https://github.com")
+        }
+    }
+
+    // A link tapped on the live desktop opens here.
+    LaunchedEffect(initialUrl) {
+        if (!initialUrl.isNullOrBlank() && initialUrl != currentUrl) {
+            address = initialUrl
+            webView.loadUrl(initialUrl)
         }
     }
 
@@ -1707,6 +2195,25 @@ private fun BrowserTab() {
                 CircularProgressIndicator(
                     Modifier.size(16.dp), color = AcGold, strokeWidth = 2.dp
                 )
+            }
+        }
+        if (agentUrls.isNotEmpty()) {
+            Text(
+                "روابط زارها الوكيل فعلياً (اضغط لفتحها):",
+                color = AcMuted, fontSize = 10.5.sp
+            )
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                agentUrls.take(10).forEach { url ->
+                    OutlinedButton(onClick = { webView.loadUrl(url) }) {
+                        Text(
+                            url.removePrefix("https://").removePrefix("http://").take(42),
+                            fontSize = 10.sp, color = AcAccent, maxLines = 1
+                        )
+                    }
+                }
             }
         }
         if (currentUrl.isNotBlank()) {

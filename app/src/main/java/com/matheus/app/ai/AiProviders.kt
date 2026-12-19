@@ -30,7 +30,11 @@ enum class AiProvider(
     OPENAI("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
     ANTHROPIC("Anthropic Claude", "https://api.anthropic.com/v1", "claude-sonnet-4-5", false, AiProtocol.ANTHROPIC_NATIVE),
     DEEPSEEK("DeepSeek", "https://api.deepseek.com", "deepseek-chat"),
-    XAI("xAI Grok", "https://api.x.ai/v1", "grok-4"),
+    // xAI (docs.grok.com/developers/models، حُدّث 2026-12-07): النماذج الحالية
+    // grok-4.7/4.6/4.5/4.3 وgrok-4.20-0309-*؛ «grok-4» و«grok-3» لم يعودا حاليين
+    // (تُقاعدت عائلة grok-3 وgrok-4-0709 في 2026-05-15 وتُحوَّل إلى grok-4.3).
+    // الافتراضي grok-4.3: هدف التحويل الرسمي ويدعم reasoning_effort=none.
+    XAI("xAI Grok", "https://api.x.ai/v1", "grok-4.3"),
     MISTRAL("Mistral AI", "https://api.mistral.ai/v1", "mistral-large-latest"),
     TOGETHER("Together AI", "https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
     NVIDIA_NIM("NVIDIA NIM", "https://integrate.api.nvidia.com/v1", "meta/llama-3.3-70b-instruct"),
@@ -45,7 +49,8 @@ val AiProvider.fallbackModels: List<String> get() = when (this) {
     AiProvider.OPENAI -> listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini")
     AiProvider.ANTHROPIC -> listOf("claude-sonnet-4-5", "claude-haiku-4-5", "claude-3-5-haiku-latest")
     AiProvider.DEEPSEEK -> listOf("deepseek-chat", "deepseek-reasoner")
-    AiProvider.XAI -> listOf("grok-4", "grok-3", "grok-3-mini")
+    AiProvider.XAI -> listOf("grok-4.3", "grok-4.7", "grok-4.6", "grok-4.5",
+        "grok-4.20-0309-non-reasoning", "grok-4.20-0309-reasoning")
     AiProvider.MISTRAL -> listOf("mistral-large-latest", "mistral-medium-latest", "mistral-small-latest")
     AiProvider.TOGETHER -> listOf("meta-llama/Llama-3.3-70B-Instruct-Turbo", "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo")
     // NVIDIA: كلها مدرجة في docs.api.nvidia.com/nim/reference/llm-apis.
@@ -71,6 +76,15 @@ object AiModelResolver {
             "deepseek-r1-distill-llama-70b", "qwen/qwen3-32b",
             "meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct",
             "moonshotai/kimi-k2-instruct-0905", "groq/compound", "groq/compound-mini"
+        ),
+        // xAI: أسماء متقاعدة/غير حالية (docs.grok.com/developers/migration/may-15-retirement)
+        // تُرحَّل إلى grok-4.3 بدل إرسالها فتردّ بخطأ أو تُحوَّل بصمت وبسعر مختلف.
+        AiProvider.XAI to setOf(
+            "grok-4", "grok-4-0709", "grok-4-latest", "grok-3", "grok-3-mini",
+            "grok-3-fast", "grok-3-mini-fast", "grok-3-latest",
+            "grok-4-fast", "grok-4-fast-reasoning", "grok-4-fast-non-reasoning",
+            "grok-4-1-fast", "grok-4-1-fast-reasoning", "grok-4-1-fast-non-reasoning",
+            "grok-code-fast-1", "grok-2", "grok-2-latest", "grok-beta"
         ),
         // أُوقفت على SambaCloud (410 model_deprecated) — docs.sambanova.ai/docs/en/models/deprecations
         AiProvider.SAMBANOVA to setOf(
@@ -118,27 +132,61 @@ fun classifyProviderError(code: Int, body: String = ""): ProviderErrorKind {
         "invalid model", "blocked at the organization", "blocked at the project",
         "model is blocked", "not supported for this", "decommissioned", "deprecated"
     ).any { it in text }
+    // xAI وGemini يردّان على المفتاح الخاطئ بـ400 لا 401
+    // (docs.grok.com/developers/debugging: «400 … An incorrect API key was supplied»).
+    val keyWrong = listOf(
+        "incorrect api key", "invalid api key", "api key not valid", "api_key_invalid",
+        "invalid_api_key", "no credentials", "unauthenticated"
+    ).any { it in text }
     return when {
-        code == 401 -> ProviderErrorKind.INVALID_KEY
+        code == 401 || (code == 400 && keyWrong) -> ProviderErrorKind.INVALID_KEY
         code == 403 && modelGone -> ProviderErrorKind.MODEL_NOT_FOUND
         code == 403 -> ProviderErrorKind.INVALID_KEY
         code == 404 || code == 410 -> ProviderErrorKind.MODEL_NOT_FOUND
         code == 429 -> ProviderErrorKind.RATE_LIMITED
         code == 402 -> ProviderErrorKind.INSUFFICIENT_CREDIT
         code == 400 && modelGone -> ProviderErrorKind.MODEL_NOT_FOUND
-        code == 400 -> ProviderErrorKind.BAD_REQUEST
+        code == 400 || code == 422 -> ProviderErrorKind.BAD_REQUEST
         code in 500..599 && modelGone -> ProviderErrorKind.MODEL_NOT_FOUND
         code in 500..599 -> ProviderErrorKind.SERVER
         else -> ProviderErrorKind.UNKNOWN
     }
 }
 
+/**
+ * تفصيل خطأ المزود نصاً نظيفاً من صيغه المختلفة: xAI يرسل {"code":"invalid-argument",
+ * "error":"..."} (error نص) أو نصاً JSON عارياً، وOpenAI/Anthropic يرسلان
+ * {"error":{"message":"..."}}، وGemini {"error":{"message":...,"status":...}}.
+ * تُحجب أي سلسلة تشبه مفتاحاً قبل العرض، ويُقصّ النص.
+ */
+fun providerErrorDetail(body: String): String? {
+    val raw = body.trim().takeIf(String::isNotBlank) ?: return null
+    val message = runCatching {
+        if (raw.startsWith("\"")) org.json.JSONTokener(raw).nextValue() as? String
+        else {
+            val error = JSONObject(raw).opt("error")
+            when (error) {
+                is String -> error
+                is JSONObject -> error.optString("message").takeIf(String::isNotBlank)
+                    ?: error.optString("status").takeIf(String::isNotBlank)
+                else -> JSONObject(raw).optString("message").takeIf(String::isNotBlank)
+            }
+        }
+    }.getOrNull()?.trim()?.takeIf(String::isNotBlank) ?: return null
+    return message
+        .replace(Regex("(?i)(xai-|sk-[a-z]*-?|AIza|gsk_|nvapi-|hf_)[A-Za-z0-9_\\-]{8,}"), "[مفتاح محجوب]")
+        .replace(Regex("(?i)bearer\\s+\\S+"), "Bearer [محجوب]")
+        .take(300)
+}
+
 /** رسالة عربية قصيرة مميزة لكل نوع خطأ بدل JSON الخام من المزود. */
 fun arabicProviderError(provider: AiProvider, code: Int, body: String = "", model: String? = null): String {
     val modelPart = if (model.isNullOrBlank()) "" else " «$model»"
+    val detail = providerErrorDetail(body)?.let { " تفصيل ${provider.title}: $it" }.orEmpty()
     return when (classifyProviderError(code, body)) {
         ProviderErrorKind.INVALID_KEY ->
-            "مفتاح ${provider.title} مرفوض ($code): المفتاح خاطئ أو بلا صلاحية؛ تحقق من المفتاح المحفوظ في الإعدادات."
+            "مفتاح ${provider.title} مرفوض ($code): المفتاح خاطئ أو منتهٍ أو لمزود آخر أو بلا صلاحية؛ " +
+                "تأكد أنك لصقت مفتاح ${provider.title} نفسه كاملاً في الإعدادات ثم أعد الاختبار.$detail"
         ProviderErrorKind.MODEL_NOT_FOUND ->
             "النموذج$modelPart غير موجود أو أُوقف لدى ${provider.title} ($code)؛ غيّر النموذج من الإعدادات أو اختبر الاتصال ليُختار بديل صالح."
         ProviderErrorKind.RATE_LIMITED ->
@@ -146,7 +194,8 @@ fun arabicProviderError(provider: AiProvider, code: Int, body: String = "", mode
         ProviderErrorKind.INSUFFICIENT_CREDIT ->
             "رصيد ${provider.title} غير كافٍ (402)؛ اشحن الرصيد أو بدّل المزود من الإعدادات."
         ProviderErrorKind.BAD_REQUEST ->
-            "طلب غير صالح إلى ${provider.title} (400)؛ تحقق من النموذج$modelPart المختار في الإعدادات."
+            "طلب غير صالح إلى ${provider.title} ($code) بالنموذج$modelPart؛ " +
+                "اختر نموذجاً من قائمة «جلب النماذج» في الإعدادات أو جرّب الافتراضي «${provider.defaultModel}».$detail"
         ProviderErrorKind.SERVER ->
             "خادم ${provider.title} غير متاح مؤقتاً ($code)؛ أعد المحاولة لاحقاً."
         else -> "تعذّر الاتصال بـ${provider.title} (HTTP $code)."
@@ -497,6 +546,46 @@ class AiProviderClient(
             " جرّبت البدائل (${tried.joinToString("، ")}) وكلها غير متاحة لحسابك؛ اختبر الاتصال من الإعدادات.")
     }
 
+    /**
+     * قائمة نماذج المزود الحية حرفياً من API (نهاية /models أو ما يعادلها)،
+     * بمفتاح المستخدم المحفوظ؛ OpenRouter عامة بلا مفتاح. عند تعذّر الجلب
+     * (لا مفتاح/خطأ) تُرجَع البدائل الموثقة مع [ModelListSource.FALLBACK]
+     * ورسالة عربية تشرح السبب — لا تُقدَّم البدائل على أنها القائمة الحية.
+     */
+    fun listModels(config: ProviderConfig): ModelListResult {
+        val key = vault.get(config.provider, config.keyId)?.takeIf(String::isNotBlank)
+        if (key == null && !ProviderModelCatalog.publicWithoutKey(config.provider)) {
+            return ModelListResult(
+                config.provider.fallbackModels, ModelListSource.FALLBACK,
+                "لا مفتاح محفوظاً لـ${config.provider.title} بعد؛ هذه نماذج موثقة مقترحة فقط. " +
+                    "احفظ المفتاح ثم اضغط «جلب النماذج» للقائمة الحية الكاملة، أو أدخل نموذجاً مخصصاً."
+            )
+        }
+        val (url, headers) = ProviderModelCatalog.endpoint(config.provider, key)
+        val response = try {
+            transport.execute("GET", url, headers, null)
+        } catch (error: Exception) {
+            return ModelListResult(config.provider.fallbackModels, ModelListSource.FALLBACK,
+                arabicNetworkError(config.provider, error.message) +
+                    " تُعرض النماذج الموثقة المقترحة مؤقتاً؛ يمكنك أيضاً إدخال نموذج مخصص.")
+        }
+        if (response.code !in 200..299) {
+            return ModelListResult(config.provider.fallbackModels, ModelListSource.FALLBACK,
+                arabicProviderError(config.provider, response.code, response.body) +
+                    " تعذّر جلب قائمة النماذج الحية؛ تُعرض النماذج الموثقة المقترحة، أو أدخل نموذجاً مخصصاً.",
+                httpCode = response.code)
+        }
+        val models = ProviderModelCatalog.parse(config.provider, response.body)
+        if (models.isEmpty()) {
+            return ModelListResult(config.provider.fallbackModels, ModelListSource.FALLBACK,
+                "ردّ ${config.provider.title} على طلب النماذج دون قائمة مفهومة؛ تُعرض النماذج الموثقة المقترحة، أو أدخل نموذجاً مخصصاً.",
+                httpCode = response.code)
+        }
+        return ModelListResult(models, ModelListSource.LIVE,
+            "قائمة حية من ${config.provider.title}: ${models.size} نموذجاً متاحاً لمفتاحك.",
+            httpCode = response.code)
+    }
+
     companion object {
         const val MAX_OUTPUT_TOKENS = 8_192
         /** سقف اختبار الاتصال: صغير لكن يكفي نماذج الاستدلال (gpt-oss) لتردّ نصاً. */
@@ -557,7 +646,14 @@ class AiProviderClient(
                     turns.put(JSONObject().put("role", message.role).put("content", message.content))
                 }
                 val body = JSONObject().apply {
-                    put("model", model); put("temperature", 0.4); put("max_tokens", maxTokens)
+                    put("model", model); put("temperature", 0.4)
+                    if (provider == AiProvider.XAI) {
+                        // xAI: max_tokens مُهمَل (deprecated) لصالح max_completion_tokens
+                        // الذي يحدّ الإخراج المرئي فقط (docs.grok.com …/chat-completions).
+                        // ولا تُرسَل أبداً presence_penalty/frequency_penalty/stop/logprobs:
+                        // غير مدعومة على نماذج Grok الحالية/الاستدلالية وتردّ 400.
+                        put("max_completion_tokens", maxTokens)
+                    } else put("max_tokens", maxTokens)
                     put("messages", turns)
                 }.toString()
                 "${provider.baseUrl}/chat/completions" to body
@@ -596,16 +692,129 @@ class AiProviderClient(
             }
         }
 
-        fun parseModels(body: String): List<String> = runCatching {
-            val root = JSONObject(body)
-            val array = root.optJSONArray("data") ?: root.optJSONArray("models") ?: JSONArray()
-            (0 until array.length()).mapNotNull { index ->
-                val item = array.optJSONObject(index) ?: return@mapNotNull null
-                item.optString("id").takeIf(String::isNotBlank)
-                    ?: item.optString("name").removePrefix("models/").takeIf(String::isNotBlank)
-            }.take(100)
-        }.getOrDefault(emptyList())
+        fun parseModels(body: String): List<String> = ProviderModelCatalog.parse(null, body)
 
         private fun enc(value: String) = java.net.URLEncoder.encode(value, "UTF-8")
     }
+}
+
+/** مصدر قائمة النماذج المعروضة: حية من API، أو مخزنة مؤقتاً، أو بدائل موثقة. */
+enum class ModelListSource { LIVE, CACHE, FALLBACK }
+
+data class ModelListResult(
+    val models: List<String>, val source: ModelListSource, val message: String,
+    val fetchedAtMillis: Long = System.currentTimeMillis(), val httpCode: Int? = null
+) {
+    val isLive: Boolean get() = source == ModelListSource.LIVE
+}
+
+/**
+ * كتالوج نماذج كل مزود من نهايته الرسمية:
+ * - Gemini: GET /v1beta/models?key=… (حقل models[]، تُصفّى generateContent فقط).
+ * - Anthropic: GET /v1/models بترويستي x-api-key وanthropic-version.
+ * - xAI: GET /v1/language-models (نماذج اللغة فقط دون صورة/فيديو، مع aliases).
+ * - الباقي OpenAI-compatible: GET {base}/models بـBearer (OpenRouter عامة بلا مفتاح،
+ *   وTogether قد تردّ مصفوفة JSON جذرية بدل {"data":[…]}).
+ */
+object ProviderModelCatalog {
+    const val MAX_MODELS = 2_000
+
+    fun publicWithoutKey(provider: AiProvider): Boolean = provider == AiProvider.OPENROUTER
+
+    /** (url, headers) لطلب قائمة النماذج؛ المفتاح لا يظهر إلا حيث يفرضه البروتوكول (Gemini). */
+    fun endpoint(provider: AiProvider, key: String?): Pair<String, Map<String, String>> = when (provider) {
+        AiProvider.GEMINI ->
+            "${provider.baseUrl}/models?pageSize=1000&key=${java.net.URLEncoder.encode(key.orEmpty(), "UTF-8")}" to emptyMap()
+        AiProvider.ANTHROPIC ->
+            "${provider.baseUrl}/models?limit=1000" to
+                mapOf("x-api-key" to key.orEmpty(), "anthropic-version" to AiProviderClient.ANTHROPIC_VERSION)
+        AiProvider.XAI ->
+            "${provider.baseUrl}/language-models" to mapOf("Authorization" to "Bearer ${key.orEmpty()}")
+        AiProvider.OPENROUTER ->
+            "${provider.baseUrl}/models" to
+                if (key.isNullOrBlank()) emptyMap() else AiProviderClient.authHeaders(provider, key)
+        else ->
+            "${provider.baseUrl}/models" to mapOf("Authorization" to "Bearer ${key.orEmpty()}")
+    }
+
+    /**
+     * تحليل قائمة النماذج بكل الصيغ المعروفة دون اقتطاع تعسفي (سقف أمان [MAX_MODELS] فقط):
+     * {"data":[{"id":…}]}، {"models":[{"name":"models/…","supportedGenerationMethods":[…]}]}
+     * (Gemini)، {"models":[{"id":…,"aliases":[…]}]} (xAI)، أو مصفوفة جذرية (Together).
+     */
+    fun parse(provider: AiProvider?, body: String): List<String> = runCatching {
+        val trimmed = body.trim()
+        val array: JSONArray = when {
+            trimmed.startsWith("[") -> JSONArray(trimmed)
+            else -> JSONObject(trimmed).let { it.optJSONArray("data") ?: it.optJSONArray("models") ?: JSONArray() }
+        }
+        val ids = LinkedHashSet<String>()
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            // Gemini: نماذج التضمين/الصور لا تصلح للمحادثة؛ أبقِ generateContent فقط إن ذُكرت الطرق.
+            val methods = item.optJSONArray("supportedGenerationMethods")
+            if (methods != null && (0 until methods.length()).none { methods.optString(it) == "generateContent" }) continue
+            val id = item.optString("id").takeIf(String::isNotBlank)
+                ?: item.optString("name").removePrefix("models/").takeIf(String::isNotBlank)
+            if (id != null) ids += id.trim()
+            // xAI aliases أسماء قابلة للإرسال أيضاً (مثل grok-4.3-latest).
+            item.optJSONArray("aliases")?.let { aliases ->
+                for (i in 0 until aliases.length()) aliases.optString(i).takeIf(String::isNotBlank)?.let { ids += it.trim() }
+            }
+            if (ids.size >= MAX_MODELS) break
+        }
+        ids.take(MAX_MODELS)
+    }.getOrDefault(emptyList())
+
+    /** بحث فوري في القائمة: كل كلمات الاستعلام يجب أن تظهر في اسم النموذج (غير حساس لحالة الأحرف). */
+    fun filter(models: List<String>, query: String): List<String> {
+        val terms = query.trim().lowercase().split(Regex("\\s+")).filter(String::isNotBlank)
+        if (terms.isEmpty()) return models
+        return models.filter { model -> val lower = model.lowercase(); terms.all { it in lower } }
+    }
+
+    /** بحث في المزودين أنفسهم لصفحة الإعدادات (بالاسم أو المعرّف). */
+    fun filterProviders(query: String): List<AiProvider> {
+        val q = query.trim().lowercase()
+        if (q.isBlank()) return AiProvider.values().toList()
+        return AiProvider.values().filter { q in it.title.lowercase() || q in it.name.lowercase() }
+    }
+}
+
+/**
+ * تخزين مؤقت لقوائم النماذج الحية (دون أي مفتاح) حتى تظهر فوراً عند فتح
+ * الإعدادات؛ تُحدَّث عند الطلب أو عند قدمها عن [TTL_MILLIS].
+ */
+class ProviderModelCacheStore(context: Context) {
+    private val prefs = context.getSharedPreferences("matheux_provider_models", Context.MODE_PRIVATE)
+
+    fun save(provider: AiProvider, result: ModelListResult) {
+        if (!result.isLive || result.models.isEmpty()) return
+        val value = JSONObject()
+            .put("fetchedAtMillis", result.fetchedAtMillis)
+            .put("models", JSONArray(result.models))
+            .toString()
+        prefs.edit().putString(provider.name, value).commit()
+    }
+
+    fun load(provider: AiProvider): ModelListResult? =
+        prefs.getString(provider.name, null)?.let { raw ->
+            runCatching {
+                val json = JSONObject(raw)
+                val array = json.getJSONArray("models")
+                val models = (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
+                if (models.isEmpty()) null else ModelListResult(
+                    models, ModelListSource.CACHE,
+                    "قائمة مخزنة مؤقتاً من آخر جلب حي (${models.size} نموذجاً)؛ اضغط «تحديث» لجلب الأحدث.",
+                    fetchedAtMillis = json.optLong("fetchedAtMillis")
+                )
+            }.getOrNull()
+        }
+
+    fun isStale(provider: AiProvider, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        val cached = load(provider) ?: return true
+        return nowMillis - cached.fetchedAtMillis > TTL_MILLIS
+    }
+
+    companion object { const val TTL_MILLIS: Long = 24 * 60 * 60 * 1000L }
 }

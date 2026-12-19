@@ -648,6 +648,94 @@ internal object AgentBridge {
         }.getOrElse { "خطأ كمبيوتر الوكيل: ${it.message ?: it.javaClass.simpleName}" }
     }
 
+    fun computerAppend(context: Context?, agentId: String, path: String, content: String): String {
+        if (context == null) return COMPUTER_UNAVAILABLE
+        return runCatching {
+            AgentComputers.forAgent(context, agentId).appendFile(path, content)
+            "أُضيف إلى $path على كمبيوتر الوكيل (${content.length} حرفاً)"
+        }.getOrElse { "خطأ كمبيوتر الوكيل: ${it.message ?: it.javaClass.simpleName}" }
+    }
+
+    fun computerEdit(
+        context: Context?, agentId: String, path: String, find: String, replace: String
+    ): String {
+        if (context == null) return COMPUTER_UNAVAILABLE
+        return runCatching {
+            val count = AgentComputers.forAgent(context, agentId).editFile(path, find, replace)
+            if (count == 0) "لم يُعثر على النص المطلوب في $path؛ لم يتغيّر شيء."
+            else "حُرّر $path على كمبيوتر الوكيل ($count استبدال)"
+        }.getOrElse { "خطأ كمبيوتر الوكيل: ${it.message ?: it.javaClass.simpleName}" }
+    }
+
+    fun computerDelete(context: Context?, agentId: String, path: String): String {
+        if (context == null) return COMPUTER_UNAVAILABLE
+        return runCatching {
+            if (AgentComputers.forAgent(context, agentId).deleteFile(path)) "حُذف $path من كمبيوتر الوكيل"
+            else "لا يوجد $path على كمبيوتر الوكيل؛ لم يُحذف شيء."
+        }.getOrElse { "خطأ كمبيوتر الوكيل: ${it.message ?: it.javaClass.simpleName}" }
+    }
+
+    fun computerAnalyze(context: Context?, agentId: String): String {
+        if (context == null) return COMPUTER_UNAVAILABLE
+        return runCatching {
+            val a = AgentComputers.forAgent(context, agentId).analyze()
+            buildString {
+                appendLine("تحليل كمبيوتر الوكيل: ${a.totalFiles} ملفاً، ${a.totalBytes} بايت، ${a.totalLines} سطراً")
+                if (a.filesByExtension.isNotEmpty()) {
+                    appendLine("بالامتداد: " + a.filesByExtension.entries.take(12)
+                        .joinToString("، ") { "${it.key}=${it.value}" })
+                }
+                if (a.largestFiles.isNotEmpty()) {
+                    appendLine("الأكبر: " + a.largestFiles.take(5)
+                        .joinToString("، ") { "${it.relPath} (${it.sizeBytes} بايت)" })
+                }
+            }.trimEnd()
+        }.getOrElse { "خطأ كمبيوتر الوكيل: ${it.message ?: it.javaClass.simpleName}" }
+    }
+
+    fun computerTree(context: Context?, agentId: String, path: String): String {
+        if (context == null) return COMPUTER_UNAVAILABLE
+        return runCatching {
+            AgentComputers.forAgent(context, agentId)
+                .tree(path.ifBlank { "workspace" }).take(6_000)
+        }.getOrElse { "خطأ كمبيوتر الوكيل: ${it.message ?: it.javaClass.simpleName}" }
+    }
+
+    fun computerHash(context: Context?, agentId: String, path: String): String {
+        if (context == null) return COMPUTER_UNAVAILABLE
+        return runCatching {
+            "SHA-256($path) = ${AgentComputers.forAgent(context, agentId).hashFile(path)}"
+        }.getOrElse { "خطأ كمبيوتر الوكيل: ${it.message ?: it.javaClass.simpleName}" }
+    }
+
+    fun computerMkdir(context: Context?, agentId: String, path: String): String {
+        if (context == null) return COMPUTER_UNAVAILABLE
+        return runCatching {
+            AgentComputers.forAgent(context, agentId).mkdir(path)
+            "أُنشئ المجلد $path على كمبيوتر الوكيل"
+        }.getOrElse { "خطأ كمبيوتر الوكيل: ${it.message ?: it.javaClass.simpleName}" }
+    }
+
+    fun computerMoveCopy(
+        context: Context?, agentId: String, from: String, to: String, move: Boolean
+    ): String {
+        if (context == null) return COMPUTER_UNAVAILABLE
+        return runCatching {
+            val computer = AgentComputers.forAgent(context, agentId)
+            val ok = if (move) computer.moveFile(from, to) else computer.copyFile(from, to)
+            if (ok) "${if (move) "نُقل" else "نُسخ"} $from ← $to على كمبيوتر الوكيل"
+            else "تعذّر ${if (move) "نقل" else "نسخ"} $from ← $to"
+        }.getOrElse { "خطأ كمبيوتر الوكيل: ${it.message ?: it.javaClass.simpleName}" }
+    }
+
+    /** Aram's direct instructions file tail, injected into the loop when present. */
+    fun aramInstructions(context: Context?, agentId: String): String {
+        if (context == null) return ""
+        return runCatching {
+            AgentComputers.forAgent(context, agentId).aramInstructions()
+        }.getOrDefault("")
+    }
+
     fun stop(context: Context?, agentId: String) {
         if (context == null) return
         runCatching { AgentComputers.forAgent(context, agentId).stopCurrent() }
@@ -657,14 +745,160 @@ internal object AgentBridge {
         "كمبيوتر الوكيل غير متاح في هذا السياق؛ لم يُنفَّذ الطلب."
 }
 
+/**
+ * Deterministic tool routing hint: maps a task's wording to the tool most
+ * likely to start it well. Advisory only — the agent still chooses; the
+ * hint is injected into its prompt so it reaches for the right tool first
+ * instead of guessing. Pure and unit-testable.
+ */
+object ToolSelector {
+    private val rules: List<Pair<List<String>, String>> = listOf(
+        listOf("github", "مستودع", "repo", "pull request", "كوميت", "commit") to "github_repos/github_read",
+        listOf("ssh", "سيرفر", "خادم بعيد", "كمبيوتر بعيد", "remote server") to "ssh_run",
+        listOf("نزّل", "نزل", "download", "حمّل ملف") to "web_download",
+        listOf("openapi", "swagger") to "web_openapi",
+        listOf("api", "واجهة برمجية", "endpoints") to "web_apis",
+        listOf("افحص موقع", "ترويسات", "headers", "inspect", "tls", "شهادة") to "web_inspect",
+        listOf("http://", "https://", "افتح رابط", "open url") to "web_open",
+        listOf("ابحث", "search", "أحدث", "آخر أخبار", "latest", "في الإنترنت", "أونلاين") to "web_search",
+        listOf("حلّل مساحة", "analyze workspace", "إحصاء", "كم ملف") to "computer_analyze",
+        listOf("شغّل", "نفّذ أمر", "run", "اختبار", "test", "بناء", "build", "سكربت") to "run_command",
+        listOf("اكتب كود", "أنشئ ملف", "write", "برمج", "طوّر") to "write_file",
+        listOf("اقرأ", "read", "راجع ملف", "افتح ملف") to "read_file/computer_read"
+    )
+
+    /** Suggested first tool for [taskText], or null when nothing matches. */
+    fun suggest(taskText: String): String? {
+        val text = taskText.lowercase(Locale.ROOT)
+        return rules.firstOrNull { (keywords, _) -> keywords.any { text.contains(it) } }?.second
+    }
+
+    fun hintFor(taskText: String): String = suggest(taskText)?.let {
+        "تلميح اختيار أداة: هذه المهمة تبدو مناسبة للبدء بأداة $it؛ اختر بنفسك إن رأيت أنسب."
+    }.orEmpty()
+}
+
+/**
+ * Transient-failure retry policy for provider calls: rate limits, timeouts
+ * and 5xx are worth a bounded retry with backoff; auth/quota errors are
+ * not (retrying them only burns cost). Pure and unit-testable.
+ */
+object RetryPolicy {
+    private val transientHints = listOf(
+        "timeout", "timed out", "429", "rate limit", "too many requests",
+        "500", "502", "503", "504", "overloaded", "temporarily",
+        "connection reset", "eof", "انتهت المهلة", "مهلة"
+    )
+    private val permanentHints = listOf(
+        "401", "403", "invalid api key", "unauthorized", "لا مفتاح",
+        "مفتاح", "quota", "insufficient", "billing"
+    )
+
+    fun isTransient(error: String): Boolean {
+        val text = error.lowercase(Locale.ROOT)
+        if (permanentHints.any { text.contains(it) }) return false
+        return transientHints.any { text.contains(it) }
+    }
+
+    /** [attempt] is 1-based count of failures so far. */
+    fun shouldRetry(error: String, attempt: Int, maxRetries: Int = 2): Boolean =
+        attempt in 1..maxRetries && isTransient(error)
+
+    /** Exponential backoff, capped: 1s, 2s, 4s … max 8s. */
+    fun backoffMs(attempt: Int): Long =
+        (1_000L shl (attempt - 1).coerceIn(0, 3)).coerceAtMost(8_000L)
+}
+
+/**
+ * Stagnation guard for the tool loop: the same tool with the same args
+ * failing/repeating means the agent is stuck; the loop feeds back a
+ * "change approach" lesson instead of letting it burn steps identically.
+ */
+class LoopGuard(private val maxIdentical: Int = 3) {
+    private val counts = mutableMapOf<String, Int>()
+    private val failures = mutableMapOf<String, Int>()
+
+    private fun key(call: AgentToolCall): String =
+        call.tool + "|" + call.args.entries.sortedBy { it.key }
+            .joinToString("&") { "${it.key}=${it.value.take(200)}" }
+
+    /** Records a call; returns how many times this exact call has run. */
+    fun record(call: AgentToolCall): Int {
+        val k = key(call)
+        val count = (counts[k] ?: 0) + 1
+        counts[k] = count
+        return count
+    }
+
+    fun isStagnant(call: AgentToolCall): Boolean = (counts[key(call)] ?: 0) >= maxIdentical
+
+    fun recordFailure(call: AgentToolCall): Int {
+        val k = key(call)
+        val count = (failures[k] ?: 0) + 1
+        failures[k] = count
+        return count
+    }
+
+    fun failureCount(call: AgentToolCall): Int = failures[key(call)] ?: 0
+}
+
+/** Verdict of deterministic finish verification. */
+data class FinishVerdict(val ok: Boolean, val problems: List<String>)
+
+/**
+ * Deterministic verification of an agent's claimed finish: the result must
+ * be substantive, every claimed file must really exist, and a verification
+ * command (when the agent supplies one) must have exited 0. No model
+ * opinion involved — evidence only.
+ */
+object FinishVerifier {
+    fun verify(
+        result: String,
+        claimedFiles: List<String>,
+        fileExists: (String) -> Boolean,
+        verifyExitCode: Int? = null
+    ): FinishVerdict {
+        val problems = mutableListOf<String>()
+        if (result.trim().length < 10) {
+            problems += "النتيجة النهائية قصيرة جداً/فارغة؛ اشرح ما أنجزته فعلياً."
+        }
+        claimedFiles.map { it.trim() }.filter { it.isNotBlank() }.forEach { path ->
+            if (!fileExists(path)) problems += "الملف المدّعى $path غير موجود فعلياً."
+        }
+        if (verifyExitCode != null && verifyExitCode != 0) {
+            problems += "أمر التحقق فشل (exit=$verifyExitCode)؛ أصلح ثم أعد التحقق."
+        }
+        return FinishVerdict(problems.isEmpty(), problems)
+    }
+
+    /** Parse the optional comma/newline separated `files` finish argument. */
+    fun parseClaimedFiles(raw: String?): List<String> =
+        raw.orEmpty().split(',', '\n', ';', '؛')
+            .map { it.trim().trim('`', '"', '\'') }
+            .filter { it.isNotBlank() }
+            .take(20)
+}
+
 /** One parsed agent tool call from a ```tool {...}``` block. */
 data class AgentToolCall(val tool: String, val args: Map<String, String>)
 
 object AgentToolCallParser {
     val ALLOWED_TOOLS = setOf(
+        // Project workspace (existing tools unchanged, edit/mkdir/tree added)
         "write_file", "append_file", "read_file", "list_files", "search_files",
-        "delete_file", "run_command", "computer_list", "computer_read",
-        "computer_write", "computer_search", "web_search", "ask_user",
+        "delete_file", "edit_file", "mkdir", "tree",
+        // Agent's own computer
+        "run_command", "computer_list", "computer_read",
+        "computer_write", "computer_search", "computer_append", "computer_edit",
+        "computer_delete", "computer_analyze", "computer_tree", "computer_hash",
+        "computer_mkdir", "computer_move", "computer_copy",
+        // Whole internet through the existing internet engine, with sources
+        "web_search", "web_open", "web_inspect", "web_download",
+        "web_apis", "web_openapi",
+        // Remote computer (SSH) — always permission-gated
+        "ssh_run",
+        // Loop meta-tools: plan / verify / learn / finish
+        "plan", "verify", "ask_user",
         "request_permission", "remember", "finish"
     ) + GitHubTools.TOOL_NAMES
 
@@ -690,16 +924,26 @@ object AgentToolCallParser {
         ```tool
         {"tool":"write_file","args":{"path":"notes.md","content":"..."}}
         ```
+        - plan {"steps":"خطوة1\\nخطوة2"}: أعلن خطتك أولاً (تخطيط/تنفيذ/تحقق) قبل العمل
         - write_file/append_file {"path","content"}: الكتابة في مساحتك agents/أنت، أو shared/… للمشترك (مقفل أثناء التحرير)
+        - edit_file {"path","find","replace"} / mkdir {"path"} / tree {"path"}: تحرير ومجلدات وشجرة داخل المشروع
         - read_file {"path"} / list_files {"path"} / search_files {"query"}: قراءة داخل المشروع
         - delete_file {"path"}: حذف (يتطلب إذن آرام)
         - run_command {"command"}: تنفيذ على كمبيوترك الخاص (الأوامر الخطرة تتطلب إذن آرام)
         - computer_list/computer_read/computer_write/computer_search: ملفات كمبيوترك الخاص
-        - web_search {"query"}: بحث إنترنت حقيقي إن توفر
+        - computer_append/computer_edit {"path","find","replace"}/computer_mkdir/computer_move/computer_copy {"from","to"}: إدارة ملفات كمبيوترك
+        - computer_analyze {}: تحليل مساحة عملك (ملفات/أسطر/لغات) / computer_tree {"path"} / computer_hash {"path"}: بصمة SHA-256
+        - computer_delete {"path"}: حذف من كمبيوترك (يتطلب إذن آرام)
+        - web_search {"query"}: بحث في كل الإنترنت بمصادر حقيقية
+        - web_open {"url"}: فتح صفحة وقراءة نصها وروابطها / web_inspect {"url"}: ترويسات/TLS/robots
+        - web_download {"url"}: تنزيل ملف إلى كمبيوترك (لا يُنفَّذ) / web_apis {"url"}: استخراج API / web_openapi {"url"}: وصف OpenAPI
+        - ssh_run {"command"}: تنفيذ على الكمبيوتر البعيد SSH المُعدّ (يتطلب إذن آرام دائماً)
+        - verify {"command":"أمر فحص اختياري","files":"ملفات تدّعي إنشاءها"}: تحقق حتمي قبل الإنهاء
         - ask_user {"question"}: سؤال آرام وانتظار رده عند الغموض الحقيقي فقط
         - request_permission {"action","detail"}: طلب إذن قبل أي إجراء حساس
         - remember {"text"}: حفظ درس في ذاكرتك
-        - finish {"result"}: إنهاء المهمة بنتيجة نهائية
+        - finish {"result","files":"ملفات أنشأتها مفصولة بفواصل","verify_command":"أمر تحقق اختياري"}: إنهاء بنتيجة تُتحقق آلياً؛ إن فشل التحقق ستُعاد إليك المشكلة لإصلاحها
+        لا تتجاوز تسجيل دخول أو CAPTCHA أو حاجزاً مدفوعاً في الويب؛ توقف واشرح. اذكر المصادر عند استخدام الويب.
         ${GitHubTools.specForPrompt()}
         لا تخترع نتائج أدوات؛ انتظر الملاحظة الحقيقية بعد كل استدعاء.
     """.trimIndent()
@@ -739,9 +983,15 @@ class ProjectExecutor(
     private val gate: PermissionGate = PermissionGate.shared,
     private val github: GitHubClient? = null,
     private val internetTool: (suspend (agentId: String, query: String) -> String)? = null,
-    private val limits: ProjectLimits = ProjectLimits()
+    private val limits: ProjectLimits = ProjectLimits(),
+    /** Full internet toolset (web_open/web_download/…); web_search falls back to [internetTool]. */
+    private val internetTools: (suspend (agentId: String, tool: String, args: Map<String, String>) -> String)? = null,
+    /** Remote SSH execution; always permission-gated here before it runs. */
+    private val sshTool: (suspend (agentId: String, command: String) -> String)? = null
 ) {
     val fileLocks = FileLockRegistry()
+
+    private companion object { const val RETRY_MARKER = "\u0000retry" }
 
     @Volatile
     private var stopped = false
@@ -940,32 +1190,164 @@ class ProjectExecutor(
                 dependencyResults.forEach { appendLine(it) }
             }
             appendLine("نفّذ بأدواتك واكتب ناتجك في ملفات مساحتك، ثم أنهِ بنتيجة نهائية صادقة.")
+            ToolSelector.hintFor("${task.title} ${task.detail}")
+                .takeIf(String::isNotBlank)?.let { appendLine(it) }
+            appendLine("اعمل بحلقة: plan أولاً، ثم تنفيذ بالأدوات، ثم verify، ثم finish مع files وverify_command إن أمكن.")
         }.trimEnd()
 
         val transcript = StringBuilder()
         var finalResult: String? = null
+        val guard = LoopGuard()
+        var lastAramInstructions = AgentBridge.aramInstructions(context, agent.id)
+        var mistakeRecorded = false
         for (step in 1..limits.maxStepsPerTask) {
             if (stopped) error("أوقفه المستخدم")
             board.heartbeat(task.id, agent.id, limits.leaseMs)
+            // Aram's direct instructions, picked up live between steps.
+            val aramNow = AgentBridge.aramInstructions(context, agent.id)
+            if (aramNow.isNotBlank() && aramNow != lastAramInstructions) {
+                lastAramInstructions = aramNow
+                transcript.appendLine("[تعليمات آرام المباشرة] ${aramNow.takeLast(1_000)}")
+            }
             val prompt = if (transcript.isEmpty()) basePrompt
                 else "$basePrompt\n\nملاحظات الأدوات حتى الآن:\n$transcript\nتابع من هنا."
-            val reply = withContext(Dispatchers.IO) { runner.reply(agent, system, prompt) }
-                .getOrElse { error(it.message ?: "تعذّر رد الوكيل") }
-            val call = AgentToolCallParser.parse(reply)
+            // Provider call with bounded retry on transient failures only.
+            var reply: String? = null
+            var failures = 0
+            while (reply == null) {
+                if (stopped) error("أوقفه المستخدم")
+                val attempt = withContext(Dispatchers.IO) { runner.reply(agent, system, prompt) }
+                attempt.fold(
+                    onSuccess = { reply = it },
+                    onFailure = { error ->
+                        failures++
+                        val message = error.message ?: "تعذّر رد الوكيل"
+                        if (RetryPolicy.shouldRetry(message, failures)) {
+                            ActivityBridge.publish(
+                                agent.id, "TOOL",
+                                "${task.id}: إعادة محاولة بعد فشل عابر ($message)", true
+                            )
+                            // backoff happens below via delay in coroutine scope
+                            reply = RETRY_MARKER
+                        } else {
+                            error(message)
+                        }
+                    }
+                )
+                if (reply == RETRY_MARKER) {
+                    reply = null
+                    delay(RetryPolicy.backoffMs(failures))
+                }
+            }
+            val replyText = reply ?: error("تعذّر رد الوكيل")
+            val call = AgentToolCallParser.parse(replyText)
             if (call == null) {
-                finalResult = reply.trim()
+                finalResult = replyText.trim()
                 break
             }
             if (call.tool == "finish") {
-                finalResult = call.args["result"]?.takeIf(String::isNotBlank) ?: reply.trim()
-                break
+                val claimed = call.args["result"]?.takeIf(String::isNotBlank) ?: replyText.trim()
+                val verdict = verifyFinish(project, agent, agentDir, call, claimed)
+                if (verdict.ok) {
+                    finalResult = claimed
+                    break
+                }
+                val problems = verdict.problems.joinToString("؛ ")
+                ActivityBridge.publish(
+                    agent.id, "TOOL", "${task.id}: فشل التحقق — $problems", true
+                )
+                if (step >= limits.maxStepsPerTask) {
+                    // Honest close: report the unverified claim as such.
+                    finalResult = claimed +
+                        "\n\n[تحقق آلي: لم يكتمل — $problems]"
+                    break
+                }
+                transcript.appendLine(
+                    "[verify] رُفض الإنهاء: $problems أصلح المشكلة فعلياً بأدواتك ثم أعد finish."
+                )
+                continue
             }
             ActivityBridge.publish(agent.id, "TOOL", "${task.id}: ${call.tool}", true)
+            val repeats = guard.record(call)
             val observation = executeTool(project, agent, agentDir, call)
+            val failed = observation.startsWith("خطأ أداة") ||
+                observation.startsWith("تعذّر") || observation.contains("رفض المستخدم")
+            if (failed) {
+                val failureCount = guard.recordFailure(call)
+                if (failureCount >= 2 && !mistakeRecorded) {
+                    mistakeRecorded = true
+                    AgentBridge.recordMistake(
+                        context, agent.id,
+                        "أداة ${call.tool} فشلت $failureCount مرات: ${observation.take(300)}",
+                        "تكرار نفس الاستدعاء الفاشل في مهمة ${task.id}",
+                        "غيّر الوسائط أو الأداة بعد أول فشل",
+                        "لا تكرر استدعاء أداة فاشلاً بنفس الوسائط"
+                    )
+                }
+            }
             transcript.appendLine("[${call.tool}] ${observation.take(4_000)}")
+            if (guard.isStagnant(call)) {
+                transcript.appendLine(
+                    "[تنبيه جمود] كررت ${call.tool} بنفس الوسائط $repeats مرات؛ " +
+                        "غيّر الأسلوب أو الأداة الآن، أو اطلب إذناً/توضيحاً، ولا تكررها مجدداً."
+                )
+            }
+            // Bound transcript growth so long loops stay within context.
+            if (transcript.length > 24_000) {
+                val tail = transcript.takeLast(16_000)
+                transcript.setLength(0)
+                transcript.appendLine("[قُصّت ملاحظات أقدم]").append(tail)
+            }
         }
         return finalResult?.takeIf(String::isNotBlank)
             ?: "بلغت حد خطوات الأدوات (${limits.maxStepsPerTask}) دون نتيجة نهائية؛ آخر الملاحظات:\n${transcript.take(3_000)}"
+    }
+
+    /**
+     * Deterministic finish verification: claimed files must exist (project
+     * space, shared/, or the agent's computer) and an optional verification
+     * command must exit 0 on the agent's computer (dangerous ones gated).
+     */
+    private suspend fun verifyFinish(
+        project: WorkshopProject,
+        agent: AgentPersona,
+        agentDir: File,
+        call: AgentToolCall,
+        claimed: String
+    ): FinishVerdict {
+        val claimedFiles = FinishVerifier.parseClaimedFiles(call.args["files"])
+        var verifyExit: Int? = null
+        val verifyCommand = call.args["verify_command"]?.takeIf(String::isNotBlank)
+        if (verifyCommand != null) {
+            verifyExit = if (SensitiveActions.isDangerousCommand(verifyCommand) &&
+                !gate.requestPermission(agent.id, "verify_command", verifyCommand)
+            ) {
+                -1
+            } else {
+                val output = AgentBridge.runCommand(
+                    context, agent.id, verifyCommand, limits.commandTimeoutMs
+                )
+                Regex("""exitCode=(-?\d+)""").find(output.orEmpty())
+                    ?.groupValues?.get(1)?.toIntOrNull() ?: -1
+            }
+        }
+        return FinishVerifier.verify(claimed, claimedFiles, { path ->
+            val inProject = when {
+                path.startsWith("shared/") ->
+                    ProjectPaths.resolveInside(store.sharedDir(project.id), path.removePrefix("shared/"))
+                path.startsWith("agents/") ->
+                    ProjectPaths.resolveInside(store.projectDir(project.id), path)
+                path.startsWith("workspace/") || path.startsWith("projects/") -> null
+                else -> ProjectPaths.resolveInside(agentDir, path)
+            }
+            inProject?.exists() == true ||
+                context?.let { ctx ->
+                    runCatching {
+                        com.matheus.app.ai.computer.AgentComputers.forAgent(ctx, agent.id)
+                            .exists(path)
+                    }.getOrDefault(false)
+                } == true
+        }, verifyExit)
     }
 
     private suspend fun executeTool(
@@ -1061,7 +1443,9 @@ class ProjectExecutor(
                     context, agent.id, arg("path"), args["content"] ?: error("وسيط content مفقود")
                 )
                 "computer_search" -> AgentBridge.computerSearch(context, agent.id, arg("query"))
-                "web_search" -> internetTool?.invoke(agent.id, arg("query"))
+                "web_search" -> internetTools?.invoke(
+                    agent.id, "web_search", mapOf("query" to arg("query"))
+                ) ?: internetTool?.invoke(agent.id, arg("query"))
                     ?: "أداة الإنترنت غير مربوطة في هذا التنفيذ؛ لم يُجرَ بحث."
                 "ask_user" -> gate.askUser(agent.id, arg("question"))
                     ?: "لم يرد المستخدم (مهلة أو رفض)؛ تابع بأفضل افتراض معقول واذكره في نتيجتك."
@@ -1070,6 +1454,136 @@ class ProjectExecutor(
                     if (gate.requestPermission(agent.id, action, args["detail"].orEmpty())) {
                         "وافق المستخدم على: $action"
                     } else "رفض المستخدم: $action"
+                }
+                "plan" -> {
+                    val steps = arg("steps")
+                    com.matheus.app.ai.computer.AgentActivityBus.publish(
+                        agent.id,
+                        com.matheus.app.ai.computer.ComputerEventKind.PLAN,
+                        steps.lineSequence().firstOrNull().orEmpty().take(160),
+                        com.matheus.app.ai.computer.EventStatus.RUNNING,
+                        phase = com.matheus.app.ai.computer.AgentPhase.PLANNING,
+                        tool = "plan"
+                    )
+                    "سُجّلت خطتك:\n${steps.take(2_000)}\nنفّذها خطوة خطوة ثم تحقق قبل finish."
+                }
+                "verify" -> {
+                    val files = FinishVerifier.parseClaimedFiles(args["files"])
+                    val command = args["command"]?.takeIf(String::isNotBlank)
+                    val synthetic = AgentToolCall(
+                        "finish",
+                        buildMap {
+                            put("result", "تحقق وسيط من الوكيل قبل الإنهاء النهائي")
+                            if (files.isNotEmpty()) put("files", files.joinToString(","))
+                            if (command != null) put("verify_command", command)
+                        }
+                    )
+                    val verdict = verifyFinish(
+                        project, agent, agentDir, synthetic,
+                        "تحقق وسيط من الوكيل قبل الإنهاء النهائي"
+                    )
+                    com.matheus.app.ai.computer.AgentActivityBus.publish(
+                        agent.id,
+                        com.matheus.app.ai.computer.ComputerEventKind.VERIFY,
+                        if (verdict.ok) "التحقق ناجح" else "التحقق فشل: ${verdict.problems.joinToString("؛ ")}",
+                        if (verdict.ok) com.matheus.app.ai.computer.EventStatus.DONE
+                        else com.matheus.app.ai.computer.EventStatus.FAILED,
+                        phase = com.matheus.app.ai.computer.AgentPhase.VERIFYING,
+                        tool = "verify"
+                    )
+                    if (verdict.ok) "التحقق الحتمي ناجح: الملفات موجودة" +
+                        (if (command != null) " وأمر الفحص نجح (exit=0)." else ".")
+                    else "التحقق الحتمي فشل: ${verdict.problems.joinToString("؛ ")} أصلح ثم أعد التحقق."
+                }
+                "edit_file" -> {
+                    val path = arg("path")
+                    val target = resolve(path, forWrite = true)
+                        ?: error("مسار خارج مساحتك المسموحة: $path")
+                    val find = arg("find")
+                    val replace = args["replace"] ?: error("وسيط replace مفقود")
+                    if (!target.isFile) "الملف غير موجود: $path"
+                    else if (!fileLocks.acquire(target.absolutePath, agent.id, 60_000, limits.fileLockWaitMs)) {
+                        "الملف $path مقفل من وكيل آخر حالياً؛ جرّب لاحقاً."
+                    } else {
+                        try {
+                            val original = target.readText(Charsets.UTF_8)
+                            val count = original.split(find).size - 1
+                            if (count > 0) {
+                                target.writeText(original.replace(find, replace), Charsets.UTF_8)
+                            }
+                            if (count == 0) "لم يُعثر على النص في $path؛ لم يتغيّر شيء."
+                            else "حُرّر $path ($count استبدال)"
+                        } finally {
+                            fileLocks.release(target.absolutePath, agent.id)
+                        }
+                    }
+                }
+                "mkdir" -> {
+                    val path = arg("path")
+                    val target = resolve(path, forWrite = true)
+                        ?: error("مسار خارج مساحتك المسموحة: $path")
+                    target.mkdirs()
+                    "أُنشئ المجلد $path"
+                }
+                "tree" -> {
+                    val path = args["path"]?.takeIf(String::isNotBlank) ?: "."
+                    val base = if (path == ".") store.projectDir(project.id)
+                        else resolve(path, forWrite = false) ?: error("مسار غير مسموح: $path")
+                    if (!base.exists()) "غير موجود: $path"
+                    else base.walkTopDown().maxDepth(4)
+                        .filter { it.name != "project.json" }
+                        .take(300)
+                        .joinToString("\n") { file ->
+                            val rel = file.relativeTo(store.projectDir(project.id)).path
+                            if (file.isDirectory) "$rel/" else "$rel (${file.length()} بايت)"
+                        }.ifBlank { "لا ملفات بعد" }.take(6_000)
+                }
+                "computer_append" -> AgentBridge.computerAppend(
+                    context, agent.id, arg("path"), args["content"] ?: error("وسيط content مفقود")
+                )
+                "computer_edit" -> AgentBridge.computerEdit(
+                    context, agent.id, arg("path"), arg("find"),
+                    args["replace"] ?: error("وسيط replace مفقود")
+                )
+                "computer_delete" -> {
+                    val path = arg("path")
+                    if (!gate.requestPermission(
+                            agent.id, "delete_file", "حذف $path من كمبيوتر الوكيل"
+                        )
+                    ) {
+                        "رفض المستخدم حذف $path؛ لم يُحذف شيء."
+                    } else {
+                        AgentBridge.computerDelete(context, agent.id, path)
+                    }
+                }
+                "computer_analyze" -> AgentBridge.computerAnalyze(context, agent.id)
+                "computer_tree" -> AgentBridge.computerTree(context, agent.id, args["path"].orEmpty())
+                "computer_hash" -> AgentBridge.computerHash(context, agent.id, arg("path"))
+                "computer_mkdir" -> AgentBridge.computerMkdir(context, agent.id, arg("path"))
+                "computer_move" -> AgentBridge.computerMoveCopy(
+                    context, agent.id, arg("from"), arg("to"), move = true
+                )
+                "computer_copy" -> AgentBridge.computerMoveCopy(
+                    context, agent.id, arg("from"), arg("to"), move = false
+                )
+                "web_open", "web_inspect", "web_download", "web_apis", "web_openapi" -> {
+                    val url = arg("url")
+                    internetTools?.invoke(agent.id, call.tool, mapOf("url" to url))
+                        ?: "أدوات الإنترنت الكاملة غير مربوطة في هذا التنفيذ؛ لم يُفتح $url."
+                }
+                "ssh_run" -> {
+                    val command = arg("command")
+                    if (sshTool == null) {
+                        "الكمبيوتر البعيد SSH غير مربوط في هذا التنفيذ؛ لم يُنفَّذ شيء."
+                    } else if (!gate.requestPermission(
+                            agent.id, "ssh_run",
+                            "تنفيذ على الكمبيوتر البعيد SSH: $command"
+                        )
+                    ) {
+                        "رفض المستخدم تنفيذ SSH؛ لم يُنفَّذ شيء على الكمبيوتر البعيد."
+                    } else {
+                        sshTool.invoke(agent.id, command)
+                    }
                 }
                 "remember" -> {
                     AgentBridge.remember(context, agent.id, "lesson", arg("text"), importance = 4)

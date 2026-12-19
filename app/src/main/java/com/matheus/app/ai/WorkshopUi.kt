@@ -102,8 +102,9 @@ import java.util.Locale
  * Workshop chat, WhatsApp-style and in the same visual language as the
  * assistant chat (MatheuxUi): dark green/gold, clean bubbles — آرام's
  * messages on one side, each agent's on the other with its own bubble
- * tint and coloured name, small avatar beside the first bubble of a
- * run, tiny time inside the bubble, date separators, swipe-to-reply
+ * tint and coloured name, avatar + name on every agent message with
+ * a green/red key-presence dot, very tiny time under the bubble,
+ * date separators, swipe-to-reply
  * with a quoted preview, and a pill composer (mic when empty, send
  * when typing, stop while busy). No roster or big cards live here:
  * members are in [WorkshopGroupInfo], opened from the group header.
@@ -379,6 +380,10 @@ fun WorkshopPanel(
                         message = message,
                         replyTarget = byId[message.replyToId],
                         firstOfRun = firstOfRun,
+                        // Green dot = saved key, red = no key; null
+                        // while availability is still loading.
+                        ready = availability
+                            .firstOrNull { it.agent.id == message.authorId }?.ready,
                         onReply = { replyTo = message }
                     )
                 }
@@ -657,6 +662,7 @@ private fun WorkshopMessageBubble(
     message: WorkshopMessage,
     replyTarget: WorkshopMessage?,
     firstOfRun: Boolean,
+    ready: Boolean? = null,
     onReply: () -> Unit
 ) {
     val agent = message.agent
@@ -709,9 +715,10 @@ private fun WorkshopMessageBubble(
         verticalAlignment = Alignment.Top
     ) {
         if (!mine && agent != null) {
-            if (firstOfRun) AgentAvatar(agent, 30) else Spacer(Modifier.width(30.dp))
+            AvatarWithPresence(agent, 30, ready)
             Spacer(Modifier.width(6.dp))
         }
+        Column {
         Surface(
             color = when {
                 mine -> WcBubbleMine
@@ -726,7 +733,7 @@ private fun WorkshopMessageBubble(
             modifier = Modifier.widthIn(max = 320.dp)
         ) {
             Column(Modifier.padding(horizontal = 11.dp, vertical = 7.dp)) {
-                if (!mine && agent != null && firstOfRun) {
+                if (!mine && agent != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             agent.displayName, color = agentNameColor(agent),
@@ -785,26 +792,49 @@ private fun WorkshopMessageBubble(
                         }
                     }
                 }
-                Row(
-                    Modifier.align(Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Reply, "رد على هذه الرسالة",
-                        tint = WcMuted.copy(alpha = 0.65f),
-                        modifier = Modifier.size(15.dp).clickable { onReply() }
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(timeText(message.createdAt), color = WcMuted, fontSize = 9.sp)
-                    if (mine) {
-                        Spacer(Modifier.width(3.dp))
-                        Icon(
-                            Icons.Default.DoneAll, null,
-                            tint = Color(0xFF53BDEB), modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
             }
+        }
+        // Time under the bubble, very very tiny, with the reply /
+        // read ticks beside it (WhatsApp placement, آرام's size).
+        Row(
+            Modifier.align(Alignment.End).padding(top = 1.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.Reply, "رد على هذه الرسالة",
+                tint = WcMuted.copy(alpha = 0.65f),
+                modifier = Modifier.size(12.dp).clickable { onReply() }
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(timeText(message.createdAt), color = WcMuted, fontSize = 7.5.sp)
+            if (mine) {
+                Spacer(Modifier.width(3.dp))
+                Icon(
+                    Icons.Default.DoneAll, null,
+                    tint = Color(0xFF53BDEB), modifier = Modifier.size(11.dp)
+                )
+            }
+        }
+        }
+    }
+}
+
+/**
+ * Agent avatar with a presence dot: green when the agent is linked
+ * with a saved key, red when it has none. [ready] null (availability
+ * still loading) shows no dot rather than a wrong colour.
+ */
+@Composable
+private fun AvatarWithPresence(agent: AgentPersona, sizeDp: Int, ready: Boolean?) {
+    Box {
+        AgentAvatar(agent, sizeDp)
+        if (ready != null) {
+            Box(
+                Modifier.align(Alignment.BottomEnd)
+                    .size((sizeDp / 3.4).dp.coerceAtLeast(8.dp))
+                    .background(if (ready) WcAccent else WcDanger, CircleShape)
+                    .border(1.5.dp, WcBg, CircleShape)
+            )
         }
     }
 }
@@ -942,7 +972,7 @@ fun WorkshopGroupInfo(
                         .padding(horizontal = 16.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AgentAvatar(agent, 46)
+                    AvatarWithPresence(agent, 46, item?.ready)
                     Spacer(Modifier.width(11.dp))
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1031,29 +1061,7 @@ fun AgentAvatar(agent: AgentPersona, sizeDp: Int = 40) {
         )
         return
     }
-    val shape = when (agent.avatar.shape) {
-        "rounded", "shield" -> RoundedCornerShape(percent = 30)
-        "diamond" -> RoundedCornerShape(percent = 18)
-        else -> CircleShape
-    }
-    Box(
-        Modifier.size(sizeDp.dp).clip(shape).background(
-            Brush.linearGradient(
-                listOf(Color(agent.avatar.colorStartArgb), Color(agent.avatar.colorEndArgb))
-            )
-        ),
-        contentAlignment = Alignment.Center
-    ) {
-        if (sizeDp >= 30) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(agent.avatar.glyph, fontSize = (sizeDp / 2.6).sp)
-                Text(
-                    agent.avatar.initials, fontSize = (sizeDp / 4.2).sp,
-                    color = Color.White, fontWeight = FontWeight.Bold
-                )
-            }
-        } else {
-            Text(agent.avatar.glyph, fontSize = (sizeDp / 1.9).sp)
-        }
-    }
+    // Luxurious programmatic portrait per agent (MatheuxAvatar.kt);
+    // Matheux's raven image above is unchanged.
+    LuxuryAgentAvatar(agent, sizeDp)
 }

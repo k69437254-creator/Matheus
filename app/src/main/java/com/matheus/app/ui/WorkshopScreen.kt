@@ -1,5 +1,6 @@
 package com.matheus.app.ui
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,20 +18,38 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,17 +73,28 @@ import com.matheus.app.ai.ApiKeyVault
 import com.matheus.app.ai.MatheuxSettingsStore
 import com.matheus.app.ai.MatheuxTask
 import com.matheus.app.ai.MatheuxTaskRepository
+import com.matheus.app.ai.AgentAvatar
 import com.matheus.app.ai.WorkshopGroupAvatar
 import com.matheus.app.ai.WorkshopGroupInfo
 import com.matheus.app.ai.WorkshopPanel
 import com.matheus.app.ai.catalog.AppCatalog
 import com.matheus.app.ai.internet.InternetScope
+import com.matheus.app.ai.computer.AgentActivityBus
+import com.matheus.app.ai.computer.ComputerEventKind
+import com.matheus.app.ai.computer.EventStatus
+import com.matheus.app.ai.computer.SocialMemory
 import com.matheus.app.ai.workshop.AgentAvailability
+import com.matheus.app.ai.workshop.AutonomousDiscussion
+import com.matheus.app.ai.workshop.AutonomyStore
+import com.matheus.app.ai.workshop.AutonomyTrigger
 import com.matheus.app.ai.workshop.ExecutionPlanner
+import com.matheus.app.ai.workshop.PendingKind
+import com.matheus.app.ai.workshop.PermissionGate
 import com.matheus.app.ai.workshop.ProviderWorkshopRunner
 import com.matheus.app.ai.workshop.WorkshopEngine
 import com.matheus.app.ai.workshop.WorkshopExecutionPlan
 import com.matheus.app.ai.workshop.WorkshopLimits
+import com.matheus.app.ai.workshop.WorkshopAgents
 import com.matheus.app.ai.workshop.WorkshopMessage
 import com.matheus.app.ai.workshop.WorkshopPlanExecutor
 import com.matheus.app.ai.workshop.WorkshopRepository
@@ -75,6 +105,7 @@ import com.matheus.app.background.AssistantNotifications
 import com.matheus.app.buildInternetRunner
 import com.matheus.app.executeCommand
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
@@ -94,7 +125,7 @@ private const val WORKSHOP_ID = "main-workshop"
  * Agents workshop as a WhatsApp-style group chat: one compact group
  * header (tap it for group info — members, readiness, models, and
  * each agent's computer/memory), clean bubbles, a slim pinned-task
- * bar, floating activity chips, and a pill composer. [WorkshopPanel]
+ * bar, one single status notice at the top, and a pill composer. [WorkshopPanel]
  * stays bound to the real discussion engine, file persistence, and
  * plan execution through the app's actual tools; the ordered task is
  * pinned and the execution report lands back in the conversation.
@@ -131,6 +162,19 @@ fun WorkshopScreen(
     // Agent writing right now, reported by the discussion engine.
     var typingAgent by remember { mutableStateOf<com.matheus.app.ai.workshop.AgentPersona?>(null) }
     var dismissedStatus by remember { mutableStateOf("") }
+    // Mute for the single agent-status notice, saved in preferences so
+    // آرام's choice survives restarts. Permission/question requests
+    // still surface while muted (they wait for his answer).
+    val uiPrefs = remember(context) {
+        context.getSharedPreferences("workshop_ui", Context.MODE_PRIVATE)
+    }
+    var statusMuted by remember {
+        mutableStateOf(uiPrefs.getBoolean("status_notice_muted", false))
+    }
+    fun toggleStatusMuted() {
+        statusMuted = !statusMuted
+        uiPrefs.edit().putBoolean("status_notice_muted", statusMuted).apply()
+    }
 
     LaunchedEffect(Unit) {
         val (loadedMessages, loadedAvailability, loadedPinned) = withContext(Dispatchers.IO) {
@@ -160,6 +204,33 @@ fun WorkshopScreen(
         persist(base + WorkshopMessage(authorId = "system", text = text))
     }
 
+    // Autonomous talk (off until آرام enables it on an agent computer):
+    // meaningful events only, keyed agents only, gate-bounded; streamed
+    // into this same chat and persisted like any discussion.
+    fun maybeAutonomous(trigger: AutonomyTrigger, topic: String) {
+        if (busy || readyAgents.size < 2) return
+        val history = messages
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    AutonomousDiscussion(
+                        AutonomyStore(context),
+                        ProviderWorkshopRunner(AiProviderClient(vault), settings, context = context)
+                    ).maybeDiscuss(trigger, topic, readyAgents, history) { message ->
+                        val current = messages
+                        messages = if (current.any { it.id == message.id }) {
+                            current.map { if (it.id == message.id) message else it }
+                        } else current + message
+                    }
+                }.getOrNull()
+            }
+            if (outcome?.ran == true) {
+                persist(outcome.result!!.messages)
+                status = "نقاش تلقائي انتهى: ${outcome.result.stoppedReason}"
+            }
+        }
+    }
+
     fun executePlan(plan: WorkshopExecutionPlan, baseMessages: List<WorkshopMessage>) {
         if (plan.steps.isEmpty()) {
             appendSystem(
@@ -170,6 +241,7 @@ fun WorkshopScreen(
         }
         busy = true
         stopFlag.set(false)
+        AutonomyStore(context).setSensitiveTaskActive(true)
         status = if (readyAgents.isNotEmpty()) "الوكلاء يقسّمون المهام ويعملون بالتوازي على كمبيوتراتهم…" else "جارٍ تنفيذ الخطة بأدوات Matheus الحقيقية…"
         scope.launch {
             val reportResult = withContext(Dispatchers.IO) {
@@ -218,6 +290,7 @@ fun WorkshopScreen(
                 }
             }
             busy = false
+            AutonomyStore(context).setSensitiveTaskActive(false)
             reportResult.fold(
                 { execution ->
                     pinnedTask = execution.task
@@ -227,16 +300,26 @@ fun WorkshopScreen(
                         context, "ورشة الوكلاء — تقرير التنفيذ",
                         "${execution.succeeded}/${execution.results.size} خطوات نجحت"
                     )
+                    maybeAutonomous(
+                        if (execution.succeeded == execution.results.size)
+                            AutonomyTrigger.TASK_COMPLETED else AutonomyTrigger.TASK_FAILED,
+                        "مراجعة نتيجة التنفيذ (${execution.succeeded}/${execution.results.size}) والخطوة التالية"
+                    )
                 },
                 { error ->
                     status = "تعذّر تنفيذ الخطة: ${error.message ?: error.javaClass.simpleName}"
                     appendSystem("تعذّر تنفيذ الخطة: ${error.message ?: error.javaClass.simpleName}", baseMessages)
+                    maybeAutonomous(
+                        AutonomyTrigger.TASK_FAILED,
+                        "تشخيص فشل تنفيذ الخطة: ${error.message ?: error.javaClass.simpleName}"
+                    )
                 }
             )
         }
     }
 
     fun onSend(text: String, replyToId: String?) {
+        AutonomyStore(context).markUserActivity()
         if (busy) return
         // «نفّذ» turns the discussion (or dictated lines) into a real plan.
         if (WorkshopOrderDetector.isExecutionOrder(text)) {
@@ -285,7 +368,9 @@ fun WorkshopScreen(
                     WorkshopLimits(maxRounds = 3),
                     shouldStop = { stopFlag.get() },
                     promptEnricher = WorkshopPromptEnrichment.enricher(context),
-                    onTyping = { agent -> typingAgent = agent }
+                    onTyping = { agent -> typingAgent = agent },
+                    initialSocialState = SocialMemory.load(context),
+                    onSocialStateChanged = { state -> SocialMemory.save(context, state) }
                 )
                 runCatching {
                     engine.discuss(
@@ -293,7 +378,8 @@ fun WorkshopScreen(
                         participants = readyAgents,
                         history = history,
                         replyToId = replyToId,
-                        extraContext = AppCatalog.contextForAgent(text)
+                        extraContext = AppCatalog.contextForAgent(text),
+                        availability = availability
                     ) { message ->
                         // Live stream into the chat; replace on reaction updates.
                         val current = messages
@@ -390,6 +476,21 @@ fun WorkshopScreen(
                         }
                         Spacer(Modifier.width(6.dp))
                     }
+                    IconButton(
+                        onClick = { toggleStatusMuted() },
+                        modifier = Modifier.size(38.dp)
+                            .border(1.dp, WsGoldSoft, CircleShape)
+                    ) {
+                        Icon(
+                            if (statusMuted) Icons.Default.NotificationsOff
+                            else Icons.Default.Notifications,
+                            if (statusMuted) "إشعارات حالة الوكلاء مكتومة — اضغط للتفعيل"
+                            else "كتم إشعارات حالة الوكلاء",
+                            tint = if (statusMuted) WsMuted else WsGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
                     IconButton(
                         onClick = { showGroupInfo = true },
                         modifier = Modifier.size(38.dp)
@@ -531,8 +632,8 @@ fun WorkshopScreen(
                 }
             }
 
-            // Messages + composer, with live activity chips floating
-            // over the top of the conversation (no agent list here).
+            // Messages + composer, with the single agent-status notice
+            // floating over the top of the conversation.
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 WorkshopPanel(
                     availability = availability,
@@ -545,7 +646,9 @@ fun WorkshopScreen(
                     onOpenComputers = { showGroupInfo = true },
                     modifier = Modifier.fillMaxSize()
                 )
-                AgentActivityStrip(
+                SingleStatusNotice(
+                    muted = statusMuted,
+                    onToggleMuted = { toggleStatusMuted() },
                     onOpenAgent = { computerAgentId = it },
                     onActivitySummary = { activitySummary = it },
                     modifier = Modifier.align(Alignment.TopCenter)
@@ -572,5 +675,365 @@ fun WorkshopScreen(
             )
         }
     }
+    }
+}
+
+// ═════════════════════════════════════════════════════════════════════
+//  إشعار حالة واحد أعلى الورشة (لا تكدّس بطاقات)
+// ═════════════════════════════════════════════════════════════════════
+
+private fun statusNoticeLabel(kind: StatusNoticeKind): String = when (kind) {
+    StatusNoticeKind.WORKING -> "يستعمل الكمبيوتر…"
+    StatusNoticeKind.DONE -> "أنجز مهمة"
+    StatusNoticeKind.FAILED -> "تعثّر"
+    StatusNoticeKind.NEEDS_PERMISSION -> "يطلب إذنك"
+    StatusNoticeKind.QUESTION -> "يطرح سؤالاً"
+}
+
+private fun statusNoticeColor(kind: StatusNoticeKind): Color = when (kind) {
+    StatusNoticeKind.WORKING -> WsAccent
+    StatusNoticeKind.DONE -> WsGold
+    StatusNoticeKind.FAILED -> Color(0xFFE0655A)
+    StatusNoticeKind.NEEDS_PERMISSION, StatusNoticeKind.QUESTION -> WsWarn
+}
+
+/**
+ * The one and only agent-status notice, floating at the top of the
+ * workshop conversation. Exactly one card can show: a newer activity
+ * replaces it, a plain notice vanishes after a few seconds, and the
+ * mute toggle (saved in preferences by the caller) suppresses plain
+ * notices. Permission/question requests come live from
+ * [PermissionGate] — oldest first, one at a time with a "+N" hint —
+ * and stay reachable (expandable card, or collapsed to a small
+ * indicator) until آرام answers; they are never muted away and
+ * never stack. Tapping a plain notice opens that agent's computer,
+ * as before; an action card keeps its explicit "open his computer"
+ * row so its answer field/buttons stay usable. All decisions live
+ * in the pure [StatusNoticeLogic]; this only feeds it real events.
+ * [onActivitySummary] keeps reporting the one-line header status.
+ */
+@Composable
+private fun SingleStatusNotice(
+    muted: Boolean,
+    onToggleMuted: () -> Unit,
+    onOpenAgent: (agentId: String) -> Unit,
+    onActivitySummary: (String?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val events by AgentActivityBus.events.collectAsState()
+    val pending by PermissionGate.shared.pending.collectAsState()
+    var noticeState by remember { mutableStateOf(StatusNoticeState(muted = muted)) }
+    var collapsedPendingId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(muted) {
+        noticeState = StatusNoticeLogic.setMuted(noticeState, muted)
+    }
+
+    // Latest plain activity offers itself into the single slot,
+    // replacing whatever showed before. Permission/question events
+    // are not offered from the bus: the live gate below owns them,
+    // so an already-answered request can never stick on screen.
+    val latest = events.lastOrNull()
+    LaunchedEffect(latest) {
+        val event = latest ?: return@LaunchedEffect
+        val kind = when {
+            event.status == EventStatus.FAILED ||
+                event.kind == ComputerEventKind.ERROR -> StatusNoticeKind.FAILED
+            event.kind == ComputerEventKind.TASK_DONE -> StatusNoticeKind.DONE
+            event.kind == ComputerEventKind.NEEDS_PERMISSION ||
+                event.kind == ComputerEventKind.QUESTION ||
+                event.kind == ComputerEventKind.IDLE -> null
+            // USING_COMPUTER / COMMAND / FILE_OP and any newer
+            // activity kind: the detail line carries the specifics.
+            else -> StatusNoticeKind.WORKING
+        } ?: return@LaunchedEffect
+        val base = if (noticeState.muted == muted) noticeState
+            else StatusNoticeLogic.setMuted(noticeState, muted)
+        noticeState = StatusNoticeLogic.offer(
+            base,
+            StatusNotice(
+                id = "${event.agentId}|${event.kind}|${event.timestampMs}",
+                agentId = event.agentId,
+                kind = kind,
+                detail = StatusNoticeLogic.cleanDetail(event.detail),
+                createdAtMs = event.timestampMs
+            ),
+            nowMs = System.currentTimeMillis()
+        )
+    }
+
+    // A plain notice disappears on its own after a few seconds.
+    val currentPlain = noticeState.current
+    LaunchedEffect(currentPlain?.id, currentPlain?.expiresAtMs) {
+        val expiresAt = currentPlain?.expiresAtMs ?: return@LaunchedEffect
+        val waitMs = expiresAt - System.currentTimeMillis()
+        if (waitMs > 0) delay(waitMs)
+        noticeState = StatusNoticeLogic.expire(noticeState, System.currentTimeMillis())
+    }
+
+    // Oldest unanswered request first, so none of them starves.
+    val pendingSorted = pending.sortedBy { it.createdAt }
+    val firstPending = pendingSorted.firstOrNull()
+    var answerText by remember(firstPending?.id) { mutableStateOf("") }
+    val pendingNotice = firstPending?.let { request ->
+        StatusNotice(
+            id = "pending:${request.id}",
+            agentId = request.agentId,
+            kind = if (request.kind == PendingKind.PERMISSION) {
+                StatusNoticeKind.NEEDS_PERMISSION
+            } else {
+                StatusNoticeKind.QUESTION
+            },
+            detail = listOf(request.action, request.detail)
+                .filter { it.isNotBlank() }.distinct().joinToString(" — "),
+            createdAtMs = request.createdAt
+        )
+    }
+    val visible = StatusNoticeLogic.resolve(
+        noticeState, pendingNotice, System.currentTimeMillis()
+    )
+
+    // One-line header status, as before: waiting-for-you wins, then
+    // who is on his computer now (latest event per agent decides).
+    val runningAgents = events.groupBy { it.agentId }.values
+        .mapNotNull { agentEvents -> agentEvents.maxByOrNull { it.timestampMs } }
+        .filter { it.status == EventStatus.RUNNING && it.kind != ComputerEventKind.IDLE }
+        .sortedByDescending { it.timestampMs }
+    fun agentName(agentId: String): String =
+        WorkshopAgents.byId(agentId)?.displayName ?: agentId
+    val summary = when {
+        firstPending != null -> "${agentName(firstPending.agentId)} بانتظار ردّك"
+        runningAgents.isNotEmpty() ->
+            "${agentName(runningAgents.first().agentId)} يستعمل الكمبيوتر…" +
+                if (runningAgents.size > 1) " (+${runningAgents.size - 1})" else ""
+        else -> null
+    }
+    LaunchedEffect(summary) { onActivitySummary(summary) }
+
+    if (visible == null) return
+    val agent = WorkshopAgents.byId(visible.agentId)
+    val color = statusNoticeColor(visible.kind)
+    val collapsed = visible.requiresAction && collapsedPendingId == visible.id
+
+    if (collapsed) {
+        // Small indicator: the request is one tap away, never lost,
+        // and it does not cover the conversation.
+        Surface(
+            color = WsPanel.copy(alpha = 0.97f), shape = RoundedCornerShape(50),
+            shadowElevation = 4.dp,
+            modifier = modifier
+                .border(1.dp, color.copy(alpha = 0.7f), RoundedCornerShape(50))
+                .clickable { collapsedPendingId = null }
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Notifications, null, tint = color,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "${agentName(visible.agentId)} بانتظار ردّك" +
+                        if (pendingSorted.size > 1) " (+${pendingSorted.size - 1})" else "",
+                    color = WsSilver, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    Icons.Default.KeyboardArrowDown, "فتح الطلب",
+                    tint = WsMuted, modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+        return
+    }
+
+    Surface(
+        color = WsPanel.copy(alpha = 0.97f), shape = RoundedCornerShape(14.dp),
+        shadowElevation = 4.dp,
+        modifier = modifier.fillMaxWidth()
+            .border(1.dp, color.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+            // Plain notice: tap opens the agent's computer, as before.
+            // Action card: the explicit row below opens it, so the
+            // approve/deny/answer controls keep their taps.
+            .clickable(enabled = !visible.requiresAction) {
+                onOpenAgent(visible.agentId)
+            }
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (agent != null) AgentAvatar(agent, 26)
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "${agentName(visible.agentId)} ${statusNoticeLabel(visible.kind)}",
+                        color = WsSilver, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    if (visible.detail.isNotBlank()) {
+                        if (visible.requiresAction) {
+                            SelectionContainer {
+                                Text(
+                                    visible.detail, color = WsMuted, fontSize = 11.sp,
+                                    lineHeight = 15.sp, maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Text(
+                                visible.detail, color = WsMuted, fontSize = 10.5.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    when (visible.kind) {
+                        StatusNoticeKind.DONE -> Icons.Default.CheckCircle
+                        StatusNoticeKind.FAILED -> Icons.Default.Error
+                        StatusNoticeKind.NEEDS_PERMISSION -> Icons.Default.Security
+                        StatusNoticeKind.QUESTION -> Icons.Default.HelpOutline
+                        StatusNoticeKind.WORKING -> Icons.Default.Computer
+                    },
+                    null, tint = color, modifier = Modifier.size(16.dp)
+                )
+                IconButton(
+                    onClick = onToggleMuted, modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        if (muted) Icons.Default.NotificationsOff
+                        else Icons.Default.Notifications,
+                        if (muted) "تفعيل إشعارات الحالة" else "كتم إشعارات الحالة",
+                        tint = if (muted) WsMuted else WsGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                if (visible.requiresAction) {
+                    IconButton(
+                        onClick = { collapsedPendingId = visible.id },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.KeyboardArrowUp, "تصغير الطلب",
+                            tint = WsMuted, modifier = Modifier.size(17.dp)
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = {
+                            noticeState = StatusNoticeLogic.dismiss(noticeState)
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Close, "إخفاء الإشعار",
+                            tint = WsMuted, modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+
+            if (visible.requiresAction && firstPending != null) {
+                if (pendingSorted.size > 1) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "+${pendingSorted.size - 1} طلبات أخرى بانتظارك — " +
+                            "تظهر تباعاً بعد الرد على هذا الطلب",
+                        color = WsWarn, fontSize = 10.5.sp
+                    )
+                }
+                Spacer(Modifier.height(7.dp))
+                if (firstPending.kind == PendingKind.PERMISSION) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { PermissionGate.shared.approve(firstPending.id) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = WsAccent, contentColor = Color.White
+                            ),
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Check, null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text("موافقة", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { PermissionGate.shared.deny(firstPending.id) },
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close, null,
+                                tint = Color(0xFFE0655A),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                "رفض", color = Color(0xFFE0655A),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = answerText,
+                            onValueChange = { answerText = it },
+                            modifier = Modifier.weight(1f),
+                            placeholder = {
+                                Text("اكتب ردّك على السؤال…", color = WsMuted)
+                            },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = WsGold,
+                                unfocusedBorderColor = WsGoldSoft,
+                                focusedTextColor = WsSilver,
+                                unfocusedTextColor = WsSilver,
+                                cursorColor = WsGold
+                            ),
+                            minLines = 1, maxLines = 3
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                val text = answerText.trim()
+                                if (text.isNotEmpty()) {
+                                    PermissionGate.shared.answer(firstPending.id, text)
+                                    answerText = ""
+                                }
+                            },
+                            enabled = answerText.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = WsGold,
+                                contentColor = Color(0xFF1A1405)
+                            )
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Send, null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text("رد", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    Modifier.clickable { onOpenAgent(visible.agentId) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Computer, null, tint = WsGold,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text("فتح كمبيوتره الحي", color = WsGold, fontSize = 11.sp)
+                }
+            }
+        }
     }
 }

@@ -7,11 +7,19 @@ import com.matheus.app.ai.MatheuxCommand
 import com.matheus.app.ai.MatheuxCommandParser
 import com.matheus.app.ai.MatheuxSettingsStore
 import com.matheus.app.ai.ProviderConfig
+import com.matheus.app.ai.computer.AgentActivityBus
+import com.matheus.app.ai.computer.AgentComputers
+import com.matheus.app.ai.computer.AgentPhase
+import com.matheus.app.ai.computer.ComputerEventKind
+import com.matheus.app.ai.computer.EventStatus
+import com.matheus.app.ai.computer.RemoteComputerStore
 import com.matheus.app.ai.internet.InternetAgentRunner
 import com.matheus.app.ai.internet.InternetCommandParser
 import com.matheus.app.ai.internet.InternetIntent
 import com.matheus.app.ai.internet.InternetScope
+import com.matheus.app.ai.internet.InternetToolCall
 import java.io.File
+import java.util.Calendar
 
 /**
  * Binds workshop agents to their real provider/model/key from settings.
@@ -220,6 +228,8 @@ class ParallelWorkshopExecutor(
     private val gate: PermissionGate = PermissionGate.shared,
     private val github: GitHubClient? = null,
     private val internetTool: (suspend (agentId: String, query: String) -> String)? = null,
+    private val internetTools: (suspend (agentId: String, tool: String, args: Map<String, String>) -> String)? = null,
+    private val sshTool: (suspend (agentId: String, command: String) -> String)? = null,
     private val store: ProjectStore = ProjectStore(context),
     private val limits: ProjectLimits = ProjectLimits()
 ) {
@@ -266,7 +276,9 @@ class ParallelWorkshopExecutor(
             gate = gate,
             github = github,
             internetTool = internetTool,
-            limits = limits
+            limits = limits,
+            internetTools = internetTools,
+            sshTool = sshTool
         )
         active = executor
         if (shouldStop()) executor.stop()
@@ -349,5 +361,453 @@ fun parallelWorkshopExecutor(
     agents = agents,
     gate = gate,
     github = GitHubClient.fromVault(GitHubTokenVault(context), gate),
-    internetTool = workshopInternetTool(context, vault, settings)
+    internetTool = workshopInternetTool(context, vault, settings),
+    internetTools = workshopInternetTools(context, vault, settings),
+    sshTool = workshopSshTool(context)
 )
+
+/**
+ * Full internet toolset for the project loop, through the existing internet
+ * engine (same scope/barrier rules: no login/CAPTCHA/paywall bypass).
+ * Downloads land in the agent's own computer workspace/downloads (never
+ * executed). Every call publishes a real WEB/DOWNLOAD activity event with
+ * its URL so the live computer screen shows what the agent is browsing,
+ * and observations carry their sources.
+ */
+fun workshopInternetTools(
+    context: Context,
+    vault: ApiKeyVault,
+    settings: MatheuxSettingsStore
+): suspend (agentId: String, tool: String, args: Map<String, String>) -> String =
+    { agentId, tool, args ->
+        val agent = WorkshopAgents.byId(agentId)
+        if (agent == null) {
+            "وكيل غير معروف: $agentId"
+        } else {
+            val engineTool = when (tool) {
+                "web_search" -> "web_search"
+                "web_open" -> "open_url"
+                "web_inspect" -> "inspect_site"
+                "web_download" -> "download_file"
+                "web_apis" -> "extract_apis"
+                "web_openapi" -> "openapi"
+                else -> null
+            }
+            if (engineTool == null) {
+                "أداة ويب غير معروفة: $tool"
+            } else {
+                val config = ProviderConfig(
+                    provider = agent.provider,
+                    model = settings.model(agent.provider),
+                    keyId = settings.keyId(agent.provider)
+                )
+                val computer = AgentComputers.forAgent(context, agentId)
+                val downloadDir = File(computer.workspaceDir(), "downloads").apply { mkdirs() }
+                val url = args["url"]
+                val query = args["query"]
+                AgentActivityBus.publish(
+                    agentId,
+                    if (tool == "web_download") ComputerEventKind.DOWNLOAD
+                    else ComputerEventKind.WEB,
+                    when {
+                        query != null -> "يبحث في الإنترنت: ${query.take(140)}"
+                        url != null -> "$tool: ${url.take(160)}"
+                        else -> tool
+                    },
+                    EventStatus.RUNNING,
+                    phase = AgentPhase.EXECUTING, tool = tool, url = url
+                )
+                val observation = runCatching {
+                    InternetAgentRunner(
+                        AiProviderClient(vault), config, downloadDir, scope = InternetScope()
+                    ).tools().execute(InternetToolCall(engineTool, args))
+                }.getOrElse { error ->
+                    AgentActivityBus.publish(
+                        agentId, ComputerEventKind.ERROR,
+                        "فشلت أداة $tool: ${error.message ?: error.javaClass.simpleName}",
+                        EventStatus.FAILED,
+                        phase = AgentPhase.EXECUTING, tool = tool, url = url
+                    )
+                    null
+                }
+                if (observation == null) {
+                    "تعذّرت أداة $tool؛ لم تُختلق نتائج."
+                } else {
+                    val source = observation.sources.firstOrNull() ?: url
+                    AgentActivityBus.publish(
+                        agentId,
+                        if (tool == "web_download") ComputerEventKind.DOWNLOAD
+                        else ComputerEventKind.WEB,
+                        observation.text.lineSequence().firstOrNull().orEmpty().take(180),
+                        if (observation.ok) EventStatus.DONE else EventStatus.FAILED,
+                        phase = AgentPhase.EXECUTING, tool = tool, url = source,
+                        filePath = if (tool == "web_download" && observation.ok) {
+                            computer.recentFiles(1).firstOrNull()?.relPath
+                        } else null
+                    )
+                    buildString {
+                        append(observation.text.take(6_000))
+                        if (observation.sources.isNotEmpty()) {
+                            appendLine()
+                            appendLine("المصادر:")
+                            observation.sources.distinct().forEach { appendLine("- $it") }
+                        }
+                        if (observation.barrier != null) {
+                            appendLine("توقف عند حاجز (${observation.barrier}) لا يجوز تجاوزه؛ اشرح لآرام ما يحتاجه.")
+                        }
+                    }.trimEnd()
+                }
+            }
+        }
+    }
+
+/**
+ * SSH tool for the project loop: runs on Aram's configured remote computer
+ * through the existing store (host-key pinning + command guard intact).
+ * Permission is requested by ProjectExecutor before this is ever invoked.
+ */
+fun workshopSshTool(
+    context: Context
+): suspend (agentId: String, command: String) -> String = { agentId, command ->
+    val store = RemoteComputerStore(context.applicationContext)
+    if (!store.hasConfig()) {
+        "لا كمبيوتر بعيد SSH مُعدّ في الإعدادات؛ لم يُنفَّذ شيء."
+    } else {
+        val result = store.runRemote(command, agentId = agentId)
+        buildString {
+            appendLine("SSH exitCode=${result.exitCode} timedOut=${result.timedOut}")
+            result.blockedReason?.let { appendLine("حُظر الأمر: $it") }
+            append(result.output.take(8_000))
+        }.trimEnd()
+    }
+}
+
+// =====================================================================
+//  الحديث/النقاش التلقائي الذكي (طبقة مستقلة قابلة للاستدعاء من الواجهة)
+// =====================================================================
+
+/**
+ * Why agents would talk on their own. Only meaningful triggers exist —
+ * there is deliberately no "random chatter" trigger.
+ */
+enum class AutonomyTrigger(val labelAr: String, val priority: Int) {
+    TASK_FAILED("فشلت مهمة وتحتاج تشخيصاً جماعياً", 3),
+    TASK_COMPLETED("اكتملت مهمة وتستحق مراجعة/خطوة تالية", 2),
+    NEW_FINDING("ظهرت نتيجة/اكتشاف جديد", 2),
+    PROJECT_MILESTONE("بلغ مشروع مرحلة مهمة", 2),
+    REPEATED_ERROR("تكرر خطأ ويحتاج درساً مشتركاً", 3),
+    IDLE_REVIEW("خمول طويل: مراجعة الدروس والمهام المفتوحة", 1),
+    SCHEDULED_CHECKIN("فحص دوري مجدول", 1)
+}
+
+/**
+ * User-controlled autonomy limits. Disabled by default: nothing changes
+ * for Aram until he explicitly enables it (from the computer screen).
+ */
+data class AutonomySettings(
+    val enabled: Boolean = false,
+    /** Minimum gap between two autonomous discussions. */
+    val minIntervalMs: Long = 45 * 60_000L,
+    val maxRoundsPerDiscussion: Int = 2,
+    val maxDiscussionsPerDay: Int = 4,
+    /** Daily cost proxy: total generated characters. */
+    val maxCharsPerDay: Int = 40_000,
+    val maxParticipants: Int = 4,
+    /** Don't start while Aram is actively chatting (unless high priority). */
+    val userQuietMs: Long = 5 * 60_000L,
+    /** Idle-review trigger needs this much workshop inactivity. */
+    val idleTriggerMs: Long = 3 * 60 * 60_000L
+) {
+    init {
+        require(minIntervalMs >= 60_000)
+        require(maxRoundsPerDiscussion in 1..3)
+        require(maxDiscussionsPerDay in 1..24)
+        require(maxCharsPerDay >= 2_000)
+        require(maxParticipants in 2..11)
+    }
+}
+
+/** Persisted counters/state for the autonomy gate (pure data). */
+data class AutonomyState(
+    val lastDiscussionAtMs: Long = 0L,
+    val discussionsToday: Int = 0,
+    val charsToday: Int = 0,
+    /** yyyyMMdd local day the counters belong to; 0 = never. */
+    val dayKey: Int = 0,
+    val lastUserActivityAtMs: Long = 0L,
+    val lastWorkshopActivityAtMs: Long = 0L,
+    /** A sensitive task is running: autonomous talk must not interrupt. */
+    val sensitiveTaskActive: Boolean = false,
+    /** User pressed stop: blocks until explicitly re-enabled. */
+    val stoppedByUser: Boolean = false
+)
+
+data class AutonomyDecision(
+    val allowed: Boolean,
+    val reasonAr: String,
+    val participants: List<AgentPersona> = emptyList(),
+    val rounds: Int = 0,
+    val charBudget: Int = 0
+)
+
+/**
+ * Pure gate for autonomous discussion: every limit Aram asked for in one
+ * testable place. Only key-ready agents participate; sensitive work, user
+ * activity, spacing, round and daily cost caps all block with a reason.
+ */
+object AutonomyGate {
+    fun dayKey(nowMs: Long): Int {
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        return cal.get(Calendar.YEAR) * 10_000 +
+            (cal.get(Calendar.MONTH) + 1) * 100 + cal.get(Calendar.DAY_OF_MONTH)
+    }
+
+    /** Counters reset when the local day rolls over. */
+    fun normalized(state: AutonomyState, nowMs: Long): AutonomyState =
+        if (state.dayKey == dayKey(nowMs)) state
+        else state.copy(discussionsToday = 0, charsToday = 0, dayKey = dayKey(nowMs))
+
+    fun decide(
+        settings: AutonomySettings,
+        state: AutonomyState,
+        trigger: AutonomyTrigger,
+        keyedAgents: List<AgentPersona>,
+        nowMs: Long
+    ): AutonomyDecision {
+        val today = normalized(state, nowMs)
+        fun deny(reason: String) = AutonomyDecision(false, reason)
+        if (!settings.enabled) return deny("الحديث التلقائي معطّل من آرام.")
+        if (today.stoppedByUser) return deny("أوقف آرام الحديث التلقائي؛ لن يبدأ حتى يعيد تفعيله.")
+        if (today.sensitiveTaskActive) {
+            return deny("مهمة حساسة جارية؛ لا مقاطعة بحديث تلقائي.")
+        }
+        val participants = keyedAgents.distinctBy { it.id }.take(settings.maxParticipants)
+        if (participants.size < 2) {
+            return deny("النقاش التلقائي يحتاج وكيلين على الأقل بمفاتيح محفوظة (الجاهز: ${participants.size}).")
+        }
+        if (today.discussionsToday >= settings.maxDiscussionsPerDay) {
+            return deny("بلغ حد النقاشات التلقائية اليومي (${settings.maxDiscussionsPerDay}).")
+        }
+        val remainingChars = settings.maxCharsPerDay - today.charsToday
+        if (remainingChars < 2_000) {
+            return deny("بلغ حد كلفة الحديث التلقائي اليومي (${settings.maxCharsPerDay} حرفاً).")
+        }
+        val sinceLast = nowMs - today.lastDiscussionAtMs
+        if (today.lastDiscussionAtMs > 0 && sinceLast < settings.minIntervalMs) {
+            return deny("تباعد زمني: آخر نقاش تلقائي قبل ${sinceLast / 60_000} دقيقة؛ الحد ${settings.minIntervalMs / 60_000} دقيقة.")
+        }
+        // Don't talk over Aram while he's actively using the workshop,
+        // except for high-priority triggers (failure/repeated error).
+        val sinceUser = nowMs - today.lastUserActivityAtMs
+        if (today.lastUserActivityAtMs > 0 && sinceUser < settings.userQuietMs &&
+            trigger.priority < 3
+        ) {
+            return deny("آرام نشط الآن في الورشة؛ يُؤجَّل الحديث التلقائي حتى يهدأ.")
+        }
+        if (trigger == AutonomyTrigger.IDLE_REVIEW &&
+            today.lastWorkshopActivityAtMs > 0 &&
+            nowMs - today.lastWorkshopActivityAtMs < settings.idleTriggerMs
+        ) {
+            return deny("الورشة ليست خاملة بما يكفي لمراجعة تلقائية بعد.")
+        }
+        return AutonomyDecision(
+            allowed = true,
+            reasonAr = "محفز ذو معنى: ${trigger.labelAr}",
+            participants = participants,
+            rounds = settings.maxRoundsPerDiscussion,
+            charBudget = minOf(remainingChars, 20_000)
+        )
+    }
+
+    /** Delay until the next moment a discussion could pass the spacing cap. */
+    fun nextCheckDelayMs(settings: AutonomySettings, state: AutonomyState, nowMs: Long): Long {
+        if (!settings.enabled || state.stoppedByUser) return -1L
+        val spacingLeft = if (state.lastDiscussionAtMs > 0) {
+            (state.lastDiscussionAtMs + settings.minIntervalMs - nowMs).coerceAtLeast(0)
+        } else 0L
+        return maxOf(spacingLeft, 60_000L)
+    }
+
+    /** Record a finished discussion into the counters (pure). */
+    fun recordDiscussion(state: AutonomyState, nowMs: Long, charsUsed: Int): AutonomyState {
+        val today = normalized(state, nowMs)
+        return today.copy(
+            lastDiscussionAtMs = nowMs,
+            discussionsToday = today.discussionsToday + 1,
+            charsToday = today.charsToday + charsUsed.coerceAtLeast(0),
+            lastWorkshopActivityAtMs = nowMs
+        )
+    }
+}
+
+/**
+ * File/prefs-backed autonomy settings + state. Separate prefs file so no
+ * existing saved data (keys/chats/settings) is touched. Defaults keep the
+ * feature off until Aram enables it.
+ */
+class AutonomyStore(context: Context) {
+    private val prefs = context.applicationContext
+        .getSharedPreferences("matheus_autonomy", Context.MODE_PRIVATE)
+
+    fun settings(): AutonomySettings = runCatching {
+        AutonomySettings(
+            enabled = prefs.getBoolean("enabled", false),
+            minIntervalMs = prefs.getLong("minIntervalMs", 45 * 60_000L),
+            maxRoundsPerDiscussion = prefs.getInt("maxRounds", 2),
+            maxDiscussionsPerDay = prefs.getInt("maxPerDay", 4),
+            maxCharsPerDay = prefs.getInt("maxCharsPerDay", 40_000),
+            maxParticipants = prefs.getInt("maxParticipants", 4),
+            userQuietMs = prefs.getLong("userQuietMs", 5 * 60_000L),
+            idleTriggerMs = prefs.getLong("idleTriggerMs", 3 * 60 * 60_000L)
+        )
+    }.getOrDefault(AutonomySettings())
+
+    fun saveSettings(settings: AutonomySettings) {
+        prefs.edit()
+            .putBoolean("enabled", settings.enabled)
+            .putLong("minIntervalMs", settings.minIntervalMs)
+            .putInt("maxRounds", settings.maxRoundsPerDiscussion)
+            .putInt("maxPerDay", settings.maxDiscussionsPerDay)
+            .putInt("maxCharsPerDay", settings.maxCharsPerDay)
+            .putInt("maxParticipants", settings.maxParticipants)
+            .putLong("userQuietMs", settings.userQuietMs)
+            .putLong("idleTriggerMs", settings.idleTriggerMs)
+            .apply()
+    }
+
+    fun setEnabled(enabled: Boolean) {
+        saveSettings(settings().copy(enabled = enabled))
+        if (enabled) saveState(state().copy(stoppedByUser = false))
+    }
+
+    /** Immediate user stop: blocks autonomous talk until re-enabled. */
+    fun stopByUser() = saveState(state().copy(stoppedByUser = true))
+
+    fun state(): AutonomyState = AutonomyState(
+        lastDiscussionAtMs = prefs.getLong("lastDiscussionAt", 0L),
+        discussionsToday = prefs.getInt("discussionsToday", 0),
+        charsToday = prefs.getInt("charsToday", 0),
+        dayKey = prefs.getInt("dayKey", 0),
+        lastUserActivityAtMs = prefs.getLong("lastUserActivityAt", 0L),
+        lastWorkshopActivityAtMs = prefs.getLong("lastWorkshopActivityAt", 0L),
+        sensitiveTaskActive = prefs.getBoolean("sensitiveTaskActive", false),
+        stoppedByUser = prefs.getBoolean("stoppedByUser", false)
+    )
+
+    fun saveState(state: AutonomyState) {
+        prefs.edit()
+            .putLong("lastDiscussionAt", state.lastDiscussionAtMs)
+            .putInt("discussionsToday", state.discussionsToday)
+            .putInt("charsToday", state.charsToday)
+            .putInt("dayKey", state.dayKey)
+            .putLong("lastUserActivityAt", state.lastUserActivityAtMs)
+            .putLong("lastWorkshopActivityAt", state.lastWorkshopActivityAtMs)
+            .putBoolean("sensitiveTaskActive", state.sensitiveTaskActive)
+            .putBoolean("stoppedByUser", state.stoppedByUser)
+            .apply()
+    }
+
+    fun markUserActivity(nowMs: Long = System.currentTimeMillis()) =
+        saveState(state().copy(lastUserActivityAtMs = nowMs, lastWorkshopActivityAtMs = nowMs))
+
+    fun setSensitiveTaskActive(active: Boolean) =
+        saveState(state().copy(sensitiveTaskActive = active))
+}
+
+data class AutonomousDiscussionOutcome(
+    val decision: AutonomyDecision,
+    val result: WorkshopResult?
+) {
+    val ran: Boolean get() = result != null
+}
+
+/**
+ * Independent autonomous-discussion layer callable from the UI: checks the
+ * gate, then runs the EXISTING workshop discussion path
+ * (WorkshopEngine.discussRequest) with only key-ready agents, bounded
+ * rounds/cost, and records usage. No change to Workshop.kt needed; the UI
+ * only has to call [maybeDiscuss] on meaningful events (task done/failed,
+ * finding, idle timer) and stream [onMessage] into the workshop chat.
+ */
+class AutonomousDiscussion(
+    private val store: AutonomyStore,
+    private val runner: WorkshopAgentRunner,
+    private val clock: () -> Long = System::currentTimeMillis
+) {
+    @Volatile
+    private var running = false
+
+    fun isRunning(): Boolean = running
+
+    /** User stop: the engine's shouldStop also reads the store each turn. */
+    fun stop() = store.stopByUser()
+
+    fun maybeDiscuss(
+        trigger: AutonomyTrigger,
+        topic: String,
+        keyedAgents: List<AgentPersona>,
+        history: List<WorkshopMessage> = emptyList(),
+        onMessage: (WorkshopMessage) -> Unit = {}
+    ): AutonomousDiscussionOutcome {
+        val now = clock()
+        val settings = store.settings()
+        val decision = AutonomyGate.decide(settings, store.state(), trigger, keyedAgents, now)
+        if (!decision.allowed || running) {
+            return AutonomousDiscussionOutcome(
+                if (running) decision.copy(
+                    allowed = false, reasonAr = "نقاش تلقائي جارٍ أصلاً؛ لا نقاشان معاً."
+                ) else decision,
+                null
+            )
+        }
+        running = true
+        val framedTopic = "نقاش تلقائي (${trigger.labelAr}): $topic"
+        decision.participants.forEach { agent ->
+            AgentActivityBus.publish(
+                agent.id, ComputerEventKind.DISCUSSION,
+                "نقاش تلقائي: ${topic.take(120)}", EventStatus.RUNNING,
+                phase = AgentPhase.DISCUSSING, tool = "autonomous_discussion"
+            )
+        }
+        return try {
+            val engine = WorkshopEngine(
+                runner = runner,
+                limits = WorkshopLimits(
+                    maxRounds = decision.rounds,
+                    maxMessages = decision.participants.size * decision.rounds + 2,
+                    maxTotalChars = decision.charBudget.coerceAtLeast(2_000),
+                    maxCharsPerMessage = 3_000
+                ),
+                shouldStop = {
+                    val current = store.state()
+                    current.stoppedByUser || current.sensitiveTaskActive ||
+                        !store.settings().enabled
+                }
+            )
+            val result = engine.discussRequest(
+                request = DiscussionRequest(topic = framedTopic, rounds = decision.rounds),
+                originalText = "🤖 $framedTopic",
+                participants = decision.participants,
+                history = history,
+                onMessage = onMessage
+            )
+            val charsUsed = result.messages
+                .filter { it.agent != null }
+                .sumOf { it.text.length }
+            store.saveState(
+                AutonomyGate.recordDiscussion(store.state(), clock(), charsUsed)
+            )
+            decision.participants.forEach { agent ->
+                AgentActivityBus.publish(
+                    agent.id, ComputerEventKind.DISCUSSION,
+                    "انتهى النقاش التلقائي: ${result.stoppedReason}",
+                    EventStatus.DONE,
+                    phase = AgentPhase.IDLE, tool = "autonomous_discussion"
+                )
+            }
+            AutonomousDiscussionOutcome(decision, result)
+        } finally {
+            running = false
+        }
+    }
+}

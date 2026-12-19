@@ -206,3 +206,102 @@ object WorkshopOrderDetector {
         return body.lineSequence().map { it.trim() }.filter(String::isNotBlank).toList()
     }
 }
+
+/**
+ * Single agent-status notice at the top of the workshop: exactly one
+ * notice is ever visible. A new notice replaces the current one
+ * (never stacks), a plain status notice expires after [VISIBLE_MS],
+ * and muting suppresses plain notices while permission/question
+ * requests — which wait for آرام's answer — stay reachable until
+ * answered. Pure logic; the composable only feeds it events.
+ */
+enum class StatusNoticeKind { WORKING, DONE, FAILED, NEEDS_PERMISSION, QUESTION }
+
+data class StatusNotice(
+    val id: String,
+    val agentId: String,
+    val kind: StatusNoticeKind,
+    val detail: String,
+    val createdAtMs: Long
+) {
+    /** Permission/question: waits for an answer, so it never expires. */
+    val requiresAction: Boolean
+        get() = kind == StatusNoticeKind.NEEDS_PERMISSION ||
+            kind == StatusNoticeKind.QUESTION
+
+    /** When a plain notice disappears on its own; null = waits. */
+    val expiresAtMs: Long?
+        get() = if (requiresAction) null else createdAtMs + StatusNoticeLogic.VISIBLE_MS
+}
+
+data class StatusNoticeState(
+    val current: StatusNotice? = null,
+    val muted: Boolean = false
+)
+
+object StatusNoticeLogic {
+    /** How long one plain status notice stays before vanishing. */
+    const val VISIBLE_MS = 6_000L
+
+    /**
+     * Offer a new notice: it replaces whatever is showing (one slot,
+     * no stacking). Muted plain notices are dropped; action notices
+     * always land. A plain notice that is already stale on arrival
+     * (e.g. replayed history when the screen opens) is ignored.
+     */
+    fun offer(state: StatusNoticeState, notice: StatusNotice, nowMs: Long): StatusNoticeState {
+        if (state.muted && !notice.requiresAction) {
+            return state.copy(current = state.current?.takeIf { it.requiresAction })
+        }
+        if (!notice.requiresAction && nowMs >= notice.createdAtMs + VISIBLE_MS) {
+            return expire(state, nowMs)
+        }
+        return state.copy(current = notice)
+    }
+
+    /** Drop the current plain notice once its time is up. */
+    fun expire(state: StatusNoticeState, nowMs: Long): StatusNoticeState {
+        val current = state.current ?: return state
+        val expiresAt = current.expiresAtMs ?: return state
+        return if (nowMs >= expiresAt) state.copy(current = null) else state
+    }
+
+    /**
+     * Muting clears a showing plain notice immediately; an action
+     * notice stays (it is the only way to answer). Unmuting never
+     * resurrects an old notice — the next event shows fresh.
+     */
+    fun setMuted(state: StatusNoticeState, muted: Boolean): StatusNoticeState =
+        if (muted) {
+            state.copy(
+                muted = true,
+                current = state.current?.takeIf { it.requiresAction }
+            )
+        } else {
+            state.copy(muted = false)
+        }
+
+    /** Manual close: plain notices only; action notices wait for an answer. */
+    fun dismiss(state: StatusNoticeState): StatusNoticeState =
+        if (state.current?.requiresAction == true) state
+        else state.copy(current = null)
+
+    /**
+     * What the single slot shows right now: the oldest unanswered
+     * permission/question ([pendingAction], FIFO so none starves)
+     * wins over any plain status notice; otherwise the unexpired
+     * current notice, or nothing.
+     */
+    fun resolve(
+        state: StatusNoticeState,
+        pendingAction: StatusNotice?,
+        nowMs: Long
+    ): StatusNotice? = pendingAction ?: expire(state, nowMs).current
+
+    /**
+     * Activity details arrive prefixed with a machine tag such as
+     * "[AGENT_THINKING] …"; the tag is not for آرام's eyes.
+     */
+    fun cleanDetail(raw: String): String =
+        raw.trim().replace(Regex("""^(\[[A-Z0-9_]+\]\s*)+"""), "").trim()
+}
