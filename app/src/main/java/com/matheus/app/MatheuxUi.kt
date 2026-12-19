@@ -42,7 +42,6 @@ import com.matheus.app.webapi.HttpRequestSpec
 import com.matheus.app.webapi.HttpWorkbench
 import com.matheus.app.webapi.WebsiteInspector
 import com.matheus.app.apk.ApkEditor
-import com.matheus.app.apk.ApkEdit
 import com.matheus.app.apk.DexExplorer
 import com.matheus.app.apk.FunctionExplainer
 import com.matheus.app.crypto.FileDecryptor
@@ -256,7 +255,7 @@ private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: F
                 )
             }
             MatheuxCommand.SignApk -> {
-                val key = ApkEditor.ensureSigningKey(File(workDir, "matheus-signing.p12"), "matheus-local").getOrElse { return CommandOutcome("تعذّر تجهيز مفتاح التوقيع: ${it.message}") }
+                val key = ApkEditor.ensureSigningKey(File(workDir, "matheus-signing.p12"), "matheus-local".toCharArray()).getOrElse { return CommandOutcome("تعذّر تجهيز مفتاح التوقيع: ${it.message}") }
                 val out = File(workDir, current.name.substringBeforeLast('.') + "-signed.apk")
                 ApkEditor.signV1(current.apkFile, out, key).fold(
                     { CommandOutcome("تم بناء وتوقيع APK (v1) وحفظه في ${out.absolutePath} بحجم ${out.length() / 1024} KB. ملاحظة: Android 11+ قد يشترط توقيع v2 لتثبيت targetSdk 30+.", suggestions = listOf("ملخص التقرير")) },
@@ -264,9 +263,9 @@ private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: F
                 )
             }
             is MatheuxCommand.ReplaceText -> {
-                val key = ApkEditor.ensureSigningKey(File(workDir, "matheus-signing.p12"), "matheus-local").getOrElse { return CommandOutcome("تعذّر تجهيز مفتاح التوقيع: ${it.message}") }
+                val key = ApkEditor.ensureSigningKey(File(workDir, "matheus-signing.p12"), "matheus-local".toCharArray()).getOrElse { return CommandOutcome("تعذّر تجهيز مفتاح التوقيع: ${it.message}") }
                 val out = File(workDir, current.name.substringBeforeLast('.') + "-modified.apk")
-                ApkEditor.applyEdits(current.apkFile, out, listOf(ApkEdit.ReplaceTextAll(command.from, command.to)), key).fold(
+                ApkEditor.applyEdits(current.apkFile, out, listOf(ApkEditor.ApkEdit.ReplaceTextAll(command.from, command.to)), key).fold(
                     { CommandOutcome("تم استبدال «${command.from}» بـ«${command.to}» وإعادة بناء وتوقيع APK في ${out.absolutePath}.", suggestions = listOf("ملخص التقرير")) },
                     { CommandOutcome("فشل التعديل: ${it.message}") }
                 )
