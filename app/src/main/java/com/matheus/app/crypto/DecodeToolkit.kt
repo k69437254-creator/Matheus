@@ -176,10 +176,12 @@ object DecodeToolkit {
     private fun keyMaterial(value: String): ByteArray? {
         val trimmed = value.trim()
         if (trimmed.isEmpty()) return null
+        // Raw text of exactly a valid key/IV length wins over Hex reading.
+        val raw = trimmed.toByteArray(StandardCharsets.UTF_8)
+        if (raw.size in setOf(12, 16, 24, 32)) return raw
         val hex = decodeHexBytes(trimmed).getOrNull()
-        // Prefer hex only when it decodes to a plausible key/IV length.
         if (hex != null && hex.size in setOf(12, 16, 24, 32) && trimmed.length == hex.size * 2) return hex
-        return trimmed.toByteArray(StandardCharsets.UTF_8)
+        return raw
     }
 
     private fun decodeBase64Bytes(input: String): Result<ByteArray> = guard(input).mapCatching {

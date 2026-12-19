@@ -6,6 +6,9 @@ import com.matheus.app.ai.MatheuxConversation
 import com.matheus.app.ai.MatheuxConversationCodec
 import com.matheus.app.ai.MatheuxMessage
 import com.matheus.app.ai.MatheuxTextTools
+import com.matheus.app.ai.AiModelResolver
+import com.matheus.app.ai.AiProvider
+import com.matheus.app.ai.formatSecretFull
 import com.matheus.app.ai.maskApiKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -73,6 +76,32 @@ class MatheuxCommandsTest {
         val masked = maskApiKey("sk-1234567890abcd")
         assertTrue(masked.startsWith("محفوظ"))
         assertTrue(!masked.contains("1234567890"))
+    }
+
+    @Test fun deprecatedGeminiModelReplacedAutomatically() {
+        assertEquals("gemini-3.5-flash-lite", AiProvider.GEMINI.defaultModel)
+        assertEquals("gemini-3.5-flash-lite", AiModelResolver.resolve(AiProvider.GEMINI, "gemini-2.5-flash"))
+        assertEquals("gemini-3.5-flash-lite", AiModelResolver.resolve(AiProvider.GEMINI, "models/gemini-2.5-flash"))
+        assertEquals("custom-model", AiModelResolver.resolve(AiProvider.GEMINI, "custom-model"))
+        assertEquals("gemini-3.5-flash-lite", AiModelResolver.attemptOrder(AiProvider.GEMINI, "gemini-2.5-flash").first())
+        assertTrue(AiModelResolver.attemptOrder(AiProvider.GEMINI, null).size > 1)
+    }
+
+    @Test fun discussionIsNotACommandButExplicitOrdersAre() {
+        assertNull(MatheuxCommandParser.parse("ما رأيك في الأدلة التي وجدتها؟ ناقشني"))
+        assertNull(MatheuxCommandParser.parse("حدثني عن الأسرار في هذا التطبيق واشرح خطورتها"))
+        assertNull(MatheuxCommandParser.parse("زرت https://example.com ما رأيك فيه؟"))
+        assertEquals(MatheuxCommand.ExplainLast, MatheuxCommandParser.parse("اشرح لي"))
+        assertEquals(MatheuxCommand.ExplainLast, MatheuxCommandParser.parse("اشرحهن"))
+        assertEquals(MatheuxCommand.SecretScan, MatheuxCommandParser.parse("ابحث عن الأسرار"))
+    }
+
+    @Test fun secretDisplayedInFullWithSourceAndType() {
+        val text = formatSecretFull("API key", "Google", "API_KEY", "HIGH", "res/values/strings.xml", 12, "AIzaSyFullValue123456")
+        assertTrue(text.contains("AIzaSyFullValue123456"))
+        assertTrue(text.contains("res/values/strings.xml:12"))
+        assertTrue(text.contains("API_KEY"))
+        assertTrue(!text.contains("مخفية"))
     }
 
     @Test fun chatHistoryRoundTripPreservesToolMessagesAndTimes() {

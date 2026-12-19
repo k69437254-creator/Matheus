@@ -20,6 +20,13 @@ sealed interface MatheuxCommand {
     data class Hash(val algorithm: String, val input: String) : MatheuxCommand
     data class WebsiteScan(val url: String) : MatheuxCommand
     data class EvidenceSearch(val query: String) : MatheuxCommand
+    /** شرح آخر نتيجة: يُنفَّذ كنقاش مع المزود حول آخر رسالة أداة/مساعد. */
+    data object ExplainLast : MatheuxCommand
+    data class InjectHook(val className: String, val methodName: String) : MatheuxCommand
+    data object SignApk : MatheuxCommand
+    data object DecryptApk : MatheuxCommand
+    data class ExplainFunctions(val classQuery: String) : MatheuxCommand
+    data class ReplaceText(val from: String, val to: String) : MatheuxCommand
 }
 
 object MatheuxCommandParser {
@@ -48,27 +55,51 @@ object MatheuxCommandParser {
                 return MatheuxCommand.Hash(algo, it.groupValues[2].trim())
             }
 
-        // فحص موقع: أي رابط https مع كلمة فحص/استخراج أو أمر صريح
+        // أوامر وكيل تنفيذية
+        Regex("""(?i)^(احقن|inject|hook)\s+(?:التطبيق\s+)?(?:في\s+)?([\w.$]+)[.#](\w+)\s*$""").find(body)?.let {
+            return MatheuxCommand.InjectHook(it.groupValues[2], it.groupValues[3])
+        }
+        Regex("""^(?:استبدل|replace)\s+(.+?)\s+(?:بـ|ب|with)\s+(.+)$""").find(body)?.let {
+            return MatheuxCommand.ReplaceText(it.groupValues[1].trim().trim('"'), it.groupValues[2].trim().trim('"'))
+        }
+        if (bodyLower in setOf("وقّع التطبيق","وقع التطبيق","وقّع apk","وقع apk","sign apk","ابنِ ووقّع","ابن ووقع")) return MatheuxCommand.SignApk
+        if (bodyLower in setOf("فك تشفير التطبيق","فك تشفير الملف","حلل التشفير","decrypt apk","decrypt file")) return MatheuxCommand.DecryptApk
+        Regex("""^(?:اشرح دوال|اشرح كلاس|explain functions?|explain class)\s+(.+)$""").find(body)?.let {
+            return MatheuxCommand.ExplainFunctions(it.groupValues[1].trim())
+        }
+        if (bodyLower in setOf("اشرح الدوال","اشرح دوال التطبيق")) return MatheuxCommand.ExplainFunctions("")
+        // شرح آخر نتيجة
+        if (bodyLower in setOf("اشرح لي", "اشرحهن", "اشرحها", "اشرحه", "اشرح هذا", "اشرح ذلك", "اشرح النتيجة", "explain", "explain this", "ماذا يعني هذا", "ما معنى هذا")) {
+            return MatheuxCommand.ExplainLast
+        }
+        // فحص موقع: أمر تنفيذي صريح فقط، مجرد ذكر رابط في نقاش لا ينفّذ
         urlRegex.find(text)?.let { match ->
-            if (listOf("افحص", "فحص", "استخرج", "scan", "check", "api", "موقع", "website", "site").any(lower::contains) || text.startsWith("/")) {
-                return MatheuxCommand.WebsiteScan(match.value.trimEnd('.', '،', ')'))
-            }
+            val explicit = text.startsWith("/") || listOf("افحص موقع", "فحص موقع", "افحص الرابط", "استخرج api من", "scan ", "check site", "افحص ").any { lower.startsWith(it) }
+            if (explicit) return MatheuxCommand.WebsiteScan(match.value.trimEnd('.', '،', ')'))
         }
-
-        fun has(vararg words: String) = words.any { lower.contains(it) }
-        return when {
-            bodyLower in setOf("help", "مساعدة", "الأوامر", "اوامر", "commands") || has("ما هي الأوامر", "قائمة الأوامر") -> MatheuxCommand.Help
-            has("حالة فريدا", "حالة frida", "frida status", "افحص فريدا") -> MatheuxCommand.FridaStatus
-            has("استخرج api", "استخراج api", "واجهات api", "api scan", "افحص api", "نقاط api", "endpoints") -> MatheuxCommand.ApiScan
-            has("ابحث عن الأسرار", "بحث الأسرار", "فحص الأسرار", "secret scan", "ابحث عن اسرار", "مفاتيح مخفية") -> MatheuxCommand.SecretScan
-            has("فحص التشفير", "مؤشرات التشفير", "crypto scan", "افحص التشفير") -> MatheuxCommand.CryptoScan
-            has("الأدلة", "الادلة", "evidence", "اعرض الأدلة") && !has("ابحث") -> MatheuxCommand.EvidenceList
-            has("ملخص التقرير", "التقرير", "report", "النتائج", "الملخص") -> MatheuxCommand.ReportSummary
-            has("افحص التطبيق", "فحص apk", "ملخص apk", "معلومات التطبيق", "apk summary", "افحص apk", "حلل التطبيق") -> MatheuxCommand.ApkSummary
-            lower.startsWith("ابحث عن ") || lower.startsWith("search ") ->
-                MatheuxCommand.EvidenceSearch(text.substringAfter(' ').trim().removePrefix("عن ").trim())
-            else -> null
+        // أوامر تنفيذية صريحة قصيرة فقط؛ أي نقاش/سؤال أطول يذهب للمزود
+        val exact: Map<String, MatheuxCommand> = mapOf(
+            "مساعدة" to MatheuxCommand.Help, "help" to MatheuxCommand.Help, "الأوامر" to MatheuxCommand.Help, "commands" to MatheuxCommand.Help,
+            "افحص التطبيق" to MatheuxCommand.ApkSummary, "فحص apk" to MatheuxCommand.ApkSummary, "ملخص apk" to MatheuxCommand.ApkSummary,
+            "معلومات التطبيق" to MatheuxCommand.ApkSummary, "حلل التطبيق" to MatheuxCommand.ApkSummary, "apk summary" to MatheuxCommand.ApkSummary,
+            "استخرج api" to MatheuxCommand.ApiScan, "استخراج api" to MatheuxCommand.ApiScan, "افحص api" to MatheuxCommand.ApiScan,
+            "واجهات api" to MatheuxCommand.ApiScan, "api scan" to MatheuxCommand.ApiScan, "endpoints" to MatheuxCommand.ApiScan,
+            "ابحث عن الأسرار" to MatheuxCommand.SecretScan, "ابحث عن اسرار" to MatheuxCommand.SecretScan,
+            "فحص الأسرار" to MatheuxCommand.SecretScan, "بحث الأسرار" to MatheuxCommand.SecretScan, "secret scan" to MatheuxCommand.SecretScan,
+            "فحص التشفير" to MatheuxCommand.CryptoScan, "افحص التشفير" to MatheuxCommand.CryptoScan,
+            "مؤشرات التشفير" to MatheuxCommand.CryptoScan, "crypto scan" to MatheuxCommand.CryptoScan,
+            "حالة فريدا" to MatheuxCommand.FridaStatus, "حالة frida" to MatheuxCommand.FridaStatus,
+            "افحص فريدا" to MatheuxCommand.FridaStatus, "frida status" to MatheuxCommand.FridaStatus,
+            "الأدلة" to MatheuxCommand.EvidenceList, "الادلة" to MatheuxCommand.EvidenceList,
+            "اعرض الأدلة" to MatheuxCommand.EvidenceList, "evidence" to MatheuxCommand.EvidenceList,
+            "ملخص التقرير" to MatheuxCommand.ReportSummary, "التقرير" to MatheuxCommand.ReportSummary,
+            "الملخص" to MatheuxCommand.ReportSummary, "report" to MatheuxCommand.ReportSummary
+        )
+        exact[bodyLower.trimEnd('.', '!', '؟', '?')]?.let { return it }
+        if (lower.startsWith("ابحث في الأدلة عن ") || lower.startsWith("search evidence ")) {
+            return MatheuxCommand.EvidenceSearch(text.substringAfterLast("عن ").trim().ifBlank { text.substringAfter("search evidence ").trim() })
         }
+        return null
     }
 
     val helpText: String = """
@@ -80,11 +111,17 @@ object MatheuxCommandParser {
         • افحص موقع https://example.com — جلب الصفحة واستخراج روابط API منها
         • حالة فريدا — حالة محرك Frida الحقيقية
         • الأدلة / ملخص التقرير — أدلة ونتائج الجلسة
-        • ابحث عن <كلمة> — بحث في الأدلة
+        • ابحث في الأدلة عن <كلمة> — بحث في الأدلة
+        • اشرح لي — شرح آخر نتيجة ونقاشها
         • فك base64 <نص> | فك hex <نص> | فك url <نص> | فك jwt <رمز>
         • ترميز base64 <نص> | ترميز hex <نص> | ترميز url <نص>
         • sha256 <نص> | md5 <نص>
-        أي سؤال آخر يذهب لمزود AI المهيأ مع سياق آخر تحليل.
+        • احقن com.example.Main.onCreate — توليد وتشغيل Hook فريدا على الدالة
+        • وقّع التطبيق — إعادة بناء وتوقيع APK الحالي بمفتاح التطبيق
+        • استبدل <نص> بـ <نص> — تعديل نص داخل APK وإعادة بنائه وتوقيعه
+        • فك تشفير التطبيق — تحليل تشفير وحمايات وسلاسل مشفرة وفكها
+        • اشرح الدوال / اشرح دوال <كلاس> — شرح دوال DEX وفوائدها
+        أي رسالة أخرى نقاش حر مع مزود AI المختار من الإعدادات، مع سياق التحليل والأدلة وسجل المحادثة.
     """.trimIndent()
 }
 
@@ -150,3 +187,7 @@ fun maskApiKey(value: String?): String = when {
     value.length <= 8 -> "محفوظ ••••"
     else -> "محفوظ ••••${value.takeLast(4)}"
 }
+
+/** عرض سر مكتشف بقيمته الكاملة كما وُجدت مع نوعه ومصدره (فحص المستخدم لتطبيقاته). */
+fun formatSecretFull(label: String, provider: String, classification: String, confidence: String, source: String, line: Int, rawValue: String): String =
+    "• $label • $provider • $classification [$confidence]\n  القيمة: $rawValue\n  المصدر: $source:$line"

@@ -44,7 +44,8 @@ data class AnalysisSession(
 }
 
 interface AnalysisEngine<I, O> { val id: EngineId; fun analyze(input: I): Result<O> }
-data class RedactionPolicy(val redactQuery: Boolean = true, val redactSecrets: Boolean = true) {
+/** Full values by default (user test environment); redaction only when explicitly requested. */
+data class RedactionPolicy(val redactQuery: Boolean = false, val redactSecrets: Boolean = false) {
     fun text(value: String): String {
         var out = value
         if (redactQuery) out = out.substringBefore('?').substringBefore('#')

@@ -82,7 +82,13 @@ class MatheuxTaskRepository(context: Context, private val maxTasks: Int = 200, p
 class MatheuxSettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("matheux_settings", Context.MODE_PRIVATE)
     fun provider(): AiProvider = runCatching { AiProvider.valueOf(prefs.getString("provider", AiProvider.GEMINI.name)!!) }.getOrDefault(AiProvider.GEMINI)
-    fun model(provider: AiProvider): String = prefs.getString("model:${provider.name}", null)?.takeIf(String::isNotBlank) ?: provider.defaultModel
+    fun model(provider: AiProvider): String {
+        val saved = prefs.getString("model:${provider.name}", null)
+        val resolved = AiModelResolver.resolve(provider, saved)
+        // النموذج القديم غير المتاح يُستبدل في المحفوظ تلقائياً حتى لا يعود الخطأ كل مرة.
+        if (saved != null && saved != resolved) prefs.edit().putString("model:${provider.name}", resolved).commit()
+        return resolved
+    }
     fun keyId(provider: AiProvider): String = prefs.getString("key:${provider.name}", "default") ?: "default"
     fun select(provider: AiProvider, model: String, keyId: String) {
         // قيم فارغة لا تمسح إعداداً محفوظاً؛ commit حتى ينجو الاختيار من قتل العملية.

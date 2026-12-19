@@ -9,13 +9,12 @@ class MatheuxEvidenceRetriever {
     fun find(report: UnifiedAnalysisReport, query: String, limit: Int = 30): List<Match> {
         val tokens = query.lowercase().split(Regex("""[^\p{L}\p{N}_$]+""")).filter { it.length >= 3 }.distinct()
         if (tokens.isEmpty()) return emptyList()
-        return report.session.evidence.asSequence().filter { it.kind != EvidenceKind.SECRET_CANDIDATE }.mapNotNull { evidence ->
+        return report.session.evidence.asSequence().mapNotNull { evidence ->
             val haystack = (evidence.source + " " + evidence.value + " " + evidence.details.values.joinToString(" ")).lowercase()
             val score = tokens.count(haystack::contains)
-            if (score == 0) null else Match(evidence.kind.name, evidence.source, redact(evidence.value), evidence.confidence, evidence.id) to score
+            if (score == 0) null else Match(evidence.kind.name, evidence.source, evidence.value.take(2_000), evidence.confidence, evidence.id) to score
         }.sortedByDescending { it.second }.take(limit).map { it.first }.toList()
     }
-    private fun redact(text: String) = text.replace(Regex("(?i)(authorization|bearer|token|password|secret|api[_-]?key)=?[^&\\s]+"), "$1=[REDACTED]").take(2_000)
 }
 
 data class HookCandidate(val className: String, val methodSignature: String, val reason: String, val confidence: Confidence, val source: String)
@@ -38,7 +37,7 @@ class MatheuxPlanner {
     }
 
     fun systemPrompt(): String = """
-أنت Matheux داخل Matheus. استخدم الأدلة المرفقة فقط. لا تخترع أسماء Classes أو Methods أو نتائج تنفيذ. ميّز بوضوح بين CONFIRMED وINFERRED وPOSSIBLE. إذا طلب المستخدم تنفيذ Frida، افصل بين توليد السكربت والتحقق والتنفيذ، واذكر أن عدم توفر backend يعني عدم حدوث تنفيذ. لا تعرض قيم الأسرار.
+أنت Matheux داخل Matheus. استخدم الأدلة المرفقة فقط. لا تخترع أسماء Classes أو Methods أو نتائج تنفيذ. ميّز بوضوح بين CONFIRMED وINFERRED وPOSSIBLE. إذا طلب المستخدم تنفيذ Frida، افصل بين توليد السكربت والتحقق والتنفيذ، واذكر أن عدم توفر backend يعني عدم حدوث تنفيذ. اعرض القيم والأسرار كاملة كما هي في الأدلة مع مصدرها؛ المستخدم يفحص تطبيقاته في بيئة اختبار. ناقش واشرح بحرية وأجب عن الأسئلة وفسّر الدوال وفوائدها، ولا تكتفِ بسرد النتائج.
 """.trimIndent()
 
     fun userContext(plan: MatheuxPlan, query: String): String = buildString {

@@ -53,6 +53,8 @@ private val Panel = Color(0xFF151B24)
 private val Silver = Color(0xFFC5CCD6)
 private val Muted = Color(0xFF8994A4)
 private val BlueGrey = Color(0xFF91A9C6)
+private val NavGold = Color(0xFFC9A44C)
+private val NavBg = Color(0xFF0A1712)
 
 class MainActivity : ComponentActivity() {
     private lateinit var frida: FridaEngine
@@ -162,13 +164,18 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
     }
     MaterialTheme(colorScheme = darkColorScheme(background = Ink, surface = Panel, primary = Silver, secondary = BlueGrey)) {
         Scaffold(containerColor = Ink, bottomBar = {
-            NavigationBar(containerColor = Panel) {
-                NavigationBarItem(active == 0, { active = 0 }, icon = { Icon(Icons.Default.Dashboard, null) }, label = { Text("الرئيسية") })
-                NavigationBarItem(active == 1, { active = 1 }, icon = { Icon(Icons.Default.FolderOpen, null) }, label = { Text("فحص APK") })
-                NavigationBarItem(active == 2, { active = 2 }, icon = { Icon(Icons.Default.Public, null) }, label = { Text("Web/API") })
-                NavigationBarItem(active == 3, { active = 3 }, icon = { Icon(Icons.Default.BugReport, null) }, label = { Text("Frida") })
-                NavigationBarItem(active == 4, { active = 4 }, icon = { Icon(Icons.Default.Chat, null) }, label = { Text("Matheux") })
-                NavigationBarItem(active == 5, { active = 5 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("الإعدادات") })
+            val navColors = NavigationBarItemDefaults.colors(
+                selectedIconColor = NavGold, selectedTextColor = NavGold,
+                unselectedIconColor = Color(0xFFE9E4D8), unselectedTextColor = Color(0xFFB9C4BC),
+                indicatorColor = Color(0xFF1D2B1F)
+            )
+            NavigationBar(containerColor = NavBg) {
+                NavigationBarItem(active == 0, { active = 0 }, icon = { Icon(Icons.Default.Dashboard, null) }, label = { Text("الرئيسية") }, colors = navColors)
+                NavigationBarItem(active == 1, { active = 1 }, icon = { Icon(Icons.Default.FolderOpen, null) }, label = { Text("فحص APK") }, colors = navColors)
+                NavigationBarItem(active == 2, { active = 2 }, icon = { Icon(Icons.Default.Public, null) }, label = { Text("Web/API") }, colors = navColors)
+                NavigationBarItem(active == 3, { active = 3 }, icon = { Icon(Icons.Default.BugReport, null) }, label = { Text("Frida") }, colors = navColors)
+                NavigationBarItem(active == 4, { active = 4 }, icon = { Icon(Icons.Default.Chat, null) }, label = { Text("Matheux") }, colors = navColors)
+                NavigationBarItem(active == 5, { active = 5 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("الإعدادات") }, colors = navColors)
             }
         }) { pad ->
             when (active) {
@@ -289,8 +296,20 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
             } finally { busy = false; progress = null }
         }
     }
+    var targetError by remember { mutableStateOf<String?>(null) }
+    var loadingTargets by remember { mutableStateOf(true) }
+    val apkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val result = withContext(Dispatchers.IO) { engine.targetFromApk(uri) }
+            result.onSuccess { selected = it; targets = listOf(it) + targets; output = "تم اختيار هدف من ملف: ${it.label} (${it.packageName})" }
+                .onFailure { output = it.message ?: "تعذر قراءة APK المختار" }
+        }
+    }
     LaunchedEffect(query) {
-        targets = withContext(Dispatchers.IO) { runCatching { engine.searchTargets(query) }.getOrDefault(emptyList()) }
+        loadingTargets = true
+        val result = withContext(Dispatchers.IO) { runCatching { engine.searchTargetsResult(query) }.getOrNull() }
+        if (result != null) { targets = result.targets; targetError = result.error }
+        loadingTargets = false
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
@@ -316,6 +335,12 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
         Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("اختيار التطبيق المستهدف (${targets.size})", color = Silver, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) }, modifier = Modifier.weight(1f)) { Text("اختيار APK من ملفاتي") }
+                    OutlinedButton(onClick = { scope.launch { loadingTargets = true; val r = withContext(Dispatchers.IO) { engine.loadTargets(true) }; targets = r.targets; targetError = r.error; loadingTargets = false } }, modifier = Modifier.weight(1f)) { Text("تحديث المثبتة") }
+                }
+                if (loadingTargets) Text("جارٍ تعداد التطبيقات المثبتة…", color = Muted, fontSize = 11.sp)
+                targetError?.let { Text("⚠ $it", color = Color(0xFFFFA0A0), fontSize = 11.sp) }
                 OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("بحث بالاسم أو الحزمة") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 targets.take(30).forEach { target ->
                     TargetRow(target, selected?.packageName == target.packageName) {
@@ -328,7 +353,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                         }
                     }
                 }
-                if (targets.isEmpty()) Text("لا تطبيقات مطابقة أو لم يكتمل التعداد بعد.", color = Muted, fontSize = 11.sp)
+                if (targets.isEmpty() && !loadingTargets) Text("لا تطبيقات مطابقة. جرّب تحديث المثبتة أو اختيار APK من ملفاتك.", color = Muted, fontSize = 11.sp)
             }
         }
     }
@@ -372,12 +397,12 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                 Text("Gadget الرسمي", color = Silver, fontWeight = FontWeight.Bold)
                 Text("التنزيل مباشر من أصل Frida الرسمي المثبّت للإصدار 16.7.19 دون الاعتماد على API البيانات الوصفية؛ يتحقق Matheus من الحجم وXZ وELF قبل التثبيت. عند الفشل تظهر رسالة الشبكة الفعلية في الحالة والتشخيص.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !busy && !status.loaded, onClick = {
+                    if (status.needsDownload) Button(enabled = !busy && !status.loaded, onClick = {
                         scope.launch {
                             busy = true
                             try {
                                 downloadProgress = null
-                                val result = withContext(Dispatchers.IO) { engine.downloadLocalGadget { progress -> downloadProgress = progress } }
+                                val result = withContext(Dispatchers.IO) { engine.ensureGadgetReady { progress -> downloadProgress = progress } }
                                 result.onSuccess { output = it.message; status = it; events = engine.localGadgetEvents() }
                                     .onFailure { output = it.message ?: "تعذر تنزيل Gadget الرسمي" }
                             } finally {
@@ -385,7 +410,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                                 downloadProgress = null
                             }
                         }
-                    }, modifier = Modifier.weight(1f)) { Text(if (busy) "جارٍ التنزيل…" else "تنزيل والتحقق") }
+                    }, modifier = Modifier.weight(1f)) { Text(if (busy) "جارٍ التجهيز…" else "تجهيز Gadget") }
                     if (busy && downloadProgress != null) {
                         OutlinedButton(onClick = { engine.cancelLocalGadgetDownload() }, modifier = Modifier.weight(1f)) { Text("إلغاء") }
                     }
@@ -419,13 +444,15 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                             .onFailure { output = it.message ?: "تعذر حفظ السكربت" }
                     }, modifier = Modifier.weight(1f)) { Text("حفظ") }
                     Button(enabled = !busy && scriptName.isNotBlank() && script.isNotBlank() && script.length <= 80_000, onClick = {
-                        scope.launch {
-                            busy = true
-                            val result = withContext(Dispatchers.IO) { engine.startLocalGadget(scriptName, script) }
-                            result.onSuccess { output = it.message; status = it; events = engine.localGadgetEvents() }
-                                .onFailure { output = it.message ?: "تعذر بدء Gadget الداخلي" }
-                            busy = false
-                        }
+                        busy = true
+                        output = "جارٍ تحميل Gadget وتشغيل السكربت دون تجميد الواجهة…"
+                        engine.startLocalGadgetAsync(scriptName, script,
+                            onProgress = { progress -> scope.launch { output = progress.message } },
+                            onComplete = { result -> scope.launch {
+                                result.onSuccess { output = it.message; status = it; events = withContext(Dispatchers.IO) { engine.localGadgetEvents() } }
+                                    .onFailure { output = it.message ?: "تعذر بدء Gadget الداخلي" }
+                                busy = false
+                            } })
                     }, modifier = Modifier.weight(1f)) { Text(if (busy) "جارٍ التحميل…" else "تحميل Gadget وتشغيل") }
                 }
                 OutlinedButton(enabled = !busy && status.loaded, onClick = {

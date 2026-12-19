@@ -16,11 +16,44 @@ import java.util.Base64
 
 /** Provider metadata is intentionally separate from credentials; no key is bundled in the APK. */
 enum class AiProvider(val title: String, val baseUrl: String, val defaultModel: String, val nativeGemini: Boolean = false) {
-    GEMINI("Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash", true),
+    GEMINI("Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-3.5-flash-lite", true),
     GROQ("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
     NVIDIA_NIM("NVIDIA NIM", "https://integrate.api.nvidia.com/v1", "meta/llama-3.3-70b-instruct"),
     OPENROUTER("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
     SAMBANOVA("SambaNova", "https://api.sambanova.ai/v1", "gpt-oss-120b")
+}
+
+/** نماذج بديلة تُجرَّب تلقائياً عند 404 (نموذج غير متاح لحساب المستخدم). */
+val AiProvider.fallbackModels: List<String> get() = when (this) {
+    AiProvider.GEMINI -> listOf("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.0-flash")
+    AiProvider.GROQ -> listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant")
+    AiProvider.NVIDIA_NIM -> listOf("meta/llama-3.3-70b-instruct", "meta/llama-3.1-8b-instruct")
+    AiProvider.OPENROUTER -> listOf("openai/gpt-4o-mini", "meta-llama/llama-3.3-70b-instruct")
+    AiProvider.SAMBANOVA -> listOf("gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct")
+}
+
+/** استبدال النماذج المعروفة بأنها لم تعد متاحة، وتطبيع بادئة models/. */
+object AiModelResolver {
+    private val deprecated = mapOf(
+        AiProvider.GEMINI to setOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash", "gemini-1.5-pro", "gemini-pro")
+    )
+    fun resolve(provider: AiProvider, saved: String?): String {
+        val clean = saved?.trim()?.removePrefix("models/")?.takeIf(String::isNotBlank) ?: return provider.defaultModel
+        return if (clean.lowercase() in deprecated[provider].orEmpty()) provider.defaultModel else clean
+    }
+    /** ترتيب المحاولة: النموذج المحلول ثم البدائل دون تكرار. */
+    fun attemptOrder(provider: AiProvider, saved: String?): List<String> =
+        (listOf(resolve(provider, saved)) + provider.fallbackModels).distinct()
+}
+
+/** رسالة عربية قصيرة بدل JSON الخام من المزود. */
+fun arabicProviderError(provider: AiProvider, code: Int): String = when (code) {
+    400 -> "طلب غير صالح إلى ${provider.title} (400)؛ تحقق من النموذج المختار في الإعدادات."
+    401, 403 -> "مفتاح ${provider.title} مرفوض ($code)؛ تحقق من المفتاح المحفوظ في الإعدادات."
+    404 -> "النموذج غير متاح لدى ${provider.title} (404)؛ جرّبت البدائل المتاحة ولم تنجح، غيّر النموذج من الإعدادات."
+    429 -> "تجاوزت حد طلبات ${provider.title} (429)؛ انتظر قليلاً ثم أعد المحاولة."
+    in 500..599 -> "خادم ${provider.title} غير متاح مؤقتاً ($code)؛ أعد المحاولة لاحقاً."
+    else -> "تعذّر الاتصال بـ${provider.title} (HTTP $code)."
 }
 
 data class ProviderConfig(val provider: AiProvider, val model: String, val keyId: String = "default", val enabled: Boolean = true)
@@ -84,28 +117,33 @@ class AiProviderClient(private val vault: ApiKeyVault) {
         val key = vault.get(config.provider, config.keyId) ?: return ProviderConnection(false, "لم يُحفظ مفتاح لهذا المزود")
         val url = if (config.provider.nativeGemini) "${config.provider.baseUrl}/models?key=${enc(key)}" else "${config.provider.baseUrl}/models"
         val response = request("GET", url, key, null)
-        if (response.code !in 200..299) ProviderConnection(false, "HTTP ${response.code}: ${safeError(response.body)}")
+        if (response.code !in 200..299) ProviderConnection(false, arabicProviderError(config.provider, response.code))
         else ProviderConnection(true, "الاتصال ناجح؛ تم التحقق من endpoint", parseModels(response.body))
     }.getOrElse { ProviderConnection(false, "فشل الاتصال: ${it.message ?: it.javaClass.simpleName}") }
 
-    fun complete(config: ProviderConfig, system: String, user: String): Result<String> = runCatching {
+    fun complete(config: ProviderConfig, system: String, user: String, onModelUsed: (String) -> Unit = {}): Result<String> = runCatching {
         val key = vault.get(config.provider, config.keyId) ?: error("لم يُحفظ مفتاح للمزود المحدد")
-        val body = if (config.provider.nativeGemini) JSONObject().apply {
-            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
-            put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user)))))
-            put("generationConfig", JSONObject().put("temperature", 0.1).put("maxOutputTokens", 1800))
-        }.toString() else JSONObject().apply {
-            put("model", config.model); put("temperature", 0.1); put("max_tokens", 1800)
-            put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", system)).put(JSONObject().put("role", "user").put("content", user)))
-        }.toString()
-        val url = if (config.provider.nativeGemini) "${config.provider.baseUrl}/models/${config.model}:generateContent?key=${enc(key)}" else "${config.provider.baseUrl}/chat/completions"
-        val response = request("POST", url, key, body)
-        require(response.code in 200..299) { "HTTP ${response.code}: ${safeError(response.body)}" }
-        val json = JSONObject(response.body)
-        if (config.provider.nativeGemini) json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")
-            ?: error("استجابة Gemini بلا نص")
-        else json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")?.takeIf { it.isNotBlank() }
-            ?: error("استجابة المزود بلا نص")
+        var lastCode = 0
+        for (model in AiModelResolver.attemptOrder(config.provider, config.model)) {
+            val body = if (config.provider.nativeGemini) JSONObject().apply {
+                put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+                put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user)))))
+                put("generationConfig", JSONObject().put("temperature", 0.4).put("maxOutputTokens", 2400))
+            }.toString() else JSONObject().apply {
+                put("model", model); put("temperature", 0.4); put("max_tokens", 2400)
+                put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", system)).put(JSONObject().put("role", "user").put("content", user)))
+            }.toString()
+            val url = if (config.provider.nativeGemini) "${config.provider.baseUrl}/models/$model:generateContent?key=${enc(key)}" else "${config.provider.baseUrl}/chat/completions"
+            val response = request("POST", url, key, body)
+            if (response.code == 404) { lastCode = 404; continue }
+            require(response.code in 200..299) { arabicProviderError(config.provider, response.code) }
+            val json = JSONObject(response.body)
+            val text = if (config.provider.nativeGemini) json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")
+                else json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
+            if (!text.isNullOrBlank()) { onModelUsed(model); return@runCatching text }
+            error("استجابة ${config.provider.title} بلا نص")
+        }
+        error(arabicProviderError(config.provider, if (lastCode == 404) 404 else 0))
     }
 
     private data class Response(val code: Int, val body: String)
@@ -120,6 +158,5 @@ class AiProviderClient(private val vault: ApiKeyVault) {
         return try { if (body != null) connection.outputStream.use { it.write(body.toByteArray()) }; Response(connection.responseCode, (if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty().take(64_000)) } finally { connection.disconnect() }
     }
     private fun parseModels(body: String): List<String> = runCatching { val a = JSONObject(body).optJSONArray("data") ?: JSONObject(body).optJSONArray("models") ?: JSONArray(); (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("id")?.takeIf(String::isNotBlank) }.take(100) }.getOrDefault(emptyList())
-    private fun safeError(body: String) = body.replace(Regex("(?i)(key|token|authorization|secret|password)[^,}]*"), "[REDACTED]").take(500)
     private fun enc(value: String) = java.net.URLEncoder.encode(value, "UTF-8")
 }

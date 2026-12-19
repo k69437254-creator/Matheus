@@ -5,12 +5,32 @@ import android.os.Build
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** Loads a previously verified official Frida Gadget into Matheus itself; it never injects another app. */
 class LocalGadgetRuntime(context: Context) {
-    enum class State { NOT_DOWNLOADED, DOWNLOADING, DOWNLOAD_FAILED, DOWNLOADED, VALIDATING, INVALID_PACKAGE, ABI_MISMATCH, EXTRACTION_FAILED, READY, LOADING, LOADED, SCRIPT_RUNNING, SCRIPT_FAILED, STOPPING, STOPPED }
+    enum class State { NOT_DOWNLOADED, EMBEDDED_READY, DOWNLOADING, DOWNLOAD_FAILED, DOWNLOADED, VALIDATING, INVALID_PACKAGE, ABI_MISMATCH, EXTRACTION_FAILED, READY, LOADING, LOADED, SCRIPT_RUNNING, SCRIPT_FAILED, STOPPING, STOPPED }
 
-    data class Status(val abi: String?, val gadgetVersion: String, val loaded: Boolean, val message: String, val eventCount: Int, val state: State)
+    data class Status(
+        val abi: String?, val gadgetVersion: String, val loaded: Boolean, val message: String,
+        val eventCount: Int, val state: State,
+        /** True when a verified embedded/downloaded Gadget can be started without another download. */
+        val ready: Boolean = state in setOf(State.EMBEDDED_READY, State.READY, State.LOADED, State.SCRIPT_RUNNING),
+        /** True only when neither the embedded Gadget nor a verified local copy is available. */
+        val needsDownload: Boolean = !ready && state == State.NOT_DOWNLOADED,
+        /** embedded-apk, downloaded, or none. */
+        val source: String = "none"
+    )
+    enum class ProgressStage { PREPARING, VALIDATING, LOADING_NATIVE, WAITING_FOR_SCRIPT, RUNNING, STOPPING, STOPPED, FAILED, CANCELLED }
+    data class Progress(val stage: ProgressStage, val message: String, val elapsedMs: Long = 0L)
+    class Operation internal constructor(private val future: Future<*>, private val cancelFlag: AtomicBoolean) {
+        fun cancel(): Boolean { cancelFlag.set(true); return future.cancel(true) }
+        val isDone: Boolean get() = future.isDone
+        val isCancelled: Boolean get() = future.isCancelled
+    }
     data class DownloadProgress(val downloaded: Long, val total: Long)
 
     private val app = context.applicationContext
@@ -26,22 +46,31 @@ class LocalGadgetRuntime(context: Context) {
     @Volatile private var state: State = State.NOT_DOWNLOADED
     @Volatile private var downloadedVersion: String? = null
     @Volatile private var lastFailure: String? = null
+    @Volatile private var source: String = "none"
+    @Volatile private var diskReady: Boolean = false
+    private val cachedAbi: String? by lazy { runCatching { NativeGadgetBridge.nativeAbi() }.getOrNull()?.takeIf { it in SUPPORTED_ABIS } }
+    private val operationExecutor = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "matheus-frida-gadget").apply { isDaemon = true } }
 
     init {
         FridaEventStore.configure(app)
         downloadedVersion = runCatching { JSONObject(metadataFile.readText()).optString("version").takeIf { it.isNotBlank() } }.getOrNull()
         lastFailure = runCatching { failureFile.takeIf { it.isFile }?.readText(Charsets.UTF_8)?.takeIf { it.isNotBlank() } }.getOrNull()
+        source = runCatching { JSONObject(metadataFile.readText()).optString("source").ifBlank { if (libraryFile.isFile) "downloaded" else "none" } }.getOrDefault("none")
+        diskReady = hasVerifiedDiskCopy()
         state = when {
             gadgetLoaded.get() -> State.LOADED
-            libraryFile.isFile && downloadedVersion != null -> State.DOWNLOADED
+            diskReady -> State.READY
+            embeddedGadgetAvailable() -> State.EMBEDDED_READY
             lastFailure != null -> State.DOWNLOAD_FAILED
             else -> State.NOT_DOWNLOADED
         }
+        if (state == State.EMBEDDED_READY) source = "embedded-apk"
         diagnostic("runtime", "تهيئة LocalGadgetRuntime: state=$state abi=${processAbi()} version=${downloadedVersion ?: "none"}")
     }
 
     @Synchronized
     fun downloadGadget(onProgress: (DownloadProgress) -> Unit = { _ -> }): Result<Status> = runCatching {
+        if (isReady()) return@runCatching status()
         check(!gadgetLoaded.get()) { "لا يمكن استبدال Gadget بعد تحميله؛ أعد تشغيل Matheus أولاً" }
         check(state != State.DOWNLOADING && state != State.LOADING && state != State.STOPPING) { "عملية Frida أخرى قيد التنفيذ: $state" }
         val abi = processAbi() ?: run { state = State.ABI_MISMATCH; error("ABI العملية غير مدعوم: ${Build.SUPPORTED_ABIS.joinToString()}") }
@@ -58,6 +87,7 @@ class LocalGadgetRuntime(context: Context) {
         state = State.VALIDATING
         validateGadget(abi)
         state = State.READY
+        source = "downloaded"; diskReady = true
         diagnostic("download", "اكتمل التنزيل والتحقق: version=${result.asset.version} archiveDigestPublished=${result.asset.archiveSha256 != null} archiveSha256=${result.asset.archiveSha256 ?: "not-published"} extractedSha256=${result.extractedSha256}")
         status(if (result.asset.archiveSha256 != null) "تم تنزيل Gadget الرسمي والتحقق من بصمة SHA-256 وELF؛ لم يتم تحميله بعد." else "تم تنزيل Gadget من إصدار Frida الرسمي والتحقق من الحجم وELF؛ GitHub لم ينشر بصمة SHA-256 لهذا الملف.")
     }.onFailure {
@@ -77,7 +107,8 @@ class LocalGadgetRuntime(context: Context) {
      */
     @Synchronized
     fun prepareEmbeddedGadget(): Result<Status> = runCatching {
-        check(!gadgetLoaded.get()) { "Gadget محمّل بالفعل داخل Matheus" }
+        if (gadgetLoaded.get()) return@runCatching status()
+        if (diskReady && hasVerifiedDiskCopy()) { state = State.READY; return@runCatching status() }
         val abi = processAbi() ?: run { state = State.ABI_MISMATCH; error("ABI العملية غير مدعوم: ${Build.SUPPORTED_ABIS.joinToString()}") }
         val nativeDir = app.applicationInfo.nativeLibraryDir
             ?: error("مجلد المكتبات الأصلية غير متاح")
@@ -103,6 +134,7 @@ class LocalGadgetRuntime(context: Context) {
         state = State.VALIDATING
         validateGadget(abi)
         state = State.READY
+        source = "embedded-apk"; diskReady = true
         diagnostic("embedded", "تم تثبيت Gadget المدمج والتحقق من بصمته: abi=$abi sha256=$embeddedSha")
         status("Gadget المدمج في التطبيق جاهز ومتحقق من بصمته؛ لم يُحمّل بعد.")
     }.onFailure {
@@ -125,7 +157,7 @@ class LocalGadgetRuntime(context: Context) {
         val validation = scriptManager.validate(source)
         require(validation.valid) { validation.reason }
         val abi = processAbi() ?: run { state = State.ABI_MISMATCH; error("ABI العملية غير مدعوم") }
-        if (!libraryFile.isFile || downloadedVersion == null) {
+        if (!diskReady || !libraryFile.isFile || downloadedVersion == null) {
             prepareEmbeddedGadget().getOrElse { throw IllegalStateException("لا Gadget مدمج صالح ولا منزّل: ${it.message}") }
         }
         state = State.VALIDATING
@@ -181,8 +213,10 @@ class LocalGadgetRuntime(context: Context) {
             gadgetLoaded.get() -> "Frida Gadget محمّل داخل عملية Matheus فقط؛ لا يوجد حقن لتطبيقات أخرى"
             state == State.DOWNLOAD_FAILED -> "فشل تنزيل Frida Gadget: ${lastFailure ?: "لا توجد تفاصيل محفوظة؛ انسخ التشخيص"}"
             state == State.ABI_MISMATCH -> "ABI غير متوافق: ${lastFailure ?: "راجع التشخيص"}"
-            !libraryFile.isFile -> if (embeddedGadgetAvailable()) "Gadget مدمج في التطبيق وجاهز للتجهيز دون تنزيل" else "لم يتم تنزيل Gadget الرسمي بعد؛ استخدم التنزيل المباشر للإصدار المثبّت"
-            else -> "Gadget الرسمي متحقق ومحفوظ محلياً؛ لم يُحمّل بعد"
+            state == State.EMBEDDED_READY -> "Gadget المدمج جاهز ومتحقق؛ لا حاجة لأي تنزيل"
+            diskReady || state == State.READY -> "Gadget جاهز ومتحقق ومحفوظ محلياً؛ لا حاجة لأي تنزيل"
+            !libraryFile.isFile -> "لا يوجد Gadget مدمج أو محلي صالح؛ يلزم التنزيل الرسمي مرة واحدة"
+            else -> "يوجد Gadget محلي لكنه يحتاج إعادة تحقق قبل التشغيل"
         })
     }
 
@@ -205,9 +239,106 @@ class LocalGadgetRuntime(context: Context) {
         events().forEach { appendLine("${it.time}\t${it.kind}\t${it.message}") }
     }
 
-    private fun status(message: String) = Status(processAbi(), downloadedVersion ?: OfficialGadgetDownloader.SUPPORTED_GADGET_VERSION, gadgetLoaded.get(), message, events().size, state)
+    private fun status(message: String): Status {
+        val ready = isReady()
+        return Status(processAbi(), downloadedVersion ?: OfficialGadgetDownloader.SUPPORTED_GADGET_VERSION, gadgetLoaded.get(), message, events().size, state,
+            ready = ready, needsDownload = !ready && !embeddedGadgetAvailable() && !diskReady, source = source)
+    }
 
-    private fun processAbi(): String? = runCatching { NativeGadgetBridge.nativeAbi() }.getOrNull()?.takeIf { it in SUPPORTED_ABIS }
+    /** Cheap, disk-backed readiness check for UI polling; never hashes or downloads. */
+    fun isReady(): Boolean = gadgetLoaded.get() || diskReady || state == State.EMBEDDED_READY || embeddedGadgetAvailable()
+
+    fun needsDownload(): Boolean = !isReady()
+
+    /**
+     * Ensures a verified local Gadget exists. Embedded Gadget is preferred and
+     * an already-ready Gadget is returned immediately. Call from IO.
+     */
+    @Synchronized
+    fun ensureReady(onDownloadProgress: (DownloadProgress) -> Unit = { _ -> }): Result<Status> {
+        if (gadgetLoaded.get() || diskReady) { if (!gadgetLoaded.get()) state = State.READY; return Result.success(status()) }
+        if (embeddedGadgetAvailable()) return prepareEmbeddedGadget()
+        return downloadGadget(onDownloadProgress)
+    }
+
+    /** Starts on a dedicated daemon thread; callbacks may arrive off the UI thread. */
+    fun startAsync(
+        scriptName: String,
+        source: String,
+        timeoutMs: Long = 30_000L,
+        onProgress: (Progress) -> Unit = { _ -> },
+        onComplete: (Result<Status>) -> Unit = { _ -> }
+    ): Operation {
+        val cancelled = AtomicBoolean(false)
+        val startedAt = System.currentTimeMillis()
+        fun progress(stage: ProgressStage, message: String) {
+            runCatching { onProgress(Progress(stage, message, System.currentTimeMillis() - startedAt)) }
+        }
+        val future = operationExecutor.submit {
+            val result = try {
+                progress(ProgressStage.PREPARING, "تجهيز Gadget المدمج/المحلي دون تنزيل إن كان جاهزاً")
+                if (cancelled.get()) throw InterruptedException("أُلغي تشغيل Frida قبل التحميل الأصلي")
+                ensureReady().getOrThrow()
+                progress(ProgressStage.VALIDATING, "التحقق من بصمة Gadget وELF")
+                if (cancelled.get()) throw InterruptedException("أُلغي تشغيل Frida قبل التحميل الأصلي")
+                progress(ProgressStage.LOADING_NATIVE, "تحميل مكتبة Gadget الأصلية على خيط مخصص")
+                // start() itself is bounded: native load plus at most ~6s script-event wait.
+                val started = start(scriptName, source).getOrThrow()
+                if (System.currentTimeMillis() - startedAt > timeoutMs) {
+                    throw TimeoutException("تجاوز تشغيل Frida مهلة ${timeoutMs}ms؛ الحالة الحالية ${started.state}")
+                }
+                progress(if (started.state == State.SCRIPT_RUNNING) ProgressStage.RUNNING else ProgressStage.WAITING_FOR_SCRIPT, started.message)
+                Result.success(started)
+            } catch (t: Throwable) {
+                val cancelledNow = cancelled.get() || t is InterruptedException
+                if (cancelledNow) Thread.currentThread().interrupt()
+                progress(if (cancelledNow) ProgressStage.CANCELLED else ProgressStage.FAILED, t.message ?: t.javaClass.simpleName)
+                Result.failure(t)
+            }
+            runCatching { onComplete(result) }
+        }
+        return Operation(future, cancelled)
+    }
+
+    fun stopAsync(onProgress: (Progress) -> Unit = { _ -> }, onComplete: (Result<Status>) -> Unit = { _ -> }): Operation {
+        val cancelled = AtomicBoolean(false)
+        val future = operationExecutor.submit {
+            runCatching { onProgress(Progress(ProgressStage.STOPPING, "إيقاف جلسة Frida بسكربت خامل")) }
+            val result = stop()
+            runCatching { onProgress(Progress(if (result.isSuccess) ProgressStage.STOPPED else ProgressStage.FAILED, result.fold({ it.message }, { it.message ?: "فشل الإيقاف" }))) }
+            runCatching { onComplete(result) }
+        }
+        return Operation(future, cancelled)
+    }
+
+    fun restartAsync(
+        scriptName: String, source: String,
+        onProgress: (Progress) -> Unit = { _ -> },
+        onComplete: (Result<Status>) -> Unit = { _ -> }
+    ): Operation {
+        val cancelled = AtomicBoolean(false)
+        val future = operationExecutor.submit {
+            if (gadgetLoaded.get()) stop()
+            // start() replaces agent.js; Gadget on_change=reload applies the new script.
+            val result = if (cancelled.get()) Result.failure(InterruptedException("أُلغيت إعادة تشغيل Frida")) else start(scriptName, source)
+            runCatching { onProgress(Progress(if (result.isSuccess) ProgressStage.RUNNING else ProgressStage.FAILED, result.fold({ it.message }, { it.message ?: "فشلت إعادة التشغيل" }))) }
+            runCatching { onComplete(result) }
+        }
+        return Operation(future, cancelled)
+    }
+
+    private fun hasVerifiedDiskCopy(): Boolean {
+        if (!libraryFile.isFile || downloadedVersion == null || !metadataFile.isFile) return false
+        val abi = processAbi() ?: return false
+        val metadata = runCatching { JSONObject(metadataFile.readText()) }.getOrNull() ?: return false
+        if (metadata.optString("abi") != abi) return false
+        if (metadata.optString("version") != downloadedVersion) return false
+        if (metadata.optLong("extractedSize", -1L) != libraryFile.length()) return false
+        if (!metadata.optString("extractedSha256").matches(Regex("[0-9a-f]{64}"))) return false
+        return runCatching { OfficialGadgetDownloader.validateElf(libraryFile, abi); true }.getOrDefault(false)
+    }
+
+    private fun processAbi(): String? = cachedAbi
 
     private fun validateGadget(abi: String) {
         check(libraryFile.isFile && libraryFile.length() > 4) { state = State.INVALID_PACKAGE; "Gadget غير موجود؛ نزّل الأصل الرسمي أولاً" }
@@ -221,6 +352,7 @@ class LocalGadgetRuntime(context: Context) {
         check(metadata.optString("extractedSha256") == actualSha) { state = State.INVALID_PACKAGE; "SHA-256 لملف Gadget تغير؛ تم رفض التحميل" }
         OfficialGadgetDownloader.validateElf(libraryFile, abi)
         state = State.READY
+        diskReady = true
         diagnostic("validation", "تم التحقق من Gadget: abi=$abi version=$downloadedVersion sha256=$actualSha")
     }
 

@@ -1,6 +1,8 @@
 package com.matheus.app
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
@@ -15,11 +17,14 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -35,6 +40,14 @@ import com.matheus.app.crypto.CryptoLab
 import com.matheus.app.secrets.SecretDiscovery
 import com.matheus.app.webapi.HttpRequestSpec
 import com.matheus.app.webapi.HttpWorkbench
+import com.matheus.app.webapi.WebsiteInspector
+import com.matheus.app.apk.ApkEditor
+import com.matheus.app.apk.ApkEdit
+import com.matheus.app.apk.DexExplorer
+import com.matheus.app.apk.FunctionExplainer
+import com.matheus.app.crypto.FileDecryptor
+import java.io.File
+import java.util.zip.ZipFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -44,14 +57,16 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val ChatBg = Color(0xFF0B141A)
-private val ChatPanel = Color(0xFF1F2C34)
-private val BubbleMine = Color(0xFF005C4B)
-private val BubbleTheirs = Color(0xFF1F2C34)
-private val BubbleTool = Color(0xFF2A3942)
-private val ChatMuted = Color(0xFF8696A0)
-private val ChatSilver = Color(0xFFE9EDEF)
-private val ChatAccent = Color(0xFF00A884)
+private val ChatBg = Color(0xFF07120E)
+private val ChatPanel = Color(0xFF10201A)
+private val BubbleMine = Color(0xFF0B4F3A)
+private val BubbleTheirs = Color(0xFF13231D)
+private val BubbleTool = Color(0xFF0E1B16)
+private val ChatMuted = Color(0xFF9DB4A8)
+private val ChatSilver = Color(0xFFF2EFE6)
+private val ChatAccent = Color(0xFF1DBE8B)
+private val ChatGold = Color(0xFFC9A44C)
+private val ChatGoldSoft = Color(0xFF8A7134)
 
 @Composable
 fun AiProvidersDashboard(modifier: Modifier = Modifier) {
@@ -121,7 +136,7 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
 private data class CommandOutcome(val text: String, val evidenceIds: List<String> = emptyList(), val suggestions: List<String> = emptyList())
 
 /** تنفيذ حقيقي للأوامر عبر محركات التطبيق الحالية. */
-private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: FridaEngine?): CommandOutcome = when (command) {
+private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: FridaEngine?, workDir: File): CommandOutcome = when (command) {
     MatheuxCommand.Help -> CommandOutcome(MatheuxCommandParser.helpText, suggestions = listOf("افحص التطبيق", "استخرج API", "حالة فريدا"))
     is MatheuxCommand.Decode -> MatheuxTextTools.decode(command.kind, command.input)
         .fold({ CommandOutcome("نتيجة فك ${command.kind}:\n$it") }, { CommandOutcome("تعذّر الفك: ${it.message}") })
@@ -140,27 +155,20 @@ private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: F
         )
     }
     is MatheuxCommand.WebsiteScan -> {
-        val uri = runCatching { URI(command.url) }.getOrNull()
-        val host = uri?.host
-        if (uri == null || host.isNullOrBlank() || !uri.scheme.equals("https", true)) {
-            CommandOutcome("أدخل رابط HTTPS صالحاً، مثال: افحص موقع https://example.com")
-        } else {
-            HttpWorkbench().execute(HttpRequestSpec(url = command.url, allowedHost = host)).fold(
-                { exchange ->
-                    val links = MatheuxTextTools.extractApiLinks(exchange.responseBody, host)
-                    CommandOutcome(
-                        buildString {
-                            appendLine("فحص $host: HTTP ${exchange.status} خلال ${exchange.elapsedMs}ms${if (exchange.truncated) " (استجابة مقتطعة)" else ""}")
-                            appendLine("روابط API مرشحة (${links.size}):")
-                            if (links.isEmpty()) appendLine("لم تظهر روابط API في الصفحة؛ قد تُبنى ديناميكياً بجافاسكربت.")
-                            links.forEach { appendLine("• $it") }
-                        },
-                        suggestions = listOf("استخرج API", "الأدلة")
-                    )
-                },
-                { CommandOutcome("تعذّر فحص الموقع: ${it.message ?: it.javaClass.simpleName}") }
-            )
-        }
+        WebsiteInspector.inspectCached(command.url).fold(
+            { report -> CommandOutcome(report.render(), suggestions = listOf("اشرح لي", "الأدلة")) },
+            { CommandOutcome("تعذّر فحص الموقع: ${it.message ?: it.javaClass.simpleName}") }
+        )
+    }
+    is MatheuxCommand.InjectHook -> {
+        val engine = frida ?: return CommandOutcome("محرك Frida غير متاح في هذه الشاشة.")
+        runCatching {
+            val script = engine.generateHookScript(command.className, command.methodName)
+            val ready = engine.ensureGadgetReady().getOrThrow()
+            var outcome = "تم توليد Hook لـ ${command.className}.${command.methodName} وتجهيز Gadget (${ready.state}). جارٍ التشغيل داخل Matheus؛ لحقن تطبيق آخر يلزم Root وServer أو Gadget في نسخة تملكها.\n\n$script"
+            engine.startLocalGadgetAsync("agent-hook", script, onComplete = { })
+            CommandOutcome(outcome, suggestions = listOf("حالة فريدا", "اشرح لي"))
+        }.getOrElse { CommandOutcome("تعذّر تنفيذ الحقن: ${it.message}") }
     }
     else -> {
         val current = report ?: return CommandOutcome(
@@ -195,8 +203,8 @@ private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: F
             MatheuxCommand.SecretScan -> SecretDiscovery().analyze(current.apkFile).fold(
                 { secrets -> CommandOutcome(
                     buildString {
-                        appendLine("فحص الأسرار: ${secrets.candidates.size} مرشحاً في ${secrets.scannedFiles} ملفاً (القيم مخفية دائماً)")
-                        secrets.candidates.take(20).forEach { appendLine("• ${it.label} • ${it.provider} [${it.confidence}]") }
+                        appendLine("فحص الأسرار: ${secrets.candidates.size} مرشحاً في ${secrets.scannedFiles} ملفاً — القيم كاملة كما وُجدت:")
+                        secrets.candidates.take(30).forEach { appendLine(formatSecretFull(it.label, it.provider, it.classification.name, it.confidence.name, it.source, it.line, it.rawValue)) }
                     },
                     suggestions = listOf("استخرج API", "ملخص التقرير")
                 ) },
@@ -247,6 +255,44 @@ private fun executeCommand(command: MatheuxCommand, report: ApkReport?, frida: F
                     matches.map { it.evidenceId }, listOf("الأدلة", "ملخص التقرير")
                 )
             }
+            MatheuxCommand.SignApk -> {
+                val key = ApkEditor.ensureSigningKey(File(workDir, "matheus-signing.p12"), "matheus-local").getOrElse { return CommandOutcome("تعذّر تجهيز مفتاح التوقيع: ${it.message}") }
+                val out = File(workDir, current.name.substringBeforeLast('.') + "-signed.apk")
+                ApkEditor.signV1(current.apkFile, out, key).fold(
+                    { CommandOutcome("تم بناء وتوقيع APK (v1) وحفظه في ${out.absolutePath} بحجم ${out.length() / 1024} KB. ملاحظة: Android 11+ قد يشترط توقيع v2 لتثبيت targetSdk 30+.", suggestions = listOf("ملخص التقرير")) },
+                    { CommandOutcome("فشل التوقيع: ${it.message}") }
+                )
+            }
+            is MatheuxCommand.ReplaceText -> {
+                val key = ApkEditor.ensureSigningKey(File(workDir, "matheus-signing.p12"), "matheus-local").getOrElse { return CommandOutcome("تعذّر تجهيز مفتاح التوقيع: ${it.message}") }
+                val out = File(workDir, current.name.substringBeforeLast('.') + "-modified.apk")
+                ApkEditor.applyEdits(current.apkFile, out, listOf(ApkEdit.ReplaceTextAll(command.from, command.to)), key).fold(
+                    { CommandOutcome("تم استبدال «${command.from}» بـ«${command.to}» وإعادة بناء وتوقيع APK في ${out.absolutePath}.", suggestions = listOf("ملخص التقرير")) },
+                    { CommandOutcome("فشل التعديل: ${it.message}") }
+                )
+            }
+            MatheuxCommand.DecryptApk -> FileDecryptor.analyzeFile(current.apkFile).fold(
+                { CommandOutcome(it.render(), suggestions = listOf("اشرح لي", "ابحث عن الأسرار")) },
+                { CommandOutcome("فشل تحليل التشفير: ${it.message}") }
+            )
+            is MatheuxCommand.ExplainFunctions -> {
+                runCatching {
+                    val dexNames = current.dex.ifEmpty { listOf("classes.dex") }
+                    val explanations = mutableListOf<String>()
+                    ZipFile(current.apkFile).use { zip ->
+                        for (name in dexNames.take(3)) {
+                            val entry = zip.getEntry(name) ?: continue
+                            val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                            val index = DexExplorer.analyze(name, bytes).getOrThrow()
+                            val classes = index.classes.filter { command.classQuery.isBlank() || it.descriptor.contains(command.classQuery, true) }.take(5)
+                            classes.forEach { cls -> explanations += FunctionExplainer.explainClass(cls).render() }
+                            if (explanations.isNotEmpty()) break
+                        }
+                    }
+                    if (explanations.isEmpty()) CommandOutcome("لم أجد كلاسات مطابقة لـ«${command.classQuery}» في DEX.")
+                    else CommandOutcome(explanations.joinToString("\n\n"), suggestions = listOf("اشرح لي", "الأدلة"))
+                }.getOrElse { CommandOutcome("تعذّر شرح الدوال: ${it.message}") }
+            }
             else -> CommandOutcome(MatheuxCommandParser.helpText)
         }
     }
@@ -260,13 +306,15 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
     val repository = remember(context) { MatheuxConversationRepository(context) }
     val taskRepository = remember(context) { MatheuxTaskRepository(context) }
     val planner = remember { MatheuxPlanner() }
-    var conversations by remember { mutableStateOf(runCatching { repository.list() }.getOrDefault(emptyList())) }
+    var conversations by remember { mutableStateOf<List<MatheuxConversation>>(emptyList()) }
     var activeId by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var suggestions by remember { mutableStateOf(listOf("مساعدة", "افحص التطبيق", "استخرج API", "حالة فريدا")) }
+    // المزود يُختار من الإعدادات فقط؛ المحادثة تستخدم المحفوظ وتحدّثه عند كل دخول.
     var provider by remember { mutableStateOf(settings.provider()) }
+    LaunchedEffect(Unit) { provider = settings.provider() }
     var showConversations by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -274,9 +322,13 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
     LaunchedEffect(report?.projectId, report?.analysis?.session?.id) {
         runCatching {
             val project = report?.projectId; val session = report?.analysis?.session?.id
-            val existing = conversations.firstOrNull { it.projectId == project && it.sessionId == session }
-            val selected = existing ?: repository.new(project, session)
-            conversations = repository.list(); activeId = selected.id
+            val (loaded, selected) = withContext(Dispatchers.IO) {
+                val all = repository.list()
+                val existing = all.firstOrNull { it.projectId == project && it.sessionId == session }
+                val chosen = existing ?: repository.new(project, session)
+                repository.list() to chosen
+            }
+            conversations = loaded; activeId = selected.id
         }.onFailure { status = "تعذّر فتح المحادثة: ${it.message}" }
     }
     val active = conversations.firstOrNull { it.id == activeId }
@@ -300,14 +352,17 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                     messages = conversation.messages + MatheuxMessage(role = "user", text = text),
                     updatedAt = System.currentTimeMillis()
                 )
-                withContext(Dispatchers.IO) { repository.save(withUser) }
-                conversations = repository.list(); activeId = conversation.id
+                conversations = withContext(Dispatchers.IO) { repository.save(withUser); repository.list() }
+                activeId = conversation.id
 
-                val command = MatheuxCommandParser.parse(text)
+                val parsed = MatheuxCommandParser.parse(text)
+                val command = if (parsed == MatheuxCommand.ExplainLast) null else parsed
+                val explainLast = if (parsed == MatheuxCommand.ExplainLast)
+                    conversation.messages.lastOrNull { it.role == "tool" || it.role == "assistant" }?.text else null
                 val outcome: CommandOutcome
                 val role: String
                 if (command != null) {
-                    outcome = withContext(Dispatchers.IO) { runCatching { executeCommand(command, report, frida) }
+                    outcome = withContext(Dispatchers.IO) { runCatching { executeCommand(command, report, frida, context.filesDir) }
                         .getOrElse { CommandOutcome("فشل تنفيذ الأمر: ${it.message ?: it.javaClass.simpleName}") } }
                     role = "tool"
                 } else {
@@ -320,16 +375,27 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                         )
                         role = "assistant"
                     } else {
-                        val plan = report?.let { planner.plan(it.analysis, text) }
-                        val contextText = plan?.let { planner.userContext(it, text) }
-                            ?: "طلب المستخدم: $text\nلا توجد جلسة تحليل APK مفتوحة حالياً؛ أجب دون اختراع نتائج فحص."
+                        val plan = report?.let { planner.plan(it.analysis, explainLast ?: text) }
+                        val history = conversation.messages.takeLast(8).joinToString("\n") {
+                            (if (it.role == "user") "المستخدم" else if (it.role == "tool") "نتيجة أداة" else "Matheux") + ": " + it.text.take(1200)
+                        }
+                        val ask = if (explainLast != null)
+                            "اشرح لي آخر نتيجة التالية وناقشها: ماذا تعني، وما أهميتها، وما الخطوة التالية؟\n$explainLast"
+                        else text
+                        val contextText = buildString {
+                            if (history.isNotBlank()) appendLine("سجل المحادثة الأخير:\n$history\n")
+                            append(plan?.let { planner.userContext(it, ask) }
+                                ?: "طلب المستخدم: $ask\nلا توجد جلسة تحليل APK مفتوحة حالياً؛ ناقش واشرح دون اختراع نتائج فحص.")
+                        }
                         val result = withContext(Dispatchers.IO) {
                             settings.select(provider, model, keyId)
-                            AiProviderClient(vault).complete(ProviderConfig(provider, model, keyId), planner.systemPrompt(), contextText)
+                            AiProviderClient(vault).complete(ProviderConfig(provider, model, keyId), planner.systemPrompt(), contextText) { used ->
+                                if (used != model) settings.select(provider, used, keyId)
+                            }
                         }
                         outcome = result.fold(
                             { reply -> CommandOutcome(reply, plan?.evidence?.map { it.evidenceId }.orEmpty(), listOf("الأدلة", "ملخص التقرير")) },
-                            { error -> CommandOutcome("تعذّر رد ${provider.title}: ${error.message ?: "خطأ غير معروف"}\nالمفتاح ما زال محفوظاً؛ تحقق من الاتصال أو النموذج (${model}).", suggestions = listOf("مساعدة")) }
+                            { error -> CommandOutcome(error.message ?: "تعذّر رد ${provider.title}؛ المفتاح ما زال محفوظاً.", suggestions = listOf("مساعدة")) }
                         )
                         role = "assistant"
                     }
@@ -338,8 +404,8 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                     messages = withUser.messages + MatheuxMessage(role = role, text = outcome.text, evidenceIds = outcome.evidenceIds),
                     updatedAt = System.currentTimeMillis()
                 )
-                withContext(Dispatchers.IO) { repository.save(finalConversation) }
-                conversations = repository.list(); activeId = conversation.id
+                conversations = withContext(Dispatchers.IO) { repository.save(finalConversation); repository.list() }
+                activeId = conversation.id
                 if (outcome.suggestions.isNotEmpty()) suggestions = outcome.suggestions
                 task?.let { runCatching { taskRepository.update(it, "succeeded") } }
             } catch (error: CancellationException) {
@@ -353,12 +419,17 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
     }
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-        Column(modifier.fillMaxSize().background(ChatBg)) {
+        Box(modifier.fillMaxSize().background(ChatBg)) {
+        CircuitBackground(Modifier.fillMaxSize())
+        Column(Modifier.fillMaxSize()) {
             // ترويسة مثل واتساب
-            Surface(color = ChatPanel, modifier = Modifier.fillMaxWidth()) {
+            Surface(color = ChatPanel.copy(alpha = 0.92f), modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(color = ChatAccent, shape = CircleShape, modifier = Modifier.size(42.dp)) {
-                        Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.SmartToy, null, tint = Color.White) }
+                    Box {
+                        Surface(color = ChatPanel, shape = CircleShape, modifier = Modifier.size(44.dp).border(1.5.dp, ChatGold, CircleShape)) {
+                            Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.SmartToy, null, tint = ChatGold) }
+                        }
+                        Box(Modifier.size(11.dp).align(Alignment.BottomEnd).background(ChatAccent, CircleShape).border(2.dp, ChatBg, CircleShape))
                     }
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
@@ -375,8 +446,10 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                     IconButton(onClick = {
                         runCatching { val created = repository.new(report?.projectId, report?.analysis?.session?.id); conversations = repository.list(); activeId = created.id }
                             .onFailure { status = it.message ?: "تعذّر إنشاء محادثة" }
-                    }) { Icon(Icons.Default.Add, "محادثة جديدة", tint = ChatSilver) }
-                    TextButton(onClick = { showConversations = !showConversations }) { Text("المحادثات", color = ChatSilver, fontSize = 12.sp) }
+                    }, modifier = Modifier.border(1.dp, ChatGoldSoft, CircleShape)) { Icon(Icons.Default.Add, "محادثة جديدة", tint = ChatGold) }
+                    OutlinedButton(onClick = { showConversations = !showConversations },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ChatGold),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, ChatGoldSoft)) { Text("المحادثات", fontSize = 12.sp) }
                 }
             }
             if (showConversations) {
@@ -391,13 +464,6 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                             }) { Icon(Icons.Default.Delete, "حذف", tint = ChatMuted, modifier = Modifier.size(18.dp)) }
                         }
                     }
-                }
-            }
-            // مزود AI
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                AiProvider.values().forEach { p ->
-                    FilterChip(provider == p, { provider = p; settings.select(p, settings.model(p), settings.keyId(p)) },
-                        label = { Text(p.title.substringBefore(' '), fontSize = 11.sp) })
                 }
             }
             // الرسائل
@@ -440,14 +506,21 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                 Modifier.fillMaxWidth().background(ChatBg).padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                IconButton(onClick = { status = "المرفقات: اختر APK من تبويب فحص APK ثم ناقشني عنه هنا" },
+                    modifier = Modifier.size(44.dp).border(1.dp, ChatGoldSoft, CircleShape)) {
+                    Icon(Icons.Default.Add, "إضافة", tint = ChatGold)
+                }
+                Spacer(Modifier.width(6.dp))
                 OutlinedTextField(
                     value = query, onValueChange = { query = it },
                     placeholder = { Text("اكتب أمراً أو سؤالاً…", color = ChatMuted) },
+                    leadingIcon = { Icon(Icons.Default.AttachFile, null, tint = ChatMuted, modifier = Modifier.size(19.dp)) },
+                    trailingIcon = { Icon(Icons.Default.Mic, null, tint = ChatMuted, modifier = Modifier.size(19.dp)) },
                     modifier = Modifier.weight(1f), maxLines = 4,
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(26.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = ChatPanel, unfocusedContainerColor = ChatPanel,
-                        focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
+                        focusedBorderColor = ChatGold, unfocusedBorderColor = ChatGoldSoft,
                         focusedTextColor = ChatSilver, unfocusedTextColor = ChatSilver
                     )
                 )
@@ -455,9 +528,33 @@ fun MatheuxDashboard(report: ApkReport?, frida: FridaEngine? = null, onOpenDex: 
                 FloatingActionButton(
                     onClick = { send(query) },
                     containerColor = ChatAccent, contentColor = Color.White,
-                    shape = CircleShape, modifier = Modifier.size(50.dp)
+                    shape = CircleShape, modifier = Modifier.size(50.dp).border(1.5.dp, ChatGold, CircleShape)
                 ) { Icon(Icons.AutoMirrored.Filled.Send, "إرسال") }
             }
+        }
+        }
+    }
+}
+
+/** خلفية دوائر إلكترونية خفيفة مرسومة بـCanvas دون صور. */
+@Composable
+private fun CircuitBackground(modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val line = ChatGold.copy(alpha = 0.07f)
+        val node = ChatAccent.copy(alpha = 0.10f)
+        val step = 92f
+        var y = step
+        var row = 0
+        while (y < size.height) {
+            var x = if (row % 2 == 0) 30f else 76f
+            while (x < size.width) {
+                drawLine(line, Offset(x, y), Offset(x + 46f, y), strokeWidth = 1.4f)
+                drawLine(line, Offset(x + 46f, y), Offset(x + 46f, y + 34f), strokeWidth = 1.4f)
+                drawCircle(node, radius = 3.2f, center = Offset(x, y))
+                drawCircle(line, radius = 5.5f, center = Offset(x + 46f, y + 34f), style = androidx.compose.ui.graphics.drawscope.Stroke(1.2f))
+                x += step * 1.7f
+            }
+            y += step; row++
         }
     }
 }
@@ -475,9 +572,10 @@ private fun ChatBubble(message: MatheuxMessage) {
                 bottomEnd = if (mine) 2.dp else 12.dp
             ),
             modifier = Modifier.fillMaxWidth(0.86f)
+                .then(if (tool) Modifier.border(1.dp, ChatGoldSoft, RoundedCornerShape(12.dp)) else Modifier)
         ) {
             Column(Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
-                if (tool) Text("⚙ نتيجة تنفيذ", color = ChatAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                if (tool) Text("⚙ نتيجة تنفيذ", color = ChatGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 SelectionContainer { Text(message.text, color = ChatSilver, fontSize = 13.sp, lineHeight = 19.sp) }
                 if (message.evidenceIds.isNotEmpty()) Text("أدلة: ${message.evidenceIds.size}", color = ChatMuted, fontSize = 9.sp)
                 Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {

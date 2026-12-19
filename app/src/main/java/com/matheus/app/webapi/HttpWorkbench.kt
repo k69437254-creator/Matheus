@@ -181,20 +181,13 @@ class HttpWorkbench(
         private val HEADER_NAME = Regex("[!#$%&'*+.^_|~0-9A-Za-z-]+")
         private val BLOCKED_HEADERS = setOf("host", "content-length", "connection", "transfer-encoding", "proxy-authorization")
 
-        fun redactHeader(name: String, value: String): String {
-            val lower = name.lowercase(Locale.ROOT)
-            return if (Regex("(?i)(authorization|cookie|token|secret|password|api[_-]?key)").containsMatchIn(lower)) "[REDACTED]"
-            else redactSensitiveText(value)
-        }
+        /** Full value shown (user test environment); name kept for API compatibility. */
+        fun redactHeader(name: String, value: String): String = value
 
-        fun redactUrl(value: String): String = value.replace(
-            Regex("""(?i)([?&](?:access_token|refresh_token|api[_-]?key|client[_-]?secret|secret[_-]?key|private[_-]?key|token|secret|password|passwd|key)=)[^&#]*"""),
-            "$1[REDACTED]"
-        )
+        /** Full URL shown including query secrets (user test environment). */
+        fun redactUrl(value: String): String = value
 
         fun redactSensitiveText(value: String): String = value
-            .replace(Regex("""(?i)("?(?:access[_-]?token|refresh[_-]?token|api[_-]?key|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|secret)"?\s*[:=]\s*"?)[^",\s&}]+"""), "$1[REDACTED]")
-            .replace(Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*"""), "Bearer [REDACTED]")
     }
 }
 
