@@ -69,7 +69,7 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     // تبديل المزود لا يمسح شيئاً محفوظاً؛ حقل الإدخال فقط يفرغ حتى لا يُلصق مفتاح مزود في آخر.
     LaunchedEffect(selected) { model = settings.model(selected); keyId = settings.keyId(selected); key = ""; status = settings.connection(selected).orEmpty() }
-    val savedState = remember(selected, keyId, refresh) { runCatching { vault.state(selected, keyId.ifBlank { "default" }) }.getOrDefault(ApiKeyVault.KeyState.UNREADABLE) }
+    val savedState: ApiKeyVault.KeyState = remember(selected, keyId, refresh) { runCatching { vault.state(selected, keyId.ifBlank { "default" }) }.getOrDefault(ApiKeyVault.KeyState.UNREADABLE) }
     LazyColumn(modifier.fillMaxSize().background(ChatBg).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
         item { Text("MATHEUX", color = ChatMuted, fontSize = 12.sp); Text("مزودو الذكاء الاصطناعي", color = Color.White, fontSize = 24.sp) }
         item { Text("تُحفظ المفاتيح مشفّرة محلياً (Android Keystore + AES-GCM) بكتابة متزامنة على القرص، وتبقى بعد إغلاق التطبيق. لا تُكتب في السجلات ولا تظهر كاملة.", color = ChatMuted, fontSize = 12.sp) }
