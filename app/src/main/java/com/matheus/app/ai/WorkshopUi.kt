@@ -14,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,6 +60,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +73,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -313,6 +319,14 @@ fun WorkshopPanel(
     val partial = MentionParser.partialAt(draft)
     val suggestions = if (partial != null) MentionParser.suggestions(partial) else emptyList()
     val byId = remember(messages) { messages.associateBy { it.id } }
+    // «تقرير النظام» disabled by default: long system-report cards are
+    // hidden (data kept) until Aram enables them from Settings.
+    val systemReportEnabled = remember {
+        SystemReportSettings.isEnabled(context)
+    }
+    val visibleMessages = remember(messages, systemReportEnabled) {
+        messages.filter { SystemReportSettings.shouldShow(it, systemReportEnabled) }
+    }
     val keyedCount = availability.count { it.ready } // saved usable key, tested or not
 
     val listState = rememberLazyListState()
@@ -329,7 +343,7 @@ fun WorkshopPanel(
             verticalArrangement = Arrangement.spacedBy(3.dp),
             contentPadding = PaddingValues(vertical = 10.dp)
         ) {
-            if (messages.isEmpty()) item {
+            if (visibleMessages.isEmpty()) item {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Surface(
                         color = WcBubbleTool, shape = RoundedCornerShape(12.dp),
@@ -353,8 +367,8 @@ fun WorkshopPanel(
                     }
                 }
             }
-            itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
-                val previous = messages.getOrNull(index - 1)
+            itemsIndexed(visibleMessages, key = { _, message -> message.id }) { index, message ->
+                val previous = visibleMessages.getOrNull(index - 1)
                 val newDay = previous == null ||
                     dayKey(previous.createdAt) != dayKey(message.createdAt)
                 if (newDay) {
@@ -420,7 +434,7 @@ fun WorkshopPanel(
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            QuickAction("ناقشوا", Icons.Default.Forum, enabled = !busy) {
+            QuickAction("ناقشوا", Icons.Default.Forum, enabled = true) {
                 val text = draft.trim()
                 if (text.isNotEmpty()) {
                     onSend(text, replyTo?.id)
@@ -429,7 +443,7 @@ fun WorkshopPanel(
                     draft = "ناقشوا: "
                 }
             }
-            QuickAction("نفّذوا", Icons.Default.PlayArrow, enabled = !busy) {
+            QuickAction("نفّذوا", Icons.Default.PlayArrow, enabled = true) {
                 onSend("نفّذوا", null)
             }
             QuickAction("معلومات المجموعة", Icons.Default.Info, enabled = true) {
@@ -543,6 +557,7 @@ fun WorkshopPanel(
                 placeholder = {
                     Text(
                         if (listening) "أستمع… تحدث الآن"
+                        else if (busy) "تحدث الآن… ستصلهم رسالتك فوراً دون إيقاف عملهم"
                         else "رسالة إلى المجموعة… (@ لوكيل، «نفّذ» للتنفيذ)",
                         color = if (listening) WcAccent else WcMuted, fontSize = 13.sp
                     )
@@ -557,17 +572,25 @@ fun WorkshopPanel(
                     cursorColor = WcGold
                 )
             )
-            Spacer(Modifier.width(8.dp))
-            when {
-                busy -> Box(
-                    Modifier.size(48.dp)
+            // Aram can always talk while agents write: send stays, and
+            // stop is a separate smaller button that never replaces it.
+            if (busy) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier.size(36.dp)
                         .background(Color(0xFF7A1F1F), CircleShape)
                         .border(1.dp, Color(0xFFFF8A8A), CircleShape)
                         .clickable { onStop() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Stop, "إيقاف", tint = Color(0xFFFFB3B3))
+                    Icon(
+                        Icons.Default.Stop, "إيقاف الوكلاء",
+                        tint = Color(0xFFFFB3B3), modifier = Modifier.size(18.dp)
+                    )
                 }
+            }
+            Spacer(Modifier.width(8.dp))
+            when {
                 draft.isBlank() -> Box(
                     Modifier.size(48.dp)
                         .background(if (listening) Color(0xFF7A1F1F) else WcAccent, CircleShape)
@@ -695,6 +718,10 @@ private fun WorkshopMessageBubble(
                         fontSize = 10.5.sp, fontWeight = FontWeight.Bold
                     )
                     Spacer(Modifier.height(3.dp))
+                    message.imagePath?.let { path ->
+                        PlanImageInBubble(path)
+                        Spacer(Modifier.height(5.dp))
+                    }
                     SelectionContainer {
                         Text(message.text, color = WcSilver, fontSize = 12.5.sp, lineHeight = 18.sp)
                     }
@@ -740,7 +767,7 @@ private fun WorkshopMessageBubble(
                             fontSize = 12.sp, fontWeight = FontWeight.Bold
                         )
                         Spacer(Modifier.width(5.dp))
-                        Text("@${agent.handle}", color = WcMuted, fontSize = 10.sp)
+                        Text("\u200E@${agent.handle}", color = WcMuted, fontSize = 10.sp)
                         if (message.round > 0) {
                             Spacer(Modifier.width(5.dp))
                             Text("• جولة ${message.round}", color = WcMuted, fontSize = 10.sp)
@@ -773,7 +800,12 @@ private fun WorkshopMessageBubble(
                         }
                     }
                 }
+                message.imagePath?.let { path ->
+                    PlanImageInBubble(path)
+                    Spacer(Modifier.height(5.dp))
+                }
                 MessageText(message.text)
+                message.richCard?.let { card -> RichCardInBubble(card) }
                 if (message.reactions.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -784,7 +816,7 @@ private fun WorkshopMessageBubble(
                                 modifier = Modifier.border(1.dp, WcGoldSoft, CircleShape)
                             ) {
                                 Text(
-                                    "${reaction.emoji} @${who?.handle ?: reaction.agentId}",
+                                    "${reaction.emoji} \u200E@${who?.handle ?: reaction.agentId}",
                                     fontSize = 10.sp, color = WcSilver,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                 )
@@ -1064,4 +1096,185 @@ fun AgentAvatar(agent: AgentPersona, sizeDp: Int = 40) {
     // Luxurious programmatic portrait per agent (MatheuxAvatar.kt);
     // Matheux's raven image above is unchanged.
     LuxuryAgentAvatar(agent, sizeDp)
+}
+
+
+/**
+ * A real plan PNG inside the bubble: tap to open full-screen with
+ * pinch zoom. Decoded from the local file the leader generated; if the
+ * file is gone the text fallback in the message still carries the plan.
+ */
+@Composable
+private fun PlanImageInBubble(path: String) {
+    val bitmap = remember(path) {
+        runCatching {
+            android.graphics.BitmapFactory.decodeFile(path)?.asImageBitmap()
+        }.getOrNull()
+    } ?: return
+    var open by remember(path) { mutableStateOf(false) }
+    Image(
+        bitmap = bitmap,
+        contentDescription = "صورة خطة العمل — اضغط للتكبير",
+        contentScale = ContentScale.FillWidth,
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .border(1.dp, WcGoldSoft, RoundedCornerShape(10.dp))
+            .clickable { open = true }
+    )
+    if (open) {
+        Dialog(onDismissRequest = { open = false }) {
+            var scale by remember { mutableStateOf(1f) }
+            var offsetX by remember { mutableStateOf(0f) }
+            var offsetY by remember { mutableStateOf(0f) }
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.92f))
+                    .clickable { open = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = "خطة العمل مكبّرة",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = scale, scaleY = scale,
+                            translationX = offsetX, translationY = offsetY
+                        )
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                scale = (scale * zoom).coerceIn(1f, 5f)
+                                offsetX += pan.x
+                                offsetY += pan.y
+                            }
+                        }
+                )
+                IconButton(
+                    onClick = { open = false },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
+                ) {
+                    Icon(Icons.Default.Close, "إغلاق", tint = Color.White)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Rich card/tab inside a chat bubble: account-connect and browser
+ * cards open a real WebView tab inline (minimize/expand, back to chat
+ * without losing the task); other types render their real data with
+ * progress/options/links. Collapsible; one card per message.
+ */
+@Composable
+private fun RichCardInBubble(card: com.matheus.app.ai.workshop.RichCard) {
+    var expanded by remember(card.title, card.url) { mutableStateOf(false) }
+    val icon = when (card.type) {
+        com.matheus.app.ai.workshop.RichCardType.ACCOUNT_CONNECT -> "🔐"
+        com.matheus.app.ai.workshop.RichCardType.BROWSER -> "🌐"
+        com.matheus.app.ai.workshop.RichCardType.PLAN -> "🗺️"
+        com.matheus.app.ai.workshop.RichCardType.PROGRESS -> "⏳"
+        com.matheus.app.ai.workshop.RichCardType.TERMINAL -> "💻"
+        com.matheus.app.ai.workshop.RichCardType.FILE -> "📄"
+        com.matheus.app.ai.workshop.RichCardType.REPORT -> "📊"
+        com.matheus.app.ai.workshop.RichCardType.PERMISSION -> "✋"
+        com.matheus.app.ai.workshop.RichCardType.QUESTION -> "❓"
+        com.matheus.app.ai.workshop.RichCardType.LINKS -> "🔗"
+    }
+    Surface(
+        color = WcPanel, shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            .border(1.dp, WcGold, RoundedCornerShape(14.dp))
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .clickable { expanded = !expanded }
+            ) {
+                Text(icon, fontSize = 16.sp)
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    card.title, color = WcGold, fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
+                )
+                Text(if (expanded) "▾" else "▸", color = WcMuted, fontSize = 15.sp)
+            }
+            card.progressPercent?.let { percent ->
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { percent / 100f },
+                    color = WcGold, trackColor = WcBubbleTool,
+                    modifier = Modifier.fillMaxWidth().height(6.dp)
+                )
+                Text("$percent%", color = WcMuted, fontSize = 10.sp)
+            }
+            if (card.body.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                SelectionContainer {
+                    Text(
+                        card.body, color = WcSilver, fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        maxLines = if (expanded) Int.MAX_VALUE else 4,
+                        overflow = TextOverflow.Ellipsis,
+                        fontFamily = if (
+                            card.type == com.matheus.app.ai.workshop.RichCardType.TERMINAL ||
+                            card.type == com.matheus.app.ai.workshop.RichCardType.FILE
+                        ) androidx.compose.ui.text.font.FontFamily.Monospace
+                        else androidx.compose.ui.text.font.FontFamily.Default
+                    )
+                }
+            }
+            if (card.options.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                card.options.forEach { option ->
+                    Surface(
+                        color = WcBubbleTool, shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                    ) {
+                        Text(
+                            option, color = WcSilver, fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+            card.url?.let { url ->
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    url, color = WcAccent, fontSize = 10.5.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!expanded) {
+                    TextButton(onClick = { expanded = true }) {
+                        Text(
+                            if (card.type ==
+                                com.matheus.app.ai.workshop.RichCardType.ACCOUNT_CONNECT
+                            ) "فتح تبويبة توصيل الحساب" else "فتح التبويب",
+                            color = WcGold, fontSize = 12.sp
+                        )
+                    }
+                } else {
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    androidx.compose.ui.viewinterop.AndroidView(
+                        factory = {
+                            android.webkit.CookieManager.getInstance()
+                                .setAcceptCookie(true)
+                            android.webkit.WebView(context).apply {
+                                android.webkit.CookieManager.getInstance()
+                                    .setAcceptThirdPartyCookies(this, true)
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                webViewClient = android.webkit.WebViewClient()
+                                loadUrl(url)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(420.dp)
+                    )
+                    TextButton(onClick = { expanded = false }) {
+                        Text("تصغير والعودة للمحادثة", color = WcMuted, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
 }

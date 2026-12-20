@@ -100,16 +100,56 @@ object AiModelResolver {
         return clean.lowercase() in deprecated[provider].orEmpty()
     }
 
+    /**
+     * Guard/classifier/embedding/audio models are not chat models (e.g.
+     * Groq meta-llama/llama-prompt-guard-2-22m, max_tokens ≤ 512): never
+     * use one as the conversation model — resolve to the chat default.
+     */
+    fun isNonChatModel(model: String?): Boolean {
+        val clean = model?.trim()?.lowercase() ?: return false
+        return listOf(
+            "prompt-guard", "llama-guard", "safeguard", "moderation",
+            "classifier", "embedding", "rerank", "whisper", "tts",
+            "text-to-speech", "speech-to-text", "guard-"
+        ).any { it in clean }
+    }
+
+    /** Known output-token ceiling for a model, or null when unknown. */
+    fun maxOutputTokensCap(provider: AiProvider, model: String): Int? = when {
+        "prompt-guard" in model.lowercase() -> 512
+        isNonChatModel(model) -> 512
+        else -> null
+    }
+
+    fun clampMaxTokens(provider: AiProvider, model: String, requested: Int): Int {
+        val cap = maxOutputTokensCap(provider, model)
+        return if (cap != null) minOf(requested, cap) else requested
+    }
+
+    /** Parse a provider 400 like «max_tokens must be <= 512». */
+    fun tokenLimitFromError(body: String): Int? =
+        Regex(
+            "max_(?:completion_)?tokens[^0-9]{0,40}(?:<=|less than or equal to|max(?:imum)?(?: of)?)\\s*([0-9]{2,6})",
+            RegexOption.IGNORE_CASE
+        )
+            .find(body)?.groupValues?.get(1)?.toIntOrNull()
+            ?.takeIf { it in 16..1_000_000 }
+
     fun resolve(provider: AiProvider, saved: String?): String {
         val clean = saved?.trim()?.removePrefix("models/")?.takeIf(String::isNotBlank) ?: return provider.defaultModel
-        return if (clean.lowercase() in deprecated[provider].orEmpty()) provider.defaultModel else clean
+        return if (clean.lowercase() in deprecated[provider].orEmpty() ||
+            isNonChatModel(clean)
+        ) provider.defaultModel else clean
     }
 
     /** إبلاغ عربي عند ترحيل نموذج محفوظ مُوقف، أو null إن لم يحدث ترحيل. */
-    fun migrationNotice(provider: AiProvider, saved: String?): String? =
-        if (isDeprecated(provider, saved))
+    fun migrationNotice(provider: AiProvider, saved: String?): String? = when {
+        isNonChatModel(saved) ->
+            "النموذج المحفوظ «${saved!!.trim()}» نموذج حماية/تصنيف لا محادثة؛ استُبدل تلقائياً بنموذج المحادثة «${provider.defaultModel}»."
+        isDeprecated(provider, saved) ->
             "النموذج المحفوظ «${saved!!.trim()}» أوقفه ${provider.title} ولم يعد متاحاً؛ استُبدل تلقائياً بـ«${provider.defaultModel}»."
-        else null
+        else -> null
+    }
 
     /** ترتيب المحاولة: النموذج المحلول ثم البدائل دون تكرار. */
     fun attemptOrder(provider: AiProvider, saved: String?): List<String> =
@@ -502,6 +542,37 @@ class AiProviderClient(
      * output limit we ask it to continue exactly where it stopped and
      * concatenate every part in full.
      */
+    /**
+     * One bounded retry for transient failures only (timeout/network,
+     * 408/429/5xx) so a single NVIDIA timeout does not kill a task.
+     * Permanent errors (400/401/402/403/404) are never retried here;
+     * the workshop covers the agent's role and reports honestly.
+     */
+    internal fun isTransientProviderFailure(code: Int): Boolean =
+        code == 408 || code == 429 || code in 500..599
+
+    private fun executeWithTransientRetry(
+        provider: AiProvider, url: String,
+        headers: Map<String, String>, body: String
+    ): AiHttpResponse {
+        var lastError: java.io.IOException? = null
+        repeat(2) { attempt ->
+            try {
+                val response = transport.execute("POST", url, headers, body)
+                if (!isTransientProviderFailure(response.code) || attempt == 1) {
+                    return response
+                }
+            } catch (error: java.io.IOException) {
+                lastError = error
+                if (attempt == 1) {
+                    error(arabicNetworkError(provider, error.message))
+                }
+            }
+            Thread.sleep(1200L * (attempt + 1))
+        }
+        error(arabicNetworkError(provider, lastError?.message))
+    }
+
     fun completeChat(
         config: ProviderConfig, system: String, messages: List<AiChatMessage>,
         onModelUsed: (String) -> Unit = {}
@@ -516,12 +587,32 @@ class AiProviderClient(
             val combined = StringBuilder()
             var turns = messages
             var modelUnavailable = false
+            var tokenCapOverride: Int? = null
             for (round in 0 until MAX_CONTINUATION_ROUNDS) {
-                val (url, body) = buildRequest(config.provider, model, key, system, turns)
-                val response = try {
-                    transport.execute("POST", url, authHeaders(config.provider, key), body)
-                } catch (error: java.io.IOException) {
-                    error(arabicNetworkError(config.provider, error.message))
+                val (url, body) = buildRequest(
+                    config.provider, model, key, system, turns,
+                    maxTokens = tokenCapOverride ?: MAX_OUTPUT_TOKENS
+                )
+                var response = executeWithTransientRetry(
+                    config.provider, url, authHeaders(config.provider, key), body
+                )
+                // 400 because max_tokens exceeds the model limit (e.g.
+                // guard models ≤512): one safe retry with the clamped
+                // value the provider itself stated; error not hidden if
+                // the retry also fails.
+                if (response.code == 400 && tokenCapOverride == null) {
+                    val limit = AiModelResolver.tokenLimitFromError(response.body)
+                    if (limit != null) {
+                        tokenCapOverride = limit
+                        val (retryUrl, retryBody) = buildRequest(
+                            config.provider, model, key, system, turns,
+                            maxTokens = limit
+                        )
+                        response = executeWithTransientRetry(
+                            config.provider, retryUrl,
+                            authHeaders(config.provider, key), retryBody
+                        )
+                    }
                 }
                 if (response.code !in 200..299) {
                     // نموذج غير موجود/مُوقف (404/410/…) قبل أي نص: جرّب البديل التالي فعلياً.
@@ -611,7 +702,10 @@ class AiProviderClient(
             provider: AiProvider, model: String, key: String,
             system: String, messages: List<AiChatMessage>,
             maxTokens: Int = MAX_OUTPUT_TOKENS
-        ): Pair<String, String> = when (provider.protocol) {
+        ): Pair<String, String> {
+            // Never exceed a known model ceiling (guard models: 512).
+            val maxTokens = AiModelResolver.clampMaxTokens(provider, model, maxTokens)
+            return when (provider.protocol) {
             AiProtocol.GEMINI_NATIVE -> {
                 val contents = JSONArray()
                 messages.forEach { message ->
@@ -657,6 +751,7 @@ class AiProviderClient(
                     put("messages", turns)
                 }.toString()
                 "${provider.baseUrl}/chat/completions" to body
+            }
             }
         }
 

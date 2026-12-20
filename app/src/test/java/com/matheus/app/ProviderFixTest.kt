@@ -134,7 +134,7 @@ class ProviderFixTest {
             val result = AiProviderClient(ApiKeySource { _, _ -> "k12345678" }, failing)
                 .complete(ProviderConfig(AiProvider.GROQ, "openai/gpt-oss-120b"), "s", "u")
             assertTrue(result.isFailure)
-            assertEquals("لا بدائل عند $code", 1, calls)
+            assertEquals("لا بدائل عند $code", if (code == 429) 2 else 1, calls) // 429: one bounded transient retry
             assertTrue(result.exceptionOrNull()!!.message!!.contains(word))
         }
     }

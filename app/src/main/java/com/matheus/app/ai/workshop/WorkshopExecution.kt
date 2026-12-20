@@ -71,9 +71,18 @@ data class PlanStep(
     /** Real local command when the step maps to one. */
     val command: MatheuxCommand? = null,
     /** Real internet intent when the step maps to one. */
-    val internetIntent: InternetIntent? = null
+    val internetIntent: InternetIntent? = null,
+    /** Agent responsible for this step (assigned by the leader). */
+    val ownerAgentId: String? = null,
+    /** 0-based indices of steps that must finish before this one. */
+    val dependsOn: List<Int> = emptyList(),
+    /** Honest risk note for this step, shown on the plan image. */
+    val risk: String = "",
+    /** How completion of this step is verified. */
+    val verification: String = ""
 ) {
     val executable: Boolean get() = command != null || internetIntent != null
+    val owner: AgentPersona? get() = ownerAgentId?.let { WorkshopAgents.byId(it) }
 }
 
 data class WorkshopExecutionPlan(
@@ -85,9 +94,57 @@ data class WorkshopExecutionPlan(
         appendLine("خطة التنفيذ: $title")
         steps.forEachIndexed { index, step ->
             appendLine("${index + 1}. ${step.description}" +
+                (step.owner?.let { " — المسؤول: ${it.arabicName}" } ?: "") +
                 if (step.executable) " [قابلة للتنفيذ بأدوات Matheux]" else " [تحتاج تأكيد/توضيح]")
+            if (step.dependsOn.isNotEmpty()) {
+                appendLine("   يعتمد على: " + step.dependsOn.joinToString("، ") { "${it + 1}" })
+            }
+            if (step.risk.isNotBlank()) appendLine("   المخاطر: ${step.risk}")
+            if (step.verification.isNotBlank()) appendLine("   التحقق: ${step.verification}")
         }
     }.trimEnd()
+
+    /**
+     * Leader assignment: distribute steps over the ready agents (leader
+     * first), derive honest risk/verification notes from the real tool
+     * each step maps to, and mark sequential dependencies where a step
+     * explicitly builds on the previous one. Returns a new plan; the
+     * original discussion plan is untouched.
+     */
+    fun assigned(readyAgents: List<AgentPersona>): WorkshopExecutionPlan {
+        if (steps.isEmpty()) return this
+        val pool = readyAgents.ifEmpty { listOfNotNull(WorkshopAgents.byId("gemini")) }
+        val assignedSteps = steps.mapIndexed { index, step ->
+            val owner = pool[index % pool.size]
+            val sequential = index > 0 && listOf("بعد", "ثم", "بناءً", "بناء على", "نتيجة")
+                .any { step.description.contains(it) }
+            step.copy(
+                ownerAgentId = step.ownerAgentId ?: owner.id,
+                dependsOn = if (step.dependsOn.isNotEmpty()) step.dependsOn
+                    else if (sequential) listOf(index - 1) else emptyList(),
+                risk = step.risk.ifBlank {
+                    when {
+                        step.internetIntent != null ->
+                            "طلبات شبكة حقيقية بحدود معدل وحجم؛ لا تجاوز لتسجيل دخول أو CAPTCHA"
+                        step.command != null ->
+                            "تنفيذ محلي بأدوات Matheus داخل نطاق الاختبار المصرّح فقط"
+                        else -> "لا أداة حقيقية مطابقة بعد؛ تحتاج توضيحاً قبل التنفيذ"
+                    }
+                },
+                verification = step.verification.ifBlank {
+                    when {
+                        step.executable -> "مخرجات الأداة الفعلية تُعرض في تقرير التنفيذ"
+                        else -> "تأكيد آرام أو إعادة صياغة بأمر صريح"
+                    }
+                }
+            )
+        }
+        return copy(steps = assignedSteps)
+    }
+
+    /** The leader who draws/orders the plan: Matheux when ready, else first ready. */
+    fun leader(readyAgents: List<AgentPersona>): AgentPersona? =
+        readyAgents.firstOrNull { it.id == "gemini" } ?: readyAgents.firstOrNull()
 }
 
 /**
@@ -266,7 +323,10 @@ class ParallelWorkshopExecutor(
         }
         val goal = buildString {
             appendLine(plan.title)
-            plan.steps.forEach { step -> appendLine("- ${step.description}") }
+            plan.steps.forEach { step ->
+                appendLine("- ${step.description}" +
+                    (step.owner?.let { " (المسؤول: ${it.arabicName} @${it.handle})" } ?: ""))
+            }
         }.trimEnd()
         val executor = ProjectExecutor(
             context = context,

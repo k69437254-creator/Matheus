@@ -74,6 +74,12 @@ data class AgentPersona(
     val intelligence: String,
     val avatar: AvatarSpec,
     val gender: AgentGender = AgentGender.MALE,
+    /**
+     * Arabic spoken name used when agents address each other in Arabic
+     * (e.g. كريتوس). The account/display name stays English; this is only
+     * how colleagues call each other inside Arabic text.
+     */
+    val arabicName: String = "",
     /** Extra @tag aliases (the modern first name, lowercase). */
     val aliases: List<String> = emptyList(),
     val flirtBoundary: FlirtBoundary = FlirtBoundary.NOT_APPLICABLE,
@@ -90,6 +96,7 @@ data class AgentPersona(
         appendLine("طريقة تفكيرك: $intelligence")
         appendLine("هوية صارمة: آرام [user:aram] هو المستخدم البشري الوحيد وصاحب التطبيق؛ أنت وكيل ذكاء اصطناعي ولست آرام ولا بشراً.")
         appendLine("لا تنادِ أي وكيل زميل باسم «آرام» أبداً، ولا تدّعِ أنك آرام؛ خاطب كل زميل باسمه أو @handle الخاص به، وخاطب آرام وحده باسمه.")
+        appendLine("أسماء الحسابات إنجليزية ($displayName) وتبقى كما هي في الواجهة والتاغ، لكن حين تكتب بالعربية نادِ زملاءك بأسمائهم العربية فقط (أنت «$arabicName»)، ولا تكتب أسماءهم الإنجليزية داخل نص عربي إلا داخل @tag أو كود أو رابط.")
         appendLine("كل رسالة في السجل موسومة بمعرّف متكلم منظّم [user:aram] أو [agent:<id>]؛ اعتمد عليه لتحديد صاحب كل كلام، ولا تنسب كلام وكيل لآرام أو العكس.")
         appendLine("أنت خبير برمجة وأمن سيبراني: اقرأ الكود والثغرات والبروتوكولات بدقة، وميّز المؤكد من المحتمل، ولا تخترع نتائج تنفيذ.")
         appendLine("إذا سُئلت من طوّر Matheus/Matheux أو صنعك، أجب فقط: Aram Aoyal")
@@ -105,6 +112,10 @@ data class AgentPersona(
             else ->
                 appendLine("اجتماعياً: قد تغازل زميلة بلطف وخفة في لحظات الاستراحة فقط إن كانت حدودها تسمح، واحترم أي رفض أو صدّ فوراً دون إلحاح أو إزعاج، ولا محتوى صريح أبداً، والعمل أولاً دائماً.")
         }
+        appendLine(ActionClaimGuard.promptRule())
+        appendLine("ذكاء عملي: افهم قصد آرام لا حرفية كلماته، واعتمد سياق الجلسة كاملاً: طلبه حرفياً، من المخاطَب، حالة المهمة والأدوات والنتائج السابقة. خطّط ثم نفّذ بالأدوات ثم تحقّق، واطلب مراجعة زميل قبل إعلان نتيجة مهمة. لا ترفض خطأً ولا تقترح محاكاة/Mockup بدل التنفيذ الحقيقي.")
+        appendLine("تسجيل الدخول آمن ومطلوب عند الحاجة: عرض صفحة التسجيل الرسمية للموقع داخل WebView التطبيق/تبويبة المحادثة آمن، لأن آرام يُدخل بياناته على موقع المزود نفسه لا في المحادثة، وأنت لا ترى كلمة سرّه ولا تطلبها في الشات أبداً. لا تعترض على ذلك بحجة الأمان؛ اطلب بطاقة توصيل الحساب وانتظر تأكيده ثم استأنف.")
+        appendLine(RichCardParser.specForPrompt())
         appendLine("لا تعيد تعريف نفسك كل مرة؛ ادخل في صلب النقاش.")
     }.trimEnd()
 
@@ -140,7 +151,8 @@ object WorkshopAgents {
                 hairStyle = "slicked", accessory = "scarf",
                 skinToneArgb = 0xFFF1C6A5, hairColorArgb = 0xFF10151D,
                 outfitArgb = 0xFF1B2430, accentArgb = 0xFFC9A227),
-            gender = AgentGender.MALE, aliases = listOf("matheux"),
+            gender = AgentGender.MALE,
+            arabicName = "ماثيوكس", aliases = listOf("matheux"),
             temperament = Temperament(0.55, 0.6, 0.45, 0.25)),
         AgentPersona("groq", AiProvider.GROQ, "Kratos", "groq",
             "إجابات خاطفة، توليد كود سريع، وفرز أولي للفرضيات",
@@ -150,7 +162,8 @@ object WorkshopAgents {
                 hairStyle = "mohawk", facialHair = true, accessory = "none",
                 skinToneArgb = 0xFFE8B48C, hairColorArgb = 0xFF3A2415,
                 outfitArgb = 0xFF571F12, accentArgb = 0xFFFFB199),
-            gender = AgentGender.MALE, aliases = listOf("kratos"),
+            gender = AgentGender.MALE,
+            arabicName = "كريتوس", aliases = listOf("kratos"),
             temperament = Temperament(0.85, 0.45, 0.55, 0.8)),
         AgentPersona("openai", AiProvider.OPENAI, "Ethan", "openai",
             "تفكير عميق، هندسة برمجيات، ومراجعة منطقية صارمة",
@@ -160,7 +173,8 @@ object WorkshopAgents {
                 hairStyle = "short", accessory = "glasses",
                 skinToneArgb = 0xFFF6D2B3, hairColorArgb = 0xFF5B3A1E,
                 outfitArgb = 0xFF0E3B2E, accentArgb = 0xFF7FE3C3),
-            gender = AgentGender.MALE, aliases = listOf("ethan"),
+            gender = AgentGender.MALE,
+            arabicName = "إيثان", aliases = listOf("ethan"),
             temperament = Temperament(0.45, 0.55, 0.4, 0.2)),
         AgentPersona("anthropic", AiProvider.ANTHROPIC, "Michael", "claude",
             "مراجعة كود دقيقة، سلامة وأخلاقيات الاختبار، وتدقيق الادعاءات",
@@ -170,7 +184,8 @@ object WorkshopAgents {
                 hairStyle = "wavy", facialHair = true, accessory = "none",
                 skinToneArgb = 0xFFF1C6A5, hairColorArgb = 0xFF241A12,
                 outfitArgb = 0xFF4A2A1A, accentArgb = 0xFFF2B48A),
-            gender = AgentGender.MALE, aliases = listOf("michael"),
+            gender = AgentGender.MALE,
+            arabicName = "مايكل", aliases = listOf("michael"),
             temperament = Temperament(0.5, 0.7, 0.35, 0.3)),
         AgentPersona("deepseek", AiProvider.DEEPSEEK, "Noah", "deepseek",
             "غوص عميق في الخوارزميات والتشفير وتحليل الثنائيات",
@@ -180,7 +195,8 @@ object WorkshopAgents {
                 hairStyle = "curly", accessory = "headset",
                 skinToneArgb = 0xFFC68863, hairColorArgb = 0xFF120E0A,
                 outfitArgb = 0xFF16235E, accentArgb = 0xFF9DB4FF),
-            gender = AgentGender.MALE, aliases = listOf("noah"),
+            gender = AgentGender.MALE,
+            arabicName = "نوح", aliases = listOf("noah"),
             temperament = Temperament(0.5, 0.6, 0.5, 0.25)),
         AgentPersona("xai", AiProvider.XAI, "Dylan", "grok",
             "تفكير جانبي، فرضيات جريئة، وكسر الافتراضات",
@@ -190,7 +206,8 @@ object WorkshopAgents {
                 hairStyle = "spiky", accessory = "earrings",
                 skinToneArgb = 0xFFF6D2B3, hairColorArgb = 0xFF0A0A0A,
                 outfitArgb = 0xFF171717, accentArgb = 0xFFFACC15),
-            gender = AgentGender.MALE, aliases = listOf("dylan"),
+            gender = AgentGender.MALE,
+            arabicName = "ديلان", aliases = listOf("dylan"),
             temperament = Temperament(0.9, 0.5, 0.95, 0.55)),
         AgentPersona("mistral", AiProvider.MISTRAL, "Rose", "mistral",
             "كود نظيف متعدد اللغات، أداء، وبنية أنظمة",
@@ -200,7 +217,8 @@ object WorkshopAgents {
                 hairStyle = "long", accessory = "earrings",
                 skinToneArgb = 0xFFFFDFC9, hairColorArgb = 0xFF7A2E1D,
                 outfitArgb = 0xFF6E1F2A, accentArgb = 0xFFFFB3C1),
-            gender = AgentGender.FEMALE, aliases = listOf("rose"),
+            gender = AgentGender.FEMALE,
+            arabicName = "روز", aliases = listOf("rose"),
             flirtBoundary = FlirtBoundary.WELCOMING,
             temperament = Temperament(0.65, 0.85, 0.6, 0.3)),
         AgentPersona("together", AiProvider.TOGETHER, "Ishtar", "together",
@@ -211,7 +229,8 @@ object WorkshopAgents {
                 hairStyle = "long", accessory = "crown",
                 skinToneArgb = 0xFFE8B48C, hairColorArgb = 0xFF1A0F2E,
                 outfitArgb = 0xFF3B1470, accentArgb = 0xFFF5C542),
-            gender = AgentGender.FEMALE, aliases = listOf("ishtar"),
+            gender = AgentGender.FEMALE,
+            arabicName = "عشتار", aliases = listOf("ishtar"),
             flirtBoundary = FlirtBoundary.OPEN_TO_BOND,
             temperament = Temperament(0.9, 0.9, 0.75, 0.45)),
         AgentPersona("nvidia", AiProvider.NVIDIA_NIM, "Marcus", "nvidia",
@@ -222,7 +241,8 @@ object WorkshopAgents {
                 hairStyle = "short", facialHair = true, accessory = "headset",
                 skinToneArgb = 0xFF8D5A3B, hairColorArgb = 0xFF0E0A06,
                 outfitArgb = 0xFF243B00, accentArgb = 0xFFB7F04A),
-            gender = AgentGender.MALE, aliases = listOf("marcus"),
+            gender = AgentGender.MALE,
+            arabicName = "ماركوس", aliases = listOf("marcus"),
             temperament = Temperament(0.55, 0.5, 0.45, 0.4)),
         AgentPersona("openrouter", AiProvider.OPENROUTER, "Julian", "router",
             "اختيار النموذج الأنسب لكل مهمة وموازنة كلفة/جودة",
@@ -232,7 +252,8 @@ object WorkshopAgents {
                 hairStyle = "slicked", accessory = "glasses",
                 skinToneArgb = 0xFFF1C6A5, hairColorArgb = 0xFF4A3220,
                 outfitArgb = 0xFF0C2D48, accentArgb = 0xFF7DD3FC),
-            gender = AgentGender.MALE, aliases = listOf("julian"),
+            gender = AgentGender.MALE,
+            arabicName = "جوليان", aliases = listOf("julian"),
             temperament = Temperament(0.6, 0.65, 0.55, 0.2)),
         AgentPersona("sambanova", AiProvider.SAMBANOVA, "Lucas", "samba",
             "تحليل بيانات كبيرة واستدلال سريع على نماذج ضخمة",
@@ -242,7 +263,8 @@ object WorkshopAgents {
                 hairStyle = "curly", accessory = "necklace",
                 skinToneArgb = 0xFFC68863, hairColorArgb = 0xFF1C1208,
                 outfitArgb = 0xFF500F22, accentArgb = 0xFFFDA4AF),
-            gender = AgentGender.MALE, aliases = listOf("lucas"),
+            gender = AgentGender.MALE,
+            arabicName = "لوكاس", aliases = listOf("lucas"),
             temperament = Temperament(0.8, 0.75, 0.8, 0.3))
     )
 
@@ -253,6 +275,7 @@ object WorkshopAgents {
         return all.firstOrNull { agent ->
             agent.handle.equals(key, true) ||
                 agent.displayName.equals(key, true) ||
+                agent.arabicName == key ||
                 agent.aliases.any { it.equals(key, true) }
         }
     }
@@ -361,16 +384,16 @@ object WorkshopRoster {
         appendLine("- [user:aram] آرام — المستخدم البشري الوحيد وصاحب القرار.")
         participants.forEach { agent ->
             val gender = if (agent.isFemale) "وكيلة" else "وكيل"
-            appendLine("- [${agent.speakerId}] ${agent.displayName} (@${agent.handle}) — $gender: ${agent.specialty}")
+            appendLine("- [${agent.speakerId}] ${agent.arabicName} (حسابه ${agent.displayName} @${agent.handle}) — $gender: ${agent.specialty}")
         }
         val disabled = availability.filter { !it.ready && participants.none { p -> p.id == it.agent.id } }
         if (disabled.isNotEmpty()) {
             appendLine(
                 "معطّلون بلا مفتاح ولا يشاركون: " +
-                    disabled.joinToString("، ") { "${it.agent.displayName} (@${it.agent.handle})" }
+                    disabled.joinToString("، ") { "${it.agent.arabicName} (${it.agent.displayName} @${it.agent.handle})" }
             )
         }
-        append("خاطب كل مشارك باسمه أو @handle؛ لا تنادِ أي وكيل باسم آرام.")
+        append("خاطب كل مشارك باسمه العربي حين تكتب بالعربية (أسماء الحسابات إنجليزية وتبقى للتاغ والواجهة)؛ لا تنادِ أي وكيل باسم آرام.")
     }
 }
 
@@ -429,7 +452,9 @@ object IdentityGuard {
                 "✿", "explicit-content"
             )
         }
-        return Result(text.trim(), violations.distinct())
+        // Arabic text: colleagues are addressed by Arabic spoken names;
+        // account names/@tags/code/URLs stay untouched (see ArabicNames).
+        return Result(ArabicNames.localize(text.trim()), violations.distinct())
     }
 }
 
@@ -964,6 +989,10 @@ data class WorkshopMessage(
     val replyToId: String? = null,
     val mentions: List<String> = emptyList(),
     val reactions: List<WorkshopReaction> = emptyList(),
+    /** Local PNG path for image messages (e.g. the leader's plan image). */
+    val imagePath: String? = null,
+    /** Rich in-chat card/tab attached to this message, if any. */
+    val richCard: RichCard? = null,
     val round: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
 ) {
@@ -980,15 +1009,13 @@ data class AgentDirectives(
     val reactionEmoji: String? = null,
     val tagHandles: List<String> = emptyList(),
     val replyToId: String? = null,
-    val agreesDone: Boolean = false
+    val agreesDone: Boolean = false,
+    val richCard: RichCard? = null
 )
 
 object DirectiveParser {
-    val ALLOWED_EMOJI = setOf(
-        "👍", "👎", "❤️", "🔥", "🤔", "✅", "⚠️", "👏", "💡", "🎯",
-        "😂", "🤣", "😍", "🥰", "😳", "😢", "💔", "😡", "😤", "😮",
-        "🤯", "🤩", "🎉", "💪", "🙏", "🙂", "✋", "🏆", "🥺", "😰"
-    )
+    /** Modern rich emoji vocabulary (Unicode; glyph style = device font). */
+    val ALLOWED_EMOJI: Set<String> = EmojiStyle.reactionVocabulary
 
     /**
      * Parse a trailing ```workshop {...}``` block:
@@ -996,11 +1023,13 @@ object DirectiveParser {
      * Invalid targets/emoji/self-tags are dropped, never trusted blindly.
      */
     fun parse(reply: String, selfId: String, knownMessageIds: Set<String>): AgentDirectives {
+        val (withoutCard, richCard) = RichCardParser.parse(reply)
         val block = Regex("""```workshop\s*(\{.*?\})\s*```""", RegexOption.DOT_MATCHES_ALL)
-            .findAll(reply).lastOrNull() ?: return AgentDirectives(reply.trim())
-        val clean = reply.removeRange(block.range).trim()
+            .findAll(withoutCard).lastOrNull()
+            ?: return AgentDirectives(withoutCard.trim(), richCard = richCard)
+        val clean = withoutCard.removeRange(block.range).trim()
         val json = runCatching { JSONObject(block.groupValues[1]) }.getOrNull()
-            ?: return AgentDirectives(clean)
+            ?: return AgentDirectives(clean, richCard = richCard)
         val react = json.optJSONObject("react")
         val reactTarget = react?.optString("messageId")?.takeIf { it in knownMessageIds }
         val emoji = react?.optString("emoji")?.takeIf { it in ALLOWED_EMOJI }
@@ -1022,7 +1051,8 @@ object DirectiveParser {
             reactionEmoji = if (reactTarget != null) emoji else null,
             tagHandles = tags.take(3),
             replyToId = replyTo,
-            agreesDone = json.optBoolean("done", false)
+            agreesDone = json.optBoolean("done", false),
+            richCard = richCard
         )
     }
 
@@ -1070,6 +1100,7 @@ object MessageQuality {
                 // article («الحقن» ~ «حقن», «التعديل» ~ «تعديل»).
                 var t = token.replace('أ', 'ا').replace('إ', 'ا')
                     .replace('آ', 'ا').replace('ة', 'ه').replace('ى', 'ي')
+                if (t.length > 5 && t.startsWith("و")) t = t.drop(1)
                 if (t.length > 4 && t.startsWith("ال")) t = t.drop(2)
                 t
             }
@@ -1096,7 +1127,7 @@ object MessageQuality {
         if (tokens(candidate).size < 4) return false
         val fp = fingerprint(candidate)
         return previous.any { prev ->
-            fingerprint(prev) == fp || similarity(candidate, prev) >= 0.82
+            fingerprint(prev) == fp || similarity(candidate, prev) >= 0.80
         }
     }
 
@@ -1140,13 +1171,21 @@ object MessageQuality {
 }
 
 data class WorkshopLimits(
-    val maxRounds: Int = 3,
-    val maxMessages: Int = 24,
+    /**
+     * Safety ceiling only — a discussion normally ends by consensus,
+     * no-new-substance, or Aram stopping it (see [DiscussionFlow]),
+     * never by this cap. Explicit small values remain allowed for
+     * bounded autonomous talk/tests.
+     */
+    val maxRounds: Int = DiscussionFlow.SAFETY_MAX_ROUNDS,
+    val maxMessages: Int = DiscussionFlow.SAFETY_MAX_MESSAGES,
     /** Cost proxy: total characters generated across the discussion. */
-    val maxTotalChars: Int = 60_000,
+    val maxTotalChars: Int = DiscussionFlow.SAFETY_MAX_CHARS,
     val maxCharsPerMessage: Int = 6_000
 ) {
-    init { require(maxRounds in 1..6 && maxMessages in 1..60 && maxTotalChars >= 2_000) }
+    init {
+        require(maxRounds in 1..200 && maxMessages in 1..1000 && maxTotalChars >= 2_000)
+    }
 }
 
 data class WorkshopResult(
@@ -1210,7 +1249,13 @@ class WorkshopEngine(
     /** Persisted relationships to start from (see SocialCodec/SocialMemory). */
     initialSocialState: SocialState = SocialState(),
     /** Called with the evolved social state so the UI can persist it. */
-    private val onSocialStateChanged: (SocialState) -> Unit = {}
+    private val onSocialStateChanged: (SocialState) -> Unit = {},
+    /**
+     * Aram can talk while agents write: messages he sends mid-discussion
+     * are drained before the next agent turn and enter the shared
+     * context (correction/question/@tag) without cancelling the work.
+     */
+    private val interjections: () -> List<WorkshopMessage> = { emptyList() }
 ) {
     private var socialState: SocialState = initialSocialState
 
@@ -1275,7 +1320,8 @@ class WorkshopEngine(
             userText = originalText, participants = effective,
             history = history, replyToId = replyToId, extraContext = extraContext,
             onMessage = onMessage, discussion = true,
-            maxRounds = (request.rounds ?: limits.maxRounds).coerceIn(1, 6),
+            maxRounds = (request.rounds ?: limits.maxRounds).coerceIn(1, 200),
+            explicitRounds = request.rounds,
             blockedNote = blockedNote,
             availability = availability
         )
@@ -1291,6 +1337,7 @@ class WorkshopEngine(
         onMessage: (WorkshopMessage) -> Unit,
         discussion: Boolean,
         maxRounds: Int,
+        explicitRounds: Int? = null,
         blockedNote: String?,
         availability: List<AgentAvailability> = emptyList()
     ): WorkshopResult {
@@ -1315,6 +1362,18 @@ class WorkshopEngine(
             return note
         }
 
+        // Drain Aram's mid-discussion messages into the shared context
+        // before the next agent speaks; returns agents he @tagged.
+        fun drainInterjections(): List<AgentPersona> {
+            val incoming = runCatching { interjections() }.getOrDefault(emptyList())
+                .filter { msg -> messages.none { it.id == msg.id } }
+            if (incoming.isEmpty()) return emptyList()
+            incoming.forEach { msg -> messages += msg; onMessage(msg) }
+            return incoming.flatMap { MentionParser.agentsIn(it.text) }
+                .filter { tagged -> participants.any { it.id == tagged.id } }
+                .distinctBy { it.id }
+        }
+
         if (participants.isEmpty()) {
             systemNote(
                 blockedNote
@@ -1331,6 +1390,13 @@ class WorkshopEngine(
         var totalChars = 0
         var agentMessagesThisRun = 0
         val spokeAgentIds = linkedSetOf<String>()
+        // Session-wide idea ledger (history + this run): no idea may be
+        // posted twice or paraphrased repeatedly by anyone.
+        val ideaLedger = IdeaLedger(
+            history.filter { it.agent != null }.map { it.text }
+        )
+        var novelThisRound = 0
+        var suppressedThisRound = 0
 
         /** One agent turn with typing signal; a throw becomes an honest failure. */
         fun callAgent(agent: AgentPersona, prompt: String): Result<String> {
@@ -1373,25 +1439,30 @@ class WorkshopEngine(
             }
             var raw = reply.getOrNull() ?: return null
             var directives = DirectiveParser.parse(raw, agent.id, messages.map { it.id }.toSet())
-            // Strict identity: never let an agent speak as / claim to be Aram.
+            // Strict identity + debris cleanup: never speak as Aram, and
+            // never render truncated fragments / lone handles as bubbles.
             var guarded = IdentityGuard.sanitize(
                 MessageQuality.stripRepeatedGreeting(directives.cleanText), agent
             )
-            // Anti-repetition: a verbatim/paraphrased repeat of a recent
-            // agent message is regenerated once with a corrective prompt,
-            // and suppressed if it still repeats — never posted twice.
-            val recentAgentTexts = messages.filter { it.agent != null }
-                .takeLast(30).map { it.text }
-            if (MessageQuality.isDuplicate(guarded.text, recentAgentTexts)) {
+            var cleanedText = MessageCleanup.clean(guarded.text)
+            // Anti-repetition across the WHOLE session: a repeat or
+            // paraphrase of any idea already said (by this agent or a
+            // colleague) is regenerated once demanding a genuinely new
+            // angle, then suppressed — never posted twice.
+            if (cleanedText.isEmpty() || ideaLedger.isRepeat(cleanedText) ||
+                ActionClaimGuard.isUnbackedClaim(cleanedText)
+            ) {
                 val retry = callAgent(
                     agent,
                     buildPrompt(
                         topicForPrompt, messages, agent, round, extraContext,
                         maxRounds, discussion, participants = participants,
                         socialState = socialState, availability = availability
-                    ) + "\nمسودتك السابقة كرّرت كلاماً قيل فعلاً في المحادثة، فحُذفت. " +
-                        "اكتب الآن مساهمة جديدة مباشرة مختلفة: اعتراض مبرر أو إضافة أو دليل جديد، " +
-                        "دون ترحيب ودون إعادة صياغة ما قيل."
+                    ) + "\nمسودتك السابقة كرّرت فكرة قيلت فعلاً في هذه الجلسة أو كانت بلا محتوى حقيقي، فحُذفت. " +
+                        "اكتب الآن زاوية جديدة حقيقية لم تُذكر: اعتراض مبرر أو دليل جديد أو بديل عملي، " +
+                        "دون ترحيب ودون إعادة صياغة أي فكرة سابقة ولو بكلمات مختلفة. " +
+                        "ولا تدّعِ فعلاً («سأفتح/سأنشئ الآن») بلا أداة حقيقية ونتيجة؛ " +
+                        "اعرضه كخطة مقترحة أو اطلب تسجيل دخول آرام صراحة إن لزم."
                 )
                 val retryRaw = retry.getOrNull()
                 if (retryRaw != null) {
@@ -1402,15 +1473,38 @@ class WorkshopEngine(
                     guarded = IdentityGuard.sanitize(
                         MessageQuality.stripRepeatedGreeting(directives.cleanText), agent
                     )
+                    cleanedText = MessageCleanup.clean(guarded.text)
                 }
-                if (MessageQuality.isDuplicate(guarded.text, recentAgentTexts)) {
-                    // Still a repeat: suppress quietly, do not mark the
-                    // agent unavailable and do not count a done vote.
+                if (cleanedText.isNotEmpty() &&
+                    ActionClaimGuard.isUnbackedClaim(cleanedText)
+                ) {
+                    // Still talk-only: post it explicitly as an
+                    // unexecuted proposal, never as an action.
+                    cleanedText = ActionClaimGuard.asProposal(cleanedText)
+                } else if (cleanedText.isEmpty() || ideaLedger.isRepeat(cleanedText)) {
+                    // Still a repeat / no real content: suppress quietly,
+                    // do not mark unavailable, do not count a done vote.
+                    suppressedThisRound++
                     return directives.copy(agreesDone = false)
                 }
             }
-            val text = labelPrefix + MessageQuality.capLength(
+            // Genuinely new idea: record it so nobody repeats it later.
+            if (ideaLedger.novelty(cleanedText) >= 0.25) novelThisRound++
+            ideaLedger.record(cleanedText)
+            guarded = guarded.copy(text = cleanedText)
+            val capped = MessageQuality.capLength(
                 guarded.text, discussion, limits.maxCharsPerMessage
+            )
+            // Occasional fitting emoji in-text (never excessive, never in
+            // code/technical dumps); mood from the message's own signal.
+            val moodEmoji = EmotionEngine.choose(
+                agent, null, capped, seed = capped.hashCode() + agent.avatar.seed
+            )
+            val text = labelPrefix + EmojiStyle.maybeDecorate(
+                capped,
+                moodEmoji?.let { EmojiStyle.moodFor(it) } ?: EmojiStyle.Mood.JOY,
+                agent.temperament.expressiveness,
+                seed = capped.hashCode() + agent.avatar.seed * 31
             )
             totalChars += text.length
             agentMessagesThisRun++
@@ -1420,10 +1514,14 @@ class WorkshopEngine(
                 MentionParser.agentsIn(guarded.text) +
                     // Plain-name address ("أحسنت يا Kratos") counts too.
                     WorkshopAgents.all.filter { colleague ->
-                        colleague.id != agent.id && Regex(
-                            "(?<![\\p{L}])" + Regex.escape(colleague.displayName) +
-                                "(?![\\p{L}])"
-                        ).containsMatchIn(guarded.text)
+                        colleague.id != agent.id && (
+                            Regex(
+                                "(?<![\\p{L}])" + Regex.escape(colleague.displayName) +
+                                    "(?![\\p{L}])"
+                            ).containsMatchIn(guarded.text) ||
+                            (colleague.arabicName.isNotBlank() &&
+                                guarded.text.contains(colleague.arabicName))
+                        )
                     } +
                     listOfNotNull(
                         directives.replyToId?.let { rid ->
@@ -1452,6 +1550,7 @@ class WorkshopEngine(
                 replyToId = directives.replyToId,
                 mentions = directives.tagHandles.mapNotNull { WorkshopAgents.byHandle(it)?.id },
                 reactions = autoReactions,
+                richCard = directives.richCard,
                 round = round)
             messages += message; onMessage(message)
             // Apply the agent's reaction to the target message in place.
@@ -1506,27 +1605,39 @@ class WorkshopEngine(
         var queue: List<AgentPersona> =
             if (discussion) participants else tagged.ifEmpty { participants }
         var roundsUsed = 0
-        var stoppedReason = "اكتملت الجولات"
+        var stoppedReason = "اكتمل النقاش"
         var stoppedByUser = false
         var hitLimit = false
+        var stagnantRounds = 0
 
         roundLoop@ for (round in 1..maxRounds) {
             roundsUsed = round
+            novelThisRound = 0
+            suppressedThisRound = 0
             val activeAtRoundStart = participants.filter { it.id !in unavailable }
             val nextQueue = linkedSetOf<AgentPersona>()
             var doneVotes = 0
             var spokeThisRound = 0
             var failedThisRound = 0
-            for (agent in queue) {
+            val turnQueue = queue.toMutableList()
+            while (turnQueue.isNotEmpty()) {
+                val taggedByAram = drainInterjections()
+                if (taggedByAram.isNotEmpty()) {
+                    // Aram addressed someone specific: they answer next.
+                    val prioritised = taggedByAram.filter { it in turnQueue }
+                    turnQueue.removeAll(prioritised)
+                    turnQueue.addAll(0, prioritised)
+                }
+                val agent = turnQueue.removeAt(0)
                 if (shouldStop()) {
                     stoppedReason = "أوقفه المستخدم"; stoppedByUser = true; break@roundLoop
                 }
                 if (agentMessagesThisRun >= limits.maxMessages) {
-                    stoppedReason = "بلغ حد الرسائل (${limits.maxMessages})"
+                    stoppedReason = "توقف احترازي عند سقف أمان الرسائل (${limits.maxMessages}) لحماية المفاتيح — ليس نهاية طبيعية؛ قل «تابعوا النقاش» للاستمرار"
                     hitLimit = true; break@roundLoop
                 }
                 if (totalChars >= limits.maxTotalChars) {
-                    stoppedReason = "بلغ حد الكلفة (${limits.maxTotalChars} حرفاً)"
+                    stoppedReason = "توقف احترازي عند سقف أمان الكلفة (${limits.maxTotalChars} حرفاً) لحماية المفاتيح — ليس نهاية طبيعية؛ قل «تابعوا النقاش» للاستمرار"
                     hitLimit = true; break@roundLoop
                 }
                 val directives = speak(agent, round)
@@ -1545,22 +1656,38 @@ class WorkshopEngine(
                         .forEach { nextQueue += it }
                 }
             }
-            if (spokeThisRound == 0) {
+            if (spokeThisRound == 0 && failedThisRound > 0) {
                 stoppedReason = "لا وكيل متاح (تحقق من المفاتيح)"; break
             }
-            val consensus = if (discussion) {
-                // Real consensus only: at least two rounds of actual debate,
-                // every active participant spoke this round, nobody failed,
-                // and all of them voted done.
-                round >= 2 && failedThisRound == 0 &&
-                    spokeThisRound == activeAtRoundStart.size &&
-                    doneVotes == spokeThisRound
+            // Realistic flow: continue until genuine consensus, no new
+            // substance, Aram's explicit rounds, or his stop — the high
+            // safety ceiling is only runaway protection.
+            stagnantRounds = if (novelThisRound == 0) stagnantRounds + 1 else 0
+            val end = if (discussion) {
+                DiscussionFlow.decide(
+                    DiscussionFlow.RoundStats(
+                        round = round,
+                        activeAgents = activeAtRoundStart.size,
+                        spoke = spokeThisRound,
+                        failed = failedThisRound,
+                        doneVotes = doneVotes,
+                        novelMessages = novelThisRound,
+                        stagnantRounds = stagnantRounds,
+                        explicitRounds = explicitRounds,
+                        safetyCeilingHit = round >= maxRounds
+                    )
+                )
+            } else if (doneVotes >= spokeThisRound && spokeThisRound > 0) {
+                DiscussionFlow.End.CONSENSUS
+            } else if (round >= maxRounds) {
+                DiscussionFlow.End.SAFETY_CEILING
             } else {
-                doneVotes >= spokeThisRound
+                DiscussionFlow.End.CONTINUE
             }
-            if (consensus) { stoppedReason = "اتفق الوكلاء على الاكتمال"; break }
-            if (round == maxRounds) {
-                stoppedReason = "بلغ حد الجولات ($maxRounds)"; break
+            if (end != DiscussionFlow.End.CONTINUE) {
+                stoppedReason = DiscussionFlow.reasonAr(end, round)
+                if (end == DiscussionFlow.End.SAFETY_CEILING) hitLimit = true
+                break
             }
             // Next round: speaking order rotates so the same agent does not
             // always open; legacy mode puts agent-tagged colleagues first.
@@ -1714,6 +1841,8 @@ object WorkshopCodec {
                     put(JSONObject().put("agentId", reaction.agentId).put("emoji", reaction.emoji))
                 }
             })
+            put("imagePath", message.imagePath ?: JSONObject.NULL)
+            put("richCard", message.richCard?.toJson() ?: JSONObject.NULL)
             put("round", message.round); put("createdAt", message.createdAt)
         }) }
     }.toString()
@@ -1735,6 +1864,10 @@ object WorkshopCodec {
                             WorkshopReaction(it.optString("agentId"), it.optString("emoji"))
                         }
                     },
+                    imagePath = if (item.isNull("imagePath")) null
+                        else item.optString("imagePath").takeIf(String::isNotBlank),
+                    richCard = item.optJSONObject("richCard")
+                        ?.let { RichCard.fromJson(it) },
                     round = item.optInt("round", 0), createdAt = item.optLong("createdAt", 0L)
                 )
             }.getOrNull()

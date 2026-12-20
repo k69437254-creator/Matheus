@@ -46,6 +46,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -74,6 +75,7 @@ import com.matheus.app.ai.MatheuxSettingsStore
 import com.matheus.app.ai.MatheuxTask
 import com.matheus.app.ai.MatheuxTaskRepository
 import com.matheus.app.ai.AgentAvatar
+import com.matheus.app.ai.SystemReportSettings
 import com.matheus.app.ai.WorkshopGroupAvatar
 import com.matheus.app.ai.WorkshopGroupInfo
 import com.matheus.app.ai.WorkshopPanel
@@ -96,6 +98,10 @@ import com.matheus.app.ai.workshop.WorkshopExecutionPlan
 import com.matheus.app.ai.workshop.WorkshopLimits
 import com.matheus.app.ai.workshop.WorkshopAgents
 import com.matheus.app.ai.workshop.WorkshopMessage
+import com.matheus.app.ai.workshop.LoginRequest
+import com.matheus.app.ai.workshop.LoginRequestDetector
+import com.matheus.app.ai.workshop.PlanImageModel
+import com.matheus.app.ai.workshop.PlanImageRenderer
 import com.matheus.app.ai.workshop.WorkshopPlanExecutor
 import com.matheus.app.ai.workshop.WorkshopRepository
 import com.matheus.app.ai.workshop.WorkshopPromptEnrichment
@@ -146,6 +152,16 @@ fun WorkshopScreen(
     val taskRepository = remember(context) { MatheuxTaskRepository(context) }
     val scope = rememberCoroutineScope()
     val stopFlag = remember { AtomicBoolean(false) }
+    // Aram's mid-work messages: shown immediately, drained by the
+    // discussion engine before the next agent turn (never lost, work
+    // not cancelled unless he explicitly stops it).
+    val interjectionQueue = remember {
+        java.util.concurrent.ConcurrentLinkedQueue<WorkshopMessage>()
+    }
+    // One live in-chat login card at a time (never stacked).
+    var loginRequest by remember { mutableStateOf<LoginRequest?>(null) }
+    var loginMinimized by remember { mutableStateOf(false) }
+    var loginWebViewOpen by remember { mutableStateOf(false) }
 
     var availability by remember { mutableStateOf<List<AgentAvailability>>(emptyList()) }
     var messages by remember { mutableStateOf<List<WorkshopMessage>>(emptyList()) }
@@ -231,7 +247,11 @@ fun WorkshopScreen(
         }
     }
 
-    fun executePlan(plan: WorkshopExecutionPlan, baseMessages: List<WorkshopMessage>) {
+    fun executePlan(rawPlan: WorkshopExecutionPlan, baseMessages: List<WorkshopMessage>) {
+        // The leader assigns owners, draws the real plan image into the
+        // chat, orders execution, and only then work actually starts.
+        val plan = rawPlan.assigned(readyAgents)
+        val leader = plan.leader(readyAgents)
         if (plan.steps.isEmpty()) {
             appendSystem(
                 "لا خطة قابلة للتنفيذ بعد؛ ناقش الموضوع مع الوكلاء أولاً أو اكتب «نفّذ:» متبوعة بخطوات صريحة سطراً لكل خطوة.",
@@ -239,6 +259,28 @@ fun WorkshopScreen(
             )
             return
         }
+        // Leader's plan image message (real PNG from the executed plan
+        // data, with the same content as text fallback).
+        val planModel = PlanImageModel.from(plan, leader, "بدأ التنفيذ الآن")
+        val planImage = runCatching {
+            PlanImageRenderer.savePng(context, planModel).absolutePath
+        }.getOrNull()
+        val leaderOrder = buildString {
+            appendLine(planModel.renderText())
+            appendLine()
+            append(
+                if (leader != null)
+                    "أنا ${leader.arabicName}، قائد هذه المهمة. اتفقنا على الخطة أعلاه؛ " +
+                        "كل وكيل ينفّذ خطوته المسندة إليه الآن، ونراجع النتائج معاً."
+                else "اتفقنا على الخطة أعلاه؛ يبدأ التنفيذ الآن بأدوات Matheus الحقيقية."
+            )
+        }
+        val withPlan = baseMessages + WorkshopMessage(
+            authorId = leader?.id ?: "system",
+            text = leaderOrder,
+            imagePath = planImage
+        )
+        persist(withPlan)
         busy = true
         stopFlag.set(false)
         AutonomyStore(context).setSensitiveTaskActive(true)
@@ -295,7 +337,34 @@ fun WorkshopScreen(
                 { execution ->
                     pinnedTask = execution.task
                     status = "انتهى التنفيذ: ${execution.succeeded}/${execution.results.size} خطوات نجحت"
-                    appendSystem(execution.render(), baseMessages)
+                    // Regenerate the plan image with the final status so
+                    // the chat never shows a stale «started» plan.
+                    val doneModel = PlanImageModel.from(
+                        plan, leader,
+                        "انتهى التنفيذ: ${execution.succeeded}/${execution.results.size} خطوات نجحت"
+                    )
+                    val doneImage = runCatching {
+                        PlanImageRenderer.savePng(context, doneModel).absolutePath
+                    }.getOrNull()
+                    val withDone = if (doneImage != null) {
+                        withPlan + WorkshopMessage(
+                            authorId = leader?.id ?: "system",
+                            text = doneModel.renderText(),
+                            imagePath = doneImage
+                        )
+                    } else withPlan
+                    if (SystemReportSettings.isEnabled(context)) {
+                        appendSystem(execution.render(), withDone)
+                    } else {
+                        // System report disabled (default): no long report
+                        // is generated; a short outcome line only. Enable
+                        // «تقرير النظام» from Settings for full reports.
+                        appendSystem(
+                            "انتهى التنفيذ: ${execution.succeeded}/${execution.results.size} خطوات نجحت. " +
+                                "(تقرير النظام معطّل؛ فعّله من الإعدادات لعرض التقارير الكاملة)",
+                            withDone
+                        )
+                    }
                     AssistantNotifications.notifyAssistantMessage(
                         context, "ورشة الوكلاء — تقرير التنفيذ",
                         "${execution.succeeded}/${execution.results.size} خطوات نجحت"
@@ -308,7 +377,7 @@ fun WorkshopScreen(
                 },
                 { error ->
                     status = "تعذّر تنفيذ الخطة: ${error.message ?: error.javaClass.simpleName}"
-                    appendSystem("تعذّر تنفيذ الخطة: ${error.message ?: error.javaClass.simpleName}", baseMessages)
+                    appendSystem("تعذّر تنفيذ الخطة: ${error.message ?: error.javaClass.simpleName}", withPlan)
                     maybeAutonomous(
                         AutonomyTrigger.TASK_FAILED,
                         "تشخيص فشل تنفيذ الخطة: ${error.message ?: error.javaClass.simpleName}"
@@ -320,7 +389,25 @@ fun WorkshopScreen(
 
     fun onSend(text: String, replyToId: String?) {
         AutonomyStore(context).markUserActivity()
-        if (busy) return
+        // Task needs Aram's account on a site: show the login card in
+        // chat (one at a time) while agents keep working on the rest.
+        LoginRequestDetector.detect(text)?.let { request ->
+            if (loginRequest?.site?.nameEn != request.site.nameEn) {
+                loginRequest = request
+                loginMinimized = false
+            }
+        }
+        if (busy) {
+            // Talk while they write: show it now, hand it to the engine
+            // for the next step, keep their work running.
+            val interjection = WorkshopMessage(
+                authorId = "user", text = text, replyToId = replyToId
+            )
+            interjectionQueue.add(interjection)
+            persist(messages + interjection)
+            status = "وصلت رسالتك إلى الوكلاء وستدخل سياقهم في الخطوة التالية دون إيقاف عملهم"
+            return
+        }
         // «نفّذ» turns the discussion (or dictated lines) into a real plan.
         if (WorkshopOrderDetector.isExecutionOrder(text)) {
             val userMessage = WorkshopMessage(authorId = "user", text = text, replyToId = replyToId)
@@ -365,12 +452,15 @@ fun WorkshopScreen(
             val result = withContext(Dispatchers.IO) {
                 val engine = WorkshopEngine(
                     ProviderWorkshopRunner(AiProviderClient(vault), settings, context = context),
-                    WorkshopLimits(maxRounds = 3),
+                    WorkshopLimits(), // realistic flow: consensus / no-new-substance / Aram stops; high safety ceiling only
                     shouldStop = { stopFlag.get() },
                     promptEnricher = WorkshopPromptEnrichment.enricher(context),
                     onTyping = { agent -> typingAgent = agent },
                     initialSocialState = SocialMemory.load(context),
-                    onSocialStateChanged = { state -> SocialMemory.save(context, state) }
+                    onSocialStateChanged = { state -> SocialMemory.save(context, state) },
+                    interjections = {
+                        generateSequence { interjectionQueue.poll() }.toList()
+                    }
                 )
                 runCatching {
                     engine.discuss(
@@ -399,6 +489,19 @@ fun WorkshopScreen(
                     AssistantNotifications.notifyAssistantMessage(
                         context, "ورشة الوكلاء", "انتهى النقاش: ${discussion.stoppedReason}"
                     )
+                    val leftover = generateSequence { interjectionQueue.poll() }.toList()
+                    if (leftover.isNotEmpty()) {
+                        // Sent while the last round was closing: answer
+                        // them now rather than dropping them (remove the
+                        // already-shown copies first to avoid duplicates).
+                        messages = messages.filterNot { m ->
+                            leftover.any { it.id == m.id }
+                        }
+                        onSend(
+                            leftover.joinToString("\n") { it.text },
+                            leftover.firstOrNull()?.replyToId
+                        )
+                    }
                 },
                 { error ->
                     status = "تعذّر النقاش: ${error.message ?: error.javaClass.simpleName}"
@@ -634,6 +737,38 @@ fun WorkshopScreen(
 
             // Messages + composer, with the single agent-status notice
             // floating over the top of the conversation.
+        loginRequest?.let { request ->
+            LoginRequestCard(
+                request = request,
+                minimized = loginMinimized,
+                onToggleMinimize = { loginMinimized = !loginMinimized },
+                onLogin = { loginWebViewOpen = true },
+                onDone = {
+                    val resume = LoginRequestDetector.resumeMessage(request)
+                    loginRequest = null
+                    loginWebViewOpen = false
+                    onSend(resume, null)
+                },
+                onDismiss = {
+                    loginRequest = null
+                    loginWebViewOpen = false
+                }
+            )
+        }
+        if (loginWebViewOpen) {
+            loginRequest?.let { request ->
+                LoginWebViewDialog(
+                    request = request,
+                    onClose = { loginWebViewOpen = false },
+                    onDone = {
+                        val resume = LoginRequestDetector.resumeMessage(request)
+                        loginRequest = null
+                        loginWebViewOpen = false
+                        onSend(resume, null)
+                    }
+                )
+            }
+        }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 WorkshopPanel(
                     availability = availability,
@@ -1032,6 +1167,145 @@ private fun SingleStatusNotice(
                     )
                     Spacer(Modifier.width(5.dp))
                     Text("فتح كمبيوتره الحي", color = WsGold, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+// ═════════════════════════════════════════════════════════════════════
+//  بطاقة تسجيل دخول حية داخل المحادثة (واحدة فقط، قابلة للتصغير)
+// ═════════════════════════════════════════════════════════════════════
+
+/**
+ * In-chat login card: when a task needs آرام's account on a site, this
+ * single card appears in the conversation (not a system report) with
+ * the site name and why, a «تسجيل الدخول» button opening the official
+ * page in the app WebView, cancel/later, minimize, and — after آرام
+ * logs in himself — «سجّلت، أكملوا المهمة» which resumes the agents
+ * from where they stopped. No passwords are stored by the app and no
+ * CAPTCHA/verification is bypassed.
+ */
+@Composable
+private fun LoginRequestCard(
+    request: LoginRequest,
+    minimized: Boolean,
+    onToggleMinimize: () -> Unit,
+    onLogin: () -> Unit,
+    onDone: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        color = WsPanel,
+        shape = RoundedCornerShape(16.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, WsGold),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("🔐", fontSize = 17.sp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "تسجيل الدخول مطلوب: ${request.site.nameAr} (${request.site.nameEn})",
+                    color = WsGold, fontSize = 14.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onToggleMinimize, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        if (minimized) Icons.Default.KeyboardArrowUp
+                        else Icons.Default.KeyboardArrowDown,
+                        if (minimized) "توسيع" else "تصغير",
+                        tint = WsMuted, modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+            if (!minimized) {
+                Text(request.reasonAr, color = WsSilver, fontSize = 12.sp)
+                Text(
+                    "تسجّل بنفسك في الصفحة الرسمية؛ التطبيق لا يحفظ كلمة سرك ولا يتجاوز أي تحقق.",
+                    color = WsMuted, fontSize = 11.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onLogin,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = WsGold, contentColor = Color(0xFF1A1405)
+                        )
+                    ) { Text("تسجيل الدخول", fontSize = 13.sp) }
+                    OutlinedButton(onClick = onDone) {
+                        Text("سجّلت، أكملوا المهمة", fontSize = 12.sp, color = WsSilver)
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("لاحقاً", fontSize = 12.sp, color = WsMuted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Official site page in the app WebView for آرام to log in himself. */
+@Composable
+private fun LoginWebViewDialog(
+    request: LoginRequest,
+    onClose: () -> Unit,
+    onDone: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(color = WsPanel, modifier = Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "🔐 ${request.site.nameAr} (${request.site.nameEn}) — سجّل دخولك بنفسك",
+                        color = WsGold, fontSize = 14.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            Icons.Default.Close, "إغلاق",
+                            tint = WsMuted, modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                androidx.compose.ui.viewinterop.AndroidView(
+                    factory = {
+                        android.webkit.CookieManager.getInstance()
+                            .setAcceptCookie(true)
+                        android.webkit.WebView(context).apply {
+                            android.webkit.CookieManager.getInstance()
+                                .setAcceptThirdPartyCookies(this, true)
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            webViewClient = android.webkit.WebViewClient()
+                            loadUrl(request.site.loginUrl)
+                        }
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onDone,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = WsGold, contentColor = Color(0xFF1A1405)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("سجّلت دخولي — أكملوا المهمة") }
+                    OutlinedButton(onClick = onClose) {
+                        Text("لاحقاً", color = WsSilver)
+                    }
                 }
             }
         }

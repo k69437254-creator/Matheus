@@ -26,22 +26,16 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * WhatsApp-style swipe-to-reply wrapper, shared by chat surfaces.
+ * Swipe-to-reply wrapper, shared by chat surfaces.
  *
- * Dragging the content horizontally (either direction, so it feels
- * natural in RTL and LTR alike) reveals a reply badge behind it;
- * releasing past the threshold fires [onReply] and the content springs
- * back. Vertical scrolling of a surrounding LazyColumn is untouched:
- * the horizontal drag detector only claims clearly-horizontal moves.
- *
- * Adoption note for the assistant chat (MatheuxUi.kt, owned by another
- * worker): wrap each ChatBubble row in SwipeToReplyBox(onReply = { … })
- * and render the quoted message above the composer — no other change
- * is needed; the workshop chat already uses it this way.
+ * Aram's rule: swipe LEFT only (never right). Dragging the content to
+ * the left reveals a reply badge on the right edge; releasing past the
+ * threshold fires [onReply], releasing below it cancels and the content
+ * springs back. Rightward drags are ignored entirely. Vertical
+ * scrolling of a surrounding LazyColumn is untouched.
  */
 @Composable
 fun SwipeToReplyBox(
@@ -55,16 +49,13 @@ fun SwipeToReplyBox(
     val density = LocalDensity.current
     val thresholdPx = with(density) { 56.dp.toPx() }
     val maxPx = with(density) { 76.dp.toPx() }
-    val progress = (abs(offsetX.value) / thresholdPx).coerceIn(0f, 1f)
+    val progress = (-offsetX.value / thresholdPx).coerceIn(0f, 1f)
 
     Box(modifier) {
-        if (offsetX.value != 0f) {
+        if (offsetX.value < 0f) {
             Box(
                 Modifier
-                    .align(
-                        if (offsetX.value > 0f) Alignment.CenterStart
-                        else Alignment.CenterEnd
-                    )
+                    .align(Alignment.CenterEnd)
                     .padding(horizontal = 6.dp)
                     .size(30.dp)
                     .scale(0.6f + 0.4f * progress)
@@ -86,7 +77,9 @@ fun SwipeToReplyBox(
                     if (!enabled) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragEnd = {
-                            val triggered = abs(offsetX.value) >= thresholdPx
+                            // Left swipe only: trigger past threshold,
+                            // otherwise cancel (spring back, no reply).
+                            val triggered = offsetX.value <= -thresholdPx
                             scope.launch {
                                 offsetX.animateTo(0f, tween(180))
                                 if (triggered) onReply()
@@ -97,8 +90,10 @@ fun SwipeToReplyBox(
                         }
                     ) { change, dragAmount ->
                         change.consume()
+                        // Left only: rightward movement never moves the
+                        // bubble (clamped at 0), left is capped at maxPx.
                         val target = (offsetX.value + dragAmount)
-                            .coerceIn(-maxPx, maxPx)
+                            .coerceIn(-maxPx, 0f)
                         scope.launch { offsetX.snapTo(target) }
                     }
                 }
@@ -106,4 +101,18 @@ fun SwipeToReplyBox(
             content()
         }
     }
+}
+
+/** Pure left-only swipe logic (unit-testable without Compose). */
+object SwipeReplyLogic {
+    /** Clamp a drag offset: left up to [maxPx], right never moves. */
+    fun clampOffset(current: Float, dragAmount: Float, maxPx: Float): Float =
+        (current + dragAmount).coerceIn(-maxPx, 0f)
+
+    /** Reply fires only when released at/past the left threshold. */
+    fun triggered(offsetX: Float, thresholdPx: Float): Boolean =
+        offsetX <= -thresholdPx
+
+    fun progress(offsetX: Float, thresholdPx: Float): Float =
+        if (thresholdPx <= 0f) 0f else (-offsetX / thresholdPx).coerceIn(0f, 1f)
 }

@@ -761,7 +761,9 @@ fun AgentComputerScreen(
     val rawPending by ComputerBridge.pendingRaw().collectAsState()
     val activities = remember(rawEvents) { rawEvents.map { ComputerBridge.toUi(it) } }
     val pending = remember(rawPending) { rawPending.map { ComputerBridge.toUi(it) } }
-    var tab by remember(agentId) { mutableStateOf(ComputerTab.TERMINAL) }
+    // On entry Aram sees the live display first: what the agent is doing
+    // right now (web page / terminal / file), then the other tabs.
+    var tab by remember(agentId) { mutableStateOf(ComputerTab.DESKTOP) }
     var browserUrl by remember(agentId) { mutableStateOf<String?>(null) }
     val keyReady = remember(agentId) { ComputerBridge.keyReady(context, agentId) }
     var notice by remember(agentId) { mutableStateOf("") }
@@ -803,7 +805,8 @@ fun AgentComputerScreen(
                 Spacer(Modifier.width(6.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "كمبيوتر ${agent?.displayName ?: agentId}",
+                        "كمبيوتر ${agent?.arabicName?.ifBlank { agent.displayName } ?: agentId}" +
+                            (agent?.let { " (${it.displayName})" } ?: ""),
                         color = AcSilver, fontSize = 19.sp, fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -910,6 +913,7 @@ fun AgentComputerScreen(
                     ComputerTab.DESKTOP -> DesktopTab(
                         computer = computer,
                         agentId = agentId,
+                        rawEvents = rawEvents.filter { it.agentId == agentId },
                         activities = myActivities,
                         pending = myPending,
                         keyReady = keyReady,
@@ -948,6 +952,7 @@ fun AgentComputerScreen(
 private fun DesktopTab(
     computer: AgentComputer,
     agentId: String,
+    rawEvents: List<ComputerEvent> = emptyList(),
     activities: List<AgentActivityUi>,
     pending: List<PendingUi>,
     keyReady: Boolean?,
@@ -1016,6 +1021,15 @@ private fun DesktopTab(
         Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Live display: the real place the agent is working right now.
+        item {
+            LiveDisplayWindow(
+                agentId = agentId,
+                rawEvents = rawEvents,
+                runningCommand = runningCommand,
+                onOpenUrl = onOpenUrl
+            )
+        }
         // Status window
         item {
             GoldCard(borderColor = if (runningCommand != null) AcAccent else AcGoldSoft) {
@@ -1325,6 +1339,171 @@ private fun DesktopTab(
             }
         }
     }
+}
+
+
+/**
+ * Live display window: a real screen of where the agent is working right
+ * now, driven only by real activity events — the current web page in a
+ * real WebView (auto-following the agent's WEB events), the running
+ * tool/phase/goal, the current file, and errors. No simulation: when the
+ * agent is idle or offline it says so plainly.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun LiveDisplayWindow(
+    agentId: String,
+    rawEvents: List<ComputerEvent>,
+    runningCommand: String?,
+    onOpenUrl: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val latest = rawEvents.maxByOrNull { it.timestampMs }
+    val currentUrl = rawEvents.filter { !it.url.isNullOrBlank() }
+        .maxByOrNull { it.timestampMs }?.url
+    val currentFile = rawEvents.filter { !it.filePath.isNullOrBlank() }
+        .maxByOrNull { it.timestampMs }?.filePath
+    var follow by remember(agentId) { mutableStateOf(true) }
+    var shownUrl by remember(agentId) { mutableStateOf<String?>(null) }
+    var pageTitle by remember(agentId) { mutableStateOf("") }
+    var pageLoading by remember(agentId) { mutableStateOf(false) }
+
+    val webView = remember(agentId) {
+        CookieManager.getInstance().setAcceptCookie(true)
+        WebView(context).apply {
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.loadWithOverviewMode = true
+            settings.useWideViewPort = true
+            webChromeClient = WebChromeClient()
+            webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                    pageLoading = true
+                    if (!url.isNullOrBlank()) shownUrl = url
+                }
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    pageLoading = false
+                    if (!url.isNullOrBlank()) shownUrl = url
+                    pageTitle = view?.title.orEmpty()
+                    CookieManager.getInstance().flush()
+                }
+            }
+        }
+    }
+    DisposableEffect(webView) {
+        onDispose {
+            CookieManager.getInstance().flush()
+            webView.stopLoading()
+            webView.destroy()
+        }
+    }
+    // Follow the agent: when it opens/searches a new page, show that page.
+    LaunchedEffect(currentUrl, follow) {
+        if (follow && !currentUrl.isNullOrBlank() && currentUrl != shownUrl) {
+            shownUrl = currentUrl
+            webView.loadUrl(currentUrl)
+        }
+    }
+
+    GoldCard(borderColor = AcAccent) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (latest?.status == com.matheus.app.ai.computer.EventStatus.RUNNING ||
+                runningCommand != null
+            ) {
+                PulseDot(AcAccent)
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                "شاشة العرض الحي — أين يعمل الوكيل الآن",
+                color = AcGold, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Text("متابعة تلقائية", color = AcMuted, fontSize = 10.5.sp)
+            Switch(checked = follow, onCheckedChange = { follow = it })
+        }
+        Text(
+            when {
+                runningCommand != null -> "ينفّذ أمراً الآن: $runningCommand"
+                latest == null -> "خامل؛ لم يبدأ عملاً بعد، وستظهر شاشته هنا فور بدئه."
+                else -> buildString {
+                    append(latest.detail.ifBlank { "يعمل الآن" })
+                    latest.tool?.let { append(" • الأداة: $it") }
+                    latest.phase?.let { append(" • المرحلة: ${phaseLabelAr(it)}") }
+                    append(" • الحالة: ${statusLabelAr(latest.status)}")
+                }
+            },
+            color = AcSilver, fontSize = 11.5.sp, lineHeight = 16.sp
+        )
+        if (!currentFile.isNullOrBlank()) {
+            Text(
+                "الملف الحالي: $currentFile",
+                color = AcMuted, fontSize = 10.5.sp,
+                fontFamily = FontFamily.Monospace, maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (currentUrl.isNullOrBlank()) {
+            Surface(
+                color = AcTerminalBg, shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "لا صفحة ويب مفتوحة الآن. حين يبحث الوكيل أو يفتح موقعاً ستظهر الصفحة " +
+                        "الحقيقية هنا وتتبعه تلقائياً؛ عمله المحلي يظهر في التيرمنال والملفات أسفل.",
+                    color = AcMuted, fontSize = 11.sp, lineHeight = 16.sp,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    (if (pageLoading) "جارٍ التحميل… " else "") +
+                        (pageTitle.ifBlank { "صفحة الوكيل الحالية" }),
+                    color = AcSilver, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f), maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                TextButton(onClick = { onOpenUrl(currentUrl) }) {
+                    Text("فتح كاملاً", color = AcGold, fontSize = 11.sp)
+                }
+            }
+            Text(
+                shownUrl ?: currentUrl,
+                color = AcAccent, fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace, maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().height(340.dp)
+                    .border(1.dp, AcGoldSoft, RoundedCornerShape(10.dp))
+            ) {
+                AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
+            }
+            Text(
+                "هذه الصفحة الحقيقية التي يعمل عليها الوكيل؛ تسجيل الدخول إن لزم يكون بيدك " +
+                    "في تبويب المتصفح، ولا تُحفظ كلمات سر.",
+                color = AcMuted, fontSize = 10.sp, lineHeight = 14.sp
+            )
+        }
+    }
+}
+
+private fun phaseLabelAr(phase: com.matheus.app.ai.computer.AgentPhase): String = when (phase) {
+    com.matheus.app.ai.computer.AgentPhase.PLANNING -> "تخطيط"
+    com.matheus.app.ai.computer.AgentPhase.EXECUTING -> "تنفيذ"
+    com.matheus.app.ai.computer.AgentPhase.VERIFYING -> "تحقق"
+    com.matheus.app.ai.computer.AgentPhase.RETRYING -> "إعادة محاولة"
+    com.matheus.app.ai.computer.AgentPhase.DISCUSSING -> "نقاش"
+    com.matheus.app.ai.computer.AgentPhase.WAITING -> "انتظار إذن/رد"
+    com.matheus.app.ai.computer.AgentPhase.IDLE -> "خامل"
+}
+
+private fun statusLabelAr(status: com.matheus.app.ai.computer.EventStatus): String = when (status) {
+    com.matheus.app.ai.computer.EventStatus.RUNNING -> "جارٍ"
+    com.matheus.app.ai.computer.EventStatus.DONE -> "انتهى"
+    com.matheus.app.ai.computer.EventStatus.FAILED -> "فشل"
 }
 
 // ── التيرمنال الحي ────────────────────────────────────────────────────

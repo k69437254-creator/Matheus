@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.matheus.app.ai.*
+import com.matheus.app.ai.activation.FreeKeyActivationWizard
 import com.matheus.app.api.ApiDiscovery
 import com.matheus.app.crypto.CryptoLab
 import com.matheus.app.secrets.SecretDiscovery
@@ -154,6 +155,11 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
     var customModel by remember { mutableStateOf("") }
     var modelList by remember { mutableStateOf<ModelListResult?>(null) }
     var fetchingModels by remember { mutableStateOf(false) }
+    // «تقرير النظام» معطّل افتراضياً؛ يفعّله آرام من هنا متى شاء.
+    var systemReportEnabled by remember {
+        mutableStateOf(SystemReportSettings.isEnabled(context))
+    }
+    var showActivationWizard by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun fetchModels(provider: AiProvider, id: String) {
@@ -214,6 +220,65 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
                     "اختر مزوداً واحداً لتعديل مفتاحه ونموذجه واختبار اتصاله. تُحفظ المفاتيح مشفّرة محلياً " +
                     "(Android Keystore + AES-GCM) ولا تظهر كاملة؛ «جاهز» تعني نجاح اختبار اتصال فعلي بنفس المفتاح والنموذج.",
                 color = ChatMuted, fontSize = 12.sp, lineHeight = 18.sp
+            )
+        }
+        item {
+            Surface(
+                color = ChatPanel, shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .border(1.dp, ChatAccent.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+            ) {
+                Row(
+                    Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("تقرير النظام", color = Color.White,
+                            fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(
+                            if (systemReportEnabled)
+                                "مفعّل: تظهر بطاقات «⚙ تقرير النظام» الكاملة في ورشة الوكلاء وتُولَّد بعد التنفيذ."
+                            else
+                                "معطّل (الافتراضي): لا تظهر تقارير النظام ولا تُولَّد تلقائياً؛ " +
+                                    "يظهر ملخص قصير فقط. فعّله هنا لعرض التقارير الكاملة.",
+                            color = ChatMuted, fontSize = 11.sp, lineHeight = 16.sp
+                        )
+                    }
+                    Switch(
+                        checked = systemReportEnabled,
+                        onCheckedChange = { enabled ->
+                            systemReportEnabled = enabled
+                            SystemReportSettings.setEnabled(context, enabled)
+                            status = if (enabled) "فُعّل تقرير النظام"
+                                else "عُطّل تقرير النظام"
+                        }
+                    )
+                }
+            }
+        }
+        item {
+            Surface(
+                color = ChatPanel, shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .border(1.dp, ChatAccent.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                    .clickable { showActivationWizard = !showActivationWizard }
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("تفعيل الوكلاء المعطّلين بمفتاح مجاني رسمي", color = Color.White,
+                        fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        "الوكلاء يجهّزون لك الصفحة الرسمية وخطواتها؛ أنت وحدك تسجل الدخول وتضع المفتاح، " +
+                            "ثم يُختبر الاتصال فعلياً ويُفعَّل الوكيل. اضغط للفتح/الإغلاق.",
+                        color = ChatMuted, fontSize = 11.sp, lineHeight = 16.sp
+                    )
+                }
+            }
+        }
+        if (showActivationWizard) item {
+            FreeKeyActivationWizard(
+                modifier = Modifier.fillMaxWidth(),
+                onActivated = { refresh++ }
             )
         }
         item {
@@ -773,6 +838,9 @@ fun MatheuxDashboard(
     var activeId by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    // Aram can talk while Matheux writes: messages queue and are
+    // answered in order right after the current reply, never lost.
+    var queuedSends by remember { mutableStateOf<List<String>>(emptyList()) }
     var status by remember { mutableStateOf("") }
     var suggestions by remember { mutableStateOf(listOf("مساعدة", "افحص التطبيق", "استخرج API", "حالة فريدا")) }
     // المزود يُختار من الإعدادات فقط؛ المحادثة تستخدم المحفوظ وتحدّثه عند كل دخول.
@@ -904,7 +972,13 @@ fun MatheuxDashboard(
         val text = rawText.trim().ifBlank {
             if (attachments.isNotEmpty()) "حلّل المرفق المرسل" else ""
         }
-        if (text.isEmpty() || busy) return
+        if (text.isEmpty()) return
+        if (busy) {
+            queuedSends = queuedSends + text
+            if (rawText.trim() == query.trim()) query = ""
+            status = "وصلت رسالتك؛ سأرد عليها فور انتهاء الرد الحالي دون إيقافه"
+            return
+        }
         val conversation = active ?: runCatching { repository.new(report?.projectId, report?.analysis?.session?.id) }.getOrNull()
         if (conversation == null) { status = "تعذّر إنشاء محادثة"; return }
         // Consume the quoted reply only once the send actually goes out,
@@ -1286,7 +1360,14 @@ fun MatheuxDashboard(
                 }
                 if (pinTask) { pinnedTaskText = null; pinnedTaskStatus = "" }
                 status = "حدث خطأ دون إغلاق التطبيق: ${error.message ?: error.javaClass.simpleName}"
-            } finally { busy = false }
+            } finally {
+                busy = false
+                val next = queuedSends.firstOrNull()
+                if (next != null) {
+                    queuedSends = queuedSends.drop(1)
+                    send(next)
+                }
+            }
         }
     }
 
