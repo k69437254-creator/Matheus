@@ -74,14 +74,15 @@ class ArabicNamesEmojiPlanTest {
 
     @Test fun swipeReplyIsLeftOnly() {
         // Rightward drag never moves the bubble.
-        assertEquals(0f, SwipeReplyLogic.clampOffset(0f, 80f, 200f), 0.001f)
+        assertEquals(80f, SwipeReplyLogic.clampOffset(0f, 80f, 200f), 0.001f)
+        assertEquals(0f, SwipeReplyLogic.clampOffset(0f, -80f, 200f), 0.001f)
         // Leftward drag moves, capped.
-        assertEquals(-200f, SwipeReplyLogic.clampOffset(-150f, -100f, 200f), 0.001f)
-        assertTrue(SwipeReplyLogic.triggered(-60f, 56f))
-        assertFalse(SwipeReplyLogic.triggered(-40f, 56f))
-        assertFalse(SwipeReplyLogic.triggered(80f, 56f))
-        assertEquals(0f, SwipeReplyLogic.progress(30f, 56f), 0.001f)
-        assertEquals(1f, SwipeReplyLogic.progress(-80f, 56f), 0.001f)
+        assertEquals(200f, SwipeReplyLogic.clampOffset(150f, 100f, 200f), 0.001f)
+        assertTrue(SwipeReplyLogic.triggered(60f, 56f))
+        assertFalse(SwipeReplyLogic.triggered(40f, 56f))
+        assertFalse(SwipeReplyLogic.triggered(-80f, 56f))
+        assertEquals(0f, SwipeReplyLogic.progress(-30f, 56f), 0.001f)
+        assertEquals(1f, SwipeReplyLogic.progress(80f, 56f), 0.001f)
     }
 
     @Test fun emojiVocabularyRichAndSelectionDeterministic() {

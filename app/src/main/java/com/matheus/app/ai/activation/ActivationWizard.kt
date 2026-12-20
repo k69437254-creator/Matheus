@@ -113,7 +113,14 @@ fun FreeKeyActivationWizard(
         }
     }
 
-    LaunchedEffect(Unit) { refreshAvailability() }
+    LaunchedEffect(Unit) {
+        runCatching { refreshAvailability() }.onFailure { error ->
+            loaded = true
+            resultOk = false
+            resultMessage = "تعذّر قراءة حالة الوكلاء: ${error.message ?: error.javaClass.simpleName}. " +
+                "أغلق المعالج وأعد فتحه؛ لم يتأثر أي مفتاح محفوظ."
+        }
+    }
 
     val disabled = FreeKeyCatalog.rankedDisabledAgents(availability)
     val selected = disabled.firstOrNull { it.agent.id == selectedAgentId }
@@ -128,13 +135,16 @@ fun FreeKeyActivationWizard(
                     startUrl = openUrl,
                     stepsAr = offer.stepsAr,
                     onClose = { webUrl = null },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxWidth().height(560.dp)
                 )
             } else {
+                // NOTE: no verticalScroll/fillMaxSize here — this wizard is
+                // composed inside a LazyColumn item on the providers page;
+                // a scrollable child measured with infinite height crashes
+                // Compose. The parent list scrolls; we just lay out.
                 Column(
                     Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
+                        .fillMaxWidth()
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {

@@ -34,17 +34,74 @@ class ProviderWorkshopRunner(
     private val context: Context? = null
 ) : WorkshopAgentRunner {
     override fun reply(agent: AgentPersona, system: String, prompt: String): Result<String> {
-        val config = ProviderConfig(
-            provider = agent.provider,
-            model = modelOverrides[agent.id] ?: settings.model(agent.provider),
-            keyId = settings.keyId(agent.provider)
-        )
         val memory = AgentBridge.recallContext(context, agent.id, prompt.take(300))
         val enrichedSystem = if (memory.isBlank()) system
             else "$system\nمن ذاكرتك السابقة (دروس ونتائج):\n$memory"
-        // complete() fails with missingKeyMessage when no key is saved;
-        // the engine records that as a system note instead of a fake reply.
-        return client.complete(config, enrichedSystem, prompt)
+        // Key sharing (batch item 2): agents without their own key
+        // borrow a saved key fairly through the shared scheduler —
+        // identity/personality stay the agent's own; only the
+        // provider/model/key under the hood may be a teammate's.
+        val slots = com.matheus.app.ai.AiProvider.values().mapNotNull { provider ->
+            val keyId = settings.keyId(provider)
+            val model = if (provider == agent.provider)
+                modelOverrides[agent.id] ?: settings.model(provider)
+            else settings.model(provider)
+            if (client.hasKey(ProviderConfig(provider, model, keyId)))
+                SharedKeySlot(
+                    provider = provider, keyId = keyId,
+                    ownerAgentId = WorkshopAgents.all
+                        .firstOrNull { it.provider == provider }?.id,
+                    model = model
+                )
+            else null
+        }
+        if (slots.isEmpty()) {
+            return client.complete(
+                ProviderConfig(
+                    agent.provider,
+                    modelOverrides[agent.id] ?: settings.model(agent.provider),
+                    settings.keyId(agent.provider)
+                ), enrichedSystem, prompt
+            )
+        }
+        sharedScheduler.updateSlots(slots)
+        val decision = sharedScheduler.acquire(
+            KeyShareRequest(
+                agentId = agent.id,
+                priority = if (agent.isLeader) KeySharePriority.LEADER
+                    else KeySharePriority.NORMAL,
+                ownProvider = agent.provider,
+                preferredProvider = agent.provider
+            )
+        )
+        val lease = decision.lease ?: return Result.failure(
+            IllegalStateException(decision.reasonArabic)
+        )
+        return try {
+            val result = client.complete(
+                ProviderConfig(lease.provider, lease.model, lease.keyId),
+                enrichedSystem, prompt
+            )
+            val text = result.getOrNull()
+            sharedScheduler.recordUsage(
+                lease, ((text?.length ?: 0) / 4).toLong().coerceAtLeast(1),
+                success = result.isSuccess
+            )
+            val errorText = result.exceptionOrNull()?.message.orEmpty()
+            if (errorText.contains("429") || errorText.contains("حد المعدل") ||
+                errorText.contains("rate", ignoreCase = true)
+            ) {
+                sharedScheduler.recordRateLimit(lease.provider, lease.keyId)
+            }
+            result
+        } finally {
+            sharedScheduler.release(lease)
+        }
+    }
+
+    companion object {
+        /** One fair scheduler for the whole workshop process. */
+        val sharedScheduler = KeyShareScheduler(emptyList())
     }
 }
 

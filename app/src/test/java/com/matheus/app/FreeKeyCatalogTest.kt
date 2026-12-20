@@ -116,7 +116,7 @@ class FreeKeyCatalogTest {
             assertEquals(agent.provider, offer.provider)
         }
         val ethan = WorkshopAgents.byId("openai")!!
-        assertEquals("Ethan", ethan.displayName)
+        assertEquals("Seraphina", ethan.displayName)
         assertEquals(FreeOfferKind.NO_GUARANTEED_FREE, FreeKeyCatalog.suggestionFor(ethan).kind)
         val matheux = WorkshopAgents.byId("gemini")!!
         assertEquals("Matheux", matheux.displayName)

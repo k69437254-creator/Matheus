@@ -192,7 +192,7 @@ class AgentSpeaker(context: Context) {
         }
     }
 
-    fun speak(text: String) {
+    fun speak(text: String, pitch: Float = 1.0f, rate: Float = 1.0f) {
         val clean = cleanForSpeech(text)
         if (clean.isBlank()) return
         if (!ready) {
@@ -200,6 +200,8 @@ class AgentSpeaker(context: Context) {
             return
         }
         runCatching {
+            tts?.setPitch(pitch.coerceIn(0.5f, 2.0f))
+            tts?.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
             tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "matheux-reply")
         }
     }

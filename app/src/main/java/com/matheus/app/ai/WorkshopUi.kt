@@ -13,7 +13,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +51,9 @@ import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.PlayArrow as PlayArrowIcon
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
@@ -63,6 +68,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -214,6 +221,9 @@ fun WorkshopPanel(
     onStop: () -> Unit = {},
     onOpenGroupInfo: () -> Unit = {},
     onOpenComputers: () -> Unit = {},
+    onReact: (messageId: String, emoji: String) -> Unit = { _, _ -> },
+    onCardAction: (String) -> Unit = {},
+    onOpenComputer: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -330,16 +340,43 @@ fun WorkshopPanel(
     val keyedCount = availability.count { it.ready } // saved usable key, tested or not
 
     val listState = rememberLazyListState()
-    // Always land on the newest message (and the typing bubble).
-    LaunchedEffect(messages.size, busy, messages.lastOrNull()?.id) {
-        val total = listState.layoutInfo.totalItemsCount
-        if (total > 0) listState.animateScrollToItem(total - 1)
+    // Reading-position preservation: while Aram reads above, arrivals
+    // never drag him down; a badge counts them and jumps on tap.
+    var scrollState by remember { mutableStateOf(com.matheus.app.ui.ChatScrollLogic.initial(0)) }
+    var lastSeenCount by remember { mutableStateOf(0) }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            listState.firstVisibleItemIndex to
+                (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+                    ?: listState.firstVisibleItemIndex)
+        }.collect { (first, lastVisible) ->
+            scrollState = com.matheus.app.ui.ChatScrollLogic.onScroll(
+                scrollState, first, visibleMessages.size, lastVisible
+            )
+        }
     }
+    LaunchedEffect(visibleMessages.size, busy) {
+        val total = visibleMessages.size + if (busy) 1 else 0
+        val sentByUser = visibleMessages.lastOrNull()?.isUser == true &&
+            visibleMessages.size > lastSeenCount
+        val decision = com.matheus.app.ui.ChatScrollLogic.onMessagesArrived(
+            scrollState.copy(totalCount = lastSeenCount), total, sentByUser
+        )
+        scrollState = decision.state
+        lastSeenCount = total
+        if (decision.action == com.matheus.app.ui.ScrollAction.SCROLL_TO_BOTTOM &&
+            decision.targetIndex != null && total > 0
+        ) {
+            runCatching { listState.animateScrollToItem(decision.targetIndex) }
+        }
+    }
+    val panelScope = rememberCoroutineScope()
 
     Column(modifier.fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
             contentPadding = PaddingValues(vertical = 10.dp)
         ) {
@@ -398,7 +435,10 @@ fun WorkshopPanel(
                         // while availability is still loading.
                         ready = availability
                             .firstOrNull { it.agent.id == message.authorId }?.ready,
-                        onReply = { replyTo = message }
+                        onReply = { replyTo = message },
+                        onReact = { emoji -> onReact(message.id, emoji) },
+                        onCardAction = onCardAction,
+                        onOpenComputer = onOpenComputer
                     )
                 }
             }
@@ -426,6 +466,33 @@ fun WorkshopPanel(
                     }
                 }
             }
+        }
+        if (scrollState.showNewMessagesBadge) {
+            Surface(
+                color = WcGold, shape = RoundedCornerShape(50),
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = 10.dp)
+                    .clickable {
+                        val decision = com.matheus.app.ui.ChatScrollLogic
+                            .onJumpToBottomClicked(scrollState)
+                        scrollState = decision.state
+                        panelScope.launch {
+                            val total = listState.layoutInfo.totalItemsCount
+                            if (total > 0) runCatching {
+                                listState.animateScrollToItem(total - 1)
+                            }
+                        }
+                    }
+            ) {
+                Text(
+                    "⬇ " + com.matheus.app.ui.ChatScrollLogic
+                        .newMessagesLabel(scrollState.unseenCount),
+                    color = Color(0xFF1B1405), fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                )
+            }
+        }
         }
 
         // Quick actions, assistant-chat style, wired to real workshop work.
@@ -680,14 +747,19 @@ private fun TypingDots() {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WorkshopMessageBubble(
     message: WorkshopMessage,
     replyTarget: WorkshopMessage?,
     firstOfRun: Boolean,
     ready: Boolean? = null,
-    onReply: () -> Unit
+    onReply: () -> Unit,
+    onReact: (String) -> Unit = {},
+    onCardAction: (String) -> Unit = {},
+    onOpenComputer: (String) -> Unit = {}
 ) {
+    var showReactionPicker by remember(message.id) { mutableStateOf(false) }
     val agent = message.agent
     // System notes: centred chip when short, tool-style report card when long.
     if (!message.isUser && agent == null) {
@@ -758,6 +830,10 @@ private fun WorkshopMessageBubble(
                 bottomEnd = if (mine) 2.dp else 12.dp
             ),
             modifier = Modifier.widthIn(max = 320.dp)
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = { if (!mine) showReactionPicker = !showReactionPicker }
+                )
         ) {
             Column(Modifier.padding(horizontal = 11.dp, vertical = 7.dp)) {
                 if (!mine && agent != null) {
@@ -805,7 +881,38 @@ private fun WorkshopMessageBubble(
                     Spacer(Modifier.height(5.dp))
                 }
                 MessageText(message.text)
-                message.richCard?.let { card -> RichCardInBubble(card) }
+                message.voiceTranscript?.let { transcript ->
+                    VoiceNotePlayer(
+                        transcript = transcript,
+                        durationSec = message.voiceDurationSec,
+                        agent = agent
+                    )
+                }
+                message.richCard?.let { card ->
+                    RichCardInBubble(card, onCardAction, onOpenComputer, message.authorId)
+                }
+                if (showReactionPicker) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 6.dp)
+                    ) {
+                        listOf("❤️", "😂", "🤩", "🔥", "👏", "😮", "😢", "😡").forEach { emoji ->
+                            Surface(
+                                color = WcPanel, shape = CircleShape,
+                                modifier = Modifier.border(1.dp, WcGoldSoft, CircleShape)
+                                    .clickable {
+                                        onReact(emoji)
+                                        showReactionPicker = false
+                                    }
+                            ) {
+                                Text(
+                                    emoji, fontSize = 16.sp,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 if (message.reactions.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -816,7 +923,7 @@ private fun WorkshopMessageBubble(
                                 modifier = Modifier.border(1.dp, WcGoldSoft, CircleShape)
                             ) {
                                 Text(
-                                    "${reaction.emoji} \u200E@${who?.handle ?: reaction.agentId}",
+                                    reaction.emoji + " " + if (reaction.agentId == "user") "آرام" else "\u200E@${who?.handle ?: reaction.agentId}",
                                     fontSize = 10.sp, color = WcSilver,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                 )
@@ -906,6 +1013,8 @@ fun WorkshopGroupInfo(
     onBack: () -> Unit,
     onOpenAgent: (agentId: String) -> Unit,
     onOpenSettings: () -> Unit,
+    statusMuted: Boolean = false,
+    onToggleStatusMuted: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // «جاهز» means testedReady only; a saved-but-untested key is not ready.
@@ -977,6 +1086,23 @@ fun WorkshopGroupInfo(
                             if (keyedCount == 0) "إضافة مفتاح مزود من الإعدادات"
                             else "إعدادات المفاتيح والنماذج",
                             fontWeight = FontWeight.Bold, fontSize = 12.5.sp
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onToggleStatusMuted,
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Icon(
+                            if (statusMuted) Icons.Default.NotificationsOff
+                            else Icons.Default.Notifications,
+                            null, tint = WcGold, modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (statusMuted) "إشعارات حالة الوكلاء مكتومة — فعّلها"
+                            else "كتم إشعارات حالة الوكلاء",
+                            color = WcGold, fontSize = 12.5.sp
                         )
                     }
                 }
@@ -1099,6 +1225,49 @@ fun AgentAvatar(agent: AgentPersona, sizeDp: Int = 40) {
 }
 
 
+/** Voice note: real TTS playback in a per-agent pitch/rate voice. */
+@Composable
+private fun VoiceNotePlayer(
+    transcript: String,
+    durationSec: Int,
+    agent: AgentPersona?
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val speaker = remember(context) { com.matheus.app.ui.AgentSpeaker(context) }
+    var playing by remember { mutableStateOf(false) }
+    DisposableEffect(speaker) { onDispose { speaker.shutdown() } }
+    val pitch = when {
+        agent?.isFemale == true -> 1.25f
+        agent?.id == "gemini" -> 0.85f
+        else -> 0.95f + ((agent?.avatar?.seed ?: 0) % 5) * 0.05f
+    }
+    Surface(
+        color = WcPanel, shape = RoundedCornerShape(50),
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            .border(1.dp, WcGoldSoft, RoundedCornerShape(50))
+            .clickable {
+                if (playing) { speaker.stop(); playing = false }
+                else { speaker.speak(transcript, pitch, 1.0f); playing = true }
+            }
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Text(if (playing) "⏸" else "▶", color = WcGold, fontSize = 15.sp)
+            Text(
+                "▂▅▃▇▅▂▆▃▅▇▂▅", color = WcAccent, fontSize = 12.sp,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                "🎙 ${durationSec.coerceAtLeast(1)}ث",
+                color = WcMuted, fontSize = 11.sp
+            )
+        }
+    }
+}
+
 /**
  * A real plan PNG inside the bubble: tap to open full-screen with
  * pinch zoom. Decoded from the local file the leader generated; if the
@@ -1166,7 +1335,12 @@ private fun PlanImageInBubble(path: String) {
  * progress/options/links. Collapsible; one card per message.
  */
 @Composable
-private fun RichCardInBubble(card: com.matheus.app.ai.workshop.RichCard) {
+private fun RichCardInBubble(
+    card: com.matheus.app.ai.workshop.RichCard,
+    onCardAction: (String) -> Unit = {},
+    onOpenComputer: (String) -> Unit = {},
+    authorId: String = ""
+) {
     var expanded by remember(card.title, card.url) { mutableStateOf(false) }
     val icon = when (card.type) {
         com.matheus.app.ai.workshop.RichCardType.ACCOUNT_CONNECT -> "🔐"
@@ -1224,18 +1398,41 @@ private fun RichCardInBubble(card: com.matheus.app.ai.workshop.RichCard) {
                     )
                 }
             }
-            if (card.options.isNotEmpty()) {
+            val effectiveOptions = card.options.ifEmpty {
+                when (card.type) {
+                    com.matheus.app.ai.workshop.RichCardType.PERMISSION ->
+                        listOf("✅ أوافق", "❌ أرفض")
+                    com.matheus.app.ai.workshop.RichCardType.REPORT ->
+                        listOf("عرض أدوات الأمان", "تأكيد النطاق المصرّح به")
+                    else -> emptyList()
+                }
+            }
+            if (effectiveOptions.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
-                card.options.forEach { option ->
+                effectiveOptions.forEach { option ->
                     Surface(
                         color = WcBubbleTool, shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                            .border(1.dp, WcGoldSoft, RoundedCornerShape(10.dp))
+                            .clickable { onCardAction(option) }
                     ) {
                         Text(
                             option, color = WcSilver, fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
                         )
                     }
+                }
+            }
+            if (authorId.isNotBlank() && authorId != "user" && authorId != "system" &&
+                card.type in listOf(
+                    com.matheus.app.ai.workshop.RichCardType.TERMINAL,
+                    com.matheus.app.ai.workshop.RichCardType.PROGRESS,
+                    com.matheus.app.ai.workshop.RichCardType.FILE
+                )
+            ) {
+                TextButton(onClick = { onOpenComputer(authorId) }) {
+                    Text("فتح كمبيوتر الوكيل الحي", color = WcGold, fontSize = 12.sp)
                 }
             }
             card.url?.let { url ->

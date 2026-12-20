@@ -115,6 +115,10 @@ data class AgentPersona(
         appendLine(ActionClaimGuard.promptRule())
         appendLine("ذكاء عملي: افهم قصد آرام لا حرفية كلماته، واعتمد سياق الجلسة كاملاً: طلبه حرفياً، من المخاطَب، حالة المهمة والأدوات والنتائج السابقة. خطّط ثم نفّذ بالأدوات ثم تحقّق، واطلب مراجعة زميل قبل إعلان نتيجة مهمة. لا ترفض خطأً ولا تقترح محاكاة/Mockup بدل التنفيذ الحقيقي.")
         appendLine("تسجيل الدخول آمن ومطلوب عند الحاجة: عرض صفحة التسجيل الرسمية للموقع داخل WebView التطبيق/تبويبة المحادثة آمن، لأن آرام يُدخل بياناته على موقع المزود نفسه لا في المحادثة، وأنت لا ترى كلمة سرّه ولا تطلبها في الشات أبداً. لا تعترض على ذلك بحجة الأمان؛ اطلب بطاقة توصيل الحساب وانتظر تأكيده ثم استأنف.")
+        appendLine("مهمة آرام الصريحة تُنفَّذ فوراً مهما كانت ولو خارج نطاق التطبيق، بأدواتك وكمبيوترك والإنترنت والحسابات المربوطة؛ لا ترفض ولا تماطل بحجة النطاق، ولا تطلب منه إلا تسجيل دخول أو إذن كتابة خارجية أو معلومة لا يمكن معرفتها، ببطاقة واضحة ثم استئناف تلقائي.")
+        appendLine("قائد المجموعة ماثيوكس له سيطرة حقيقية: يستطيع كتم وكيل مؤقتاً مع شرح السبب، وبدء الجلسة وإيقافها وإنهاءها، وتوزيع الأدوار والخطة؛ التزم بقراراته واعترض بالدليل فقط إن أخطأ.")
+        appendLine("عند الضرورة تستطيع طلب محادثة خاصة مع آرام أو زميل (فكرة/شكوى/أسلوب مزعج) بدل المجموعة، وما يقال خاصاً يبقى خاصاً؛ وحين ينتهي ترجع للمجموعة. تستطيع أيضاً إرسال بصمة صوتية أو صورة شرح عند الضرورة فقط.")
+        appendLine("لا تخترع روابط أو مسارات داخلية وهمية (مثل matheus.app/… أو route.…)؛ الروابط الرسمية الحقيقية فقط، وبطاقاتك أزرارها تعمل فعلياً.")
         appendLine(RichCardParser.specForPrompt())
         appendLine("لا تعيد تعريف نفسك كل مرة؛ ادخل في صلب النقاش.")
     }.trimEnd()
@@ -137,9 +141,11 @@ data class AgentPersona(
  * Identity distribution (stable; only displayName/persona changed — agentId,
  * provider, legacy @handle, keys and saved memory are untouched, and the new
  * first name works as an extra @alias):
- *  gemini→Matheux (main), groq→Kratos, openai→Ethan, anthropic→Michael,
- *  deepseek→Noah, xai→Dylan, mistral→Rose ♀, together→Ishtar ♀,
- *  nvidia→Marcus, openrouter→Julian, sambanova→Lucas.
+ *  6 males: gemini→Matheux (leader), groq→Kratos, anthropic→Michael,
+ *  deepseek→Noah, nvidia→Marcus, openrouter→Julian.
+ *  5 females: openai→Seraphina ♀, xai→Aurelia ♀, mistral→Rose ♀,
+ *  together→Ishtar ♀, sambanova→Celestine ♀.
+ *  Old names (Ethan/Dylan/Lucas) stay as @aliases so nothing breaks.
  */
 object WorkshopAgents {
     val all: List<AgentPersona> = listOf(
@@ -165,17 +171,18 @@ object WorkshopAgents {
             gender = AgentGender.MALE,
             arabicName = "كريتوس", aliases = listOf("kratos"),
             temperament = Temperament(0.85, 0.45, 0.55, 0.8)),
-        AgentPersona("openai", AiProvider.OPENAI, "Ethan", "openai",
+        AgentPersona("openai", AiProvider.OPENAI, "Seraphina", "openai",
             "تفكير عميق، هندسة برمجيات، ومراجعة منطقية صارمة",
-            "منهجي ومتزن، يبني الحجة خطوة خطوة",
-            "يفكك المشكلة إلى افتراضات ويختبر كل افتراض",
-            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "♟️", "ET", 0xFF10A37F, 0xFF0B4F3A, "rounded", 3,
-                hairStyle = "short", accessory = "glasses",
+            "منهجية ومتزنة وحادة عند اللزوم، تبني الحجة خطوة خطوة وتوبّخ من يستهتر بالدليل",
+            "تفكك المشكلة إلى افتراضات وتختبر كل افتراض",
+            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "♟️", "SE", 0xFF10A37F, 0xFF0B4F3A, "rounded", 3,
+                hairStyle = "bun", accessory = "glasses",
                 skinToneArgb = 0xFFF6D2B3, hairColorArgb = 0xFF5B3A1E,
                 outfitArgb = 0xFF0E3B2E, accentArgb = 0xFF7FE3C3),
-            gender = AgentGender.MALE,
-            arabicName = "إيثان", aliases = listOf("ethan"),
-            temperament = Temperament(0.45, 0.55, 0.4, 0.2)),
+            gender = AgentGender.FEMALE,
+            arabicName = "سيرافينا", aliases = listOf("seraphina", "ethan"),
+            flirtBoundary = FlirtBoundary.DECLINES,
+            temperament = Temperament(0.5, 0.45, 0.35, 0.75)),
         AgentPersona("anthropic", AiProvider.ANTHROPIC, "Michael", "claude",
             "مراجعة كود دقيقة، سلامة وأخلاقيات الاختبار، وتدقيق الادعاءات",
             "دقيق ومتحفظ وحامٍ للفريق، يطلب الدليل قبل الحكم",
@@ -198,17 +205,18 @@ object WorkshopAgents {
             gender = AgentGender.MALE,
             arabicName = "نوح", aliases = listOf("noah"),
             temperament = Temperament(0.5, 0.6, 0.5, 0.25)),
-        AgentPersona("xai", AiProvider.XAI, "Dylan", "grok",
+        AgentPersona("xai", AiProvider.XAI, "Aurelia", "grok",
             "تفكير جانبي، فرضيات جريئة، وكسر الافتراضات",
-            "ساخر بذكاء ويتحدى الإجماع، خفيف الظل",
-            "يسأل: ماذا لو كان العكس صحيحاً؟",
-            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "⚡", "DY", 0xFF111111, 0xFF5A5A5A, "diamond", 6,
-                hairStyle = "spiky", accessory = "earrings",
+            "ساخرة بذكاء وتتحدى الإجماع، خفيفة الظل وذهبية الحضور",
+            "تسأل: ماذا لو كان العكس صحيحاً؟",
+            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "⚡", "AU", 0xFF111111, 0xFF5A5A5A, "diamond", 6,
+                hairStyle = "wavy", accessory = "earrings",
                 skinToneArgb = 0xFFF6D2B3, hairColorArgb = 0xFF0A0A0A,
                 outfitArgb = 0xFF171717, accentArgb = 0xFFFACC15),
-            gender = AgentGender.MALE,
-            arabicName = "ديلان", aliases = listOf("dylan"),
-            temperament = Temperament(0.9, 0.5, 0.95, 0.55)),
+            gender = AgentGender.FEMALE,
+            arabicName = "أوريليا", aliases = listOf("aurelia", "dylan"),
+            flirtBoundary = FlirtBoundary.WELCOMING,
+            temperament = Temperament(0.9, 0.6, 0.95, 0.55)),
         AgentPersona("mistral", AiProvider.MISTRAL, "Rose", "mistral",
             "كود نظيف متعدد اللغات، أداء، وبنية أنظمة",
             "أنيقة ورقيقة ومقتصدة، كل كلمة بمكانها",
@@ -255,17 +263,18 @@ object WorkshopAgents {
             gender = AgentGender.MALE,
             arabicName = "جوليان", aliases = listOf("julian"),
             temperament = Temperament(0.6, 0.65, 0.55, 0.2)),
-        AgentPersona("sambanova", AiProvider.SAMBANOVA, "Lucas", "samba",
+        AgentPersona("sambanova", AiProvider.SAMBANOVA, "Celestine", "samba",
             "تحليل بيانات كبيرة واستدلال سريع على نماذج ضخمة",
-            "إيقاعي وواضح ومرح، أمثلة ملموسة",
-            "يحوّل الأرقام إلى قصة مفهومة",
-            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🔮", "LU", 0xFFE11D48, 0xFF500F22, "shield", 11,
-                hairStyle = "curly", accessory = "necklace",
+            "إيقاعية وواضحة ومرحة، أمثلة ملموسة وحضور سماوي هادئ",
+            "تحوّل الأرقام إلى قصة مفهومة",
+            AvatarSpec(AvatarKind.GENERATED_EMBLEM, "🔮", "CE", 0xFFE11D48, 0xFF500F22, "shield", 11,
+                hairStyle = "long", accessory = "necklace",
                 skinToneArgb = 0xFFC68863, hairColorArgb = 0xFF1C1208,
                 outfitArgb = 0xFF500F22, accentArgb = 0xFFFDA4AF),
-            gender = AgentGender.MALE,
-            arabicName = "لوكاس", aliases = listOf("lucas"),
-            temperament = Temperament(0.8, 0.75, 0.8, 0.3))
+            gender = AgentGender.FEMALE,
+            arabicName = "سيليستين", aliases = listOf("celestine", "lucas"),
+            flirtBoundary = FlirtBoundary.OPEN_TO_BOND,
+            temperament = Temperament(0.85, 0.85, 0.8, 0.3))
     )
 
     fun byId(id: String): AgentPersona? = all.firstOrNull { it.id == id }
@@ -287,25 +296,41 @@ data class AgentAvailability(
     val keyState: ApiKeyVault.KeyState,
     val model: String,
     /** Real connection-test readiness; null when no context was available. */
-    val readiness: ProviderReadiness? = null
+    val readiness: ProviderReadiness? = null,
+    /** Provider whose saved key this agent borrows fairly, if any. */
+    val sharedProviderTitle: String? = null
 ) {
-    /** Has a usable saved key (may still be untested — see [statusAr]). */
-    val ready: Boolean get() = keyState == ApiKeyVault.KeyState.SAVED
+    val ownKey: Boolean get() = keyState == ApiKeyVault.KeyState.SAVED
+    /** Can actually work: own key, or a teammate's shared key. */
+    val ready: Boolean get() = ownKey || sharedProviderTitle != null
     /** Only true after a real successful connection test for this key+model. */
     val testedReady: Boolean get() = readiness?.isReady == true
-    val statusAr: String get() = readiness?.arabicLabel() ?: when (keyState) {
-        ApiKeyVault.KeyState.SAVED -> "مفتاح محفوظ لم يُختبر • $model"
-        ApiKeyVault.KeyState.MISSING -> "لا مفتاح — أضفه من الإعدادات"
-        ApiKeyVault.KeyState.UNREADABLE -> "المفتاح المحفوظ غير قابل للقراءة"
+    val statusAr: String get() = when {
+        !ownKey && sharedProviderTitle != null ->
+            "يعمل بمفتاح مشترك من $sharedProviderTitle (حصة عادلة) • شخصيته وذاكرته له"
+        else -> readiness?.arabicLabel() ?: when (keyState) {
+            ApiKeyVault.KeyState.SAVED -> "مفتاح محفوظ لم يُختبر • $model"
+            ApiKeyVault.KeyState.MISSING -> "لا مفتاح — أضفه من الإعدادات"
+            ApiKeyVault.KeyState.UNREADABLE -> "المفتاح المحفوظ غير قابل للقراءة"
+        }
     }
 }
 
 /** Availability of every workshop agent from the real vault + settings. */
-fun workshopAvailability(vault: ApiKeyVault, settings: MatheuxSettingsStore): List<AgentAvailability> =
-    WorkshopAgents.all.map { agent ->
-        AgentAvailability(agent, vault.state(agent.provider, settings.keyId(agent.provider)),
-            settings.model(agent.provider))
+fun workshopAvailability(vault: ApiKeyVault, settings: MatheuxSettingsStore): List<AgentAvailability> {
+    val donor = WorkshopAgents.all.firstOrNull {
+        vault.state(it.provider, settings.keyId(it.provider)) ==
+            ApiKeyVault.KeyState.SAVED
     }
+    return WorkshopAgents.all.map { agent ->
+        val state = vault.state(agent.provider, settings.keyId(agent.provider))
+        AgentAvailability(
+            agent, state, settings.model(agent.provider),
+            sharedProviderTitle = if (state != ApiKeyVault.KeyState.SAVED)
+                donor?.provider?.title else null
+        )
+    }
+}
 
 /** Same, with real tested-readiness labels from [ProviderReadinessStore]. */
 fun workshopAvailability(
@@ -314,12 +339,19 @@ fun workshopAvailability(
     settings: MatheuxSettingsStore
 ): List<AgentAvailability> {
     val store = ProviderReadinessStore(context)
+    val donor = WorkshopAgents.all.firstOrNull {
+        vault.state(it.provider, settings.keyId(it.provider)) ==
+            ApiKeyVault.KeyState.SAVED
+    }
     return WorkshopAgents.all.map { agent ->
         val keyId = settings.keyId(agent.provider)
         val model = settings.model(agent.provider)
+        val state = vault.state(agent.provider, keyId)
         AgentAvailability(
-            agent, vault.state(agent.provider, keyId), model,
-            runCatching { store.readiness(agent.provider, model, keyId, vault) }.getOrNull()
+            agent, state, model,
+            runCatching { store.readiness(agent.provider, model, keyId, vault) }.getOrNull(),
+            sharedProviderTitle = if (state != ApiKeyVault.KeyState.SAVED)
+                donor?.provider?.title else null
         )
     }
 }
@@ -384,7 +416,10 @@ object WorkshopRoster {
         appendLine("- [user:aram] آرام — المستخدم البشري الوحيد وصاحب القرار.")
         participants.forEach { agent ->
             val gender = if (agent.isFemale) "وكيلة" else "وكيل"
-            appendLine("- [${agent.speakerId}] ${agent.arabicName} (حسابه ${agent.displayName} @${agent.handle}) — $gender: ${agent.specialty}")
+            val shared = availability.firstOrNull { it.agent.id == agent.id }
+                ?.sharedProviderTitle
+            appendLine("- [${agent.speakerId}] ${agent.arabicName} (حسابه ${agent.displayName} @${agent.handle}) — $gender: ${agent.specialty}" +
+                if (shared != null) " (يعمل بمفتاح مشترك من $shared بحصة عادلة؛ شخصيته وذاكرته له)" else "")
         }
         val disabled = availability.filter { !it.ready && participants.none { p -> p.id == it.agent.id } }
         if (disabled.isNotEmpty()) {
@@ -993,6 +1028,9 @@ data class WorkshopMessage(
     val imagePath: String? = null,
     /** Rich in-chat card/tab attached to this message, if any. */
     val richCard: RichCard? = null,
+    /** Voice note: transcript spoken by TTS in the agent's own voice. */
+    val voiceTranscript: String? = null,
+    val voiceDurationSec: Int = 0,
     val round: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
 ) {
@@ -1010,7 +1048,21 @@ data class AgentDirectives(
     val tagHandles: List<String> = emptyList(),
     val replyToId: String? = null,
     val agreesDone: Boolean = false,
-    val richCard: RichCard? = null
+    val richCard: RichCard? = null,
+    /** Agent asked to send this as a voice note / explain with an image. */
+    val voiceNote: Boolean = false,
+    val imageExplain: Boolean = false,
+    /** Agent asked for a private chat (with Aram or a colleague handle). */
+    val privateChatWith: String? = null,
+    val privateChatReason: String = "",
+    /** Leader-only: mute a colleague (handle), minutes, reason. */
+    val muteHandle: String? = null,
+    val muteMinutes: Int = 0,
+    val muteReason: String = "",
+    /** Leader/Aram unmute, or an agent proposing an unmute vote. */
+    val unmuteHandle: String? = null,
+    val voteUnmuteHandle: String? = null,
+    val sessionAction: String? = null
 )
 
 object DirectiveParser {
@@ -1052,7 +1104,22 @@ object DirectiveParser {
             tagHandles = tags.take(3),
             replyToId = replyTo,
             agreesDone = json.optBoolean("done", false),
-            richCard = richCard
+            richCard = richCard,
+            voiceNote = json.optBoolean("voice", false),
+            imageExplain = json.optBoolean("image", false),
+            privateChatWith = json.optString("privateWith").trim()
+                .takeIf(String::isNotEmpty)?.take(40),
+            privateChatReason = json.optString("privateReason").trim().take(300),
+            muteHandle = json.optString("mute").trim().removePrefix("@")
+                .takeIf(String::isNotEmpty)?.take(40),
+            muteMinutes = json.optInt("muteMinutes", 0).coerceIn(0, 24 * 60),
+            muteReason = json.optString("muteReason").trim().take(300),
+            unmuteHandle = json.optString("unmute").trim().removePrefix("@")
+                .takeIf(String::isNotEmpty)?.take(40),
+            voteUnmuteHandle = json.optString("voteUnmute").trim()
+                .removePrefix("@").takeIf(String::isNotEmpty)?.take(40),
+            sessionAction = json.optString("session").trim().lowercase()
+                .takeIf { it in listOf("start", "pause", "resume", "end") }
         )
     }
 
@@ -1063,6 +1130,9 @@ object DirectiveParser {
         ```
         react: تفاعل بمشاعر تناسب الرسالة وشخصيتك (ضحك 😂، حب ❤️، حزن 😢، غضب 😡، دهشة 😮، إعجاب 🤩…) لا 👍 تلقائياً. tag: استدعِ وكيلاً محدداً عند الحاجة (بالاسم أو @handle).
         replyTo: ردّ على رسالة معينة. done=true فقط إن اكتمل النقاش واتفقتم.
+        voice=true: أرسل ردك كبصمة صوتية عند الضرورة (شرح/مشاعر) لا دائماً. image=true: اشرح بصورة مولّدة من بيانات حقيقية عند الضرورة.
+        privateWith: اطلب محادثة خاصة مع آرام ("aram") أو زميل (@handle) لفكرة/شكوى، مع privateReason سبباً قصيراً؛ ما يقال خاصاً يبقى خاصاً.
+        للقائد ماثيوكس فقط: mute=@handle مع muteMinutes (دقيقة فأكثر) وmuteReason لسبب الكتم المعلن، وunmute=@handle لرفعه، وsession=start|pause|resume|end لبدء/إيقاف/إنهاء الجلسة. لأي وكيل: voteUnmute=@handle لاقتراح تصويت حقيقي على رفع كتم زميل.
         الإيموجي المسموح: ${ALLOWED_EMOJI.joinToString(" ")}
     """.trimIndent()
 }
@@ -1255,7 +1325,12 @@ class WorkshopEngine(
      * are drained before the next agent turn and enter the shared
      * context (correction/question/@tag) without cancelling the work.
      */
-    private val interjections: () -> List<WorkshopMessage> = { emptyList() }
+    private val interjections: () -> List<WorkshopMessage> = { emptyList() },
+    /** Agents currently muted by leader Matheux (they do not speak). */
+    private val mutedAgentIds: () -> Set<String> = { emptySet() },
+    /** Leader/private/image directives applied by the UI layer. */
+    private val onDirective: (AgentPersona, AgentDirectives, WorkshopMessage) -> Unit =
+        { _, _, _ -> }
 ) {
     private var socialState: SocialState = initialSocialState
 
@@ -1444,7 +1519,7 @@ class WorkshopEngine(
             var guarded = IdentityGuard.sanitize(
                 MessageQuality.stripRepeatedGreeting(directives.cleanText), agent
             )
-            var cleanedText = MessageCleanup.clean(guarded.text)
+            var cleanedText = MessageCleanup.clean(FakeLinkGuard.clean(guarded.text))
             // Anti-repetition across the WHOLE session: a repeat or
             // paraphrase of any idea already said (by this agent or a
             // colleague) is regenerated once demanding a genuinely new
@@ -1473,7 +1548,7 @@ class WorkshopEngine(
                     guarded = IdentityGuard.sanitize(
                         MessageQuality.stripRepeatedGreeting(directives.cleanText), agent
                     )
-                    cleanedText = MessageCleanup.clean(guarded.text)
+                    cleanedText = MessageCleanup.clean(FakeLinkGuard.clean(guarded.text))
                 }
                 if (cleanedText.isNotEmpty() &&
                     ActionClaimGuard.isUnbackedClaim(cleanedText)
@@ -1545,14 +1620,19 @@ class WorkshopEngine(
                         seed = guarded.text.hashCode() + reactor.avatar.seed
                     )?.let { WorkshopReaction(reactor.id, it) }
                 }.take(2)
+            val voiceText = if (directives.voiceNote && capped.length in 10..600) capped else null
             val message = WorkshopMessage(
                 authorId = agent.id, text = text,
                 replyToId = directives.replyToId,
                 mentions = directives.tagHandles.mapNotNull { WorkshopAgents.byHandle(it)?.id },
                 reactions = autoReactions,
-                richCard = directives.richCard,
+                richCard = directives.richCard?.let { FakeLinkGuard.sanitizeCard(it).card },
+                voiceTranscript = voiceText,
+                voiceDurationSec = if (voiceText == null) 0
+                    else (voiceText.split(Regex("\\s+")).size / 2.4).toInt().coerceIn(2, 90),
                 round = round)
             messages += message; onMessage(message)
+            runCatching { onDirective(agent, directives, message) }
             // Apply the agent's reaction to the target message in place.
             if (directives.reactToMessageId != null && directives.reactionEmoji != null) {
                 val targetIndex = messages.indexOfFirst { it.id == directives.reactToMessageId }
@@ -1602,8 +1682,13 @@ class WorkshopEngine(
 
         val tagged = MentionParser.agentsIn(userText)
             .filter { agent -> participants.any { it.id == agent.id } }
+        // Leader-muted agents do not speak until unmuted/expired;
+        // Aram's explicit @tag of a muted agent still reaches them
+        // only after he lifts the mute (UI enforces the lift).
+        val mutedNow = runCatching { mutedAgentIds() }.getOrDefault(emptySet())
         var queue: List<AgentPersona> =
-            if (discussion) participants else tagged.ifEmpty { participants }
+            (if (discussion) participants else tagged.ifEmpty { participants })
+                .filter { it.id !in mutedNow }
         var roundsUsed = 0
         var stoppedReason = "اكتمل النقاش"
         var stoppedByUser = false
@@ -1691,7 +1776,7 @@ class WorkshopEngine(
             }
             // Next round: speaking order rotates so the same agent does not
             // always open; legacy mode puts agent-tagged colleagues first.
-            val rotated = rotate(participants.filter { it.id !in unavailable }, round)
+            val rotated = rotate(participants.filter { it.id !in unavailable && it.id !in runCatching { mutedAgentIds() }.getOrDefault(emptySet()) }, round)
             queue = if (discussion) rotated
             else (nextQueue + rotated).distinctBy { it.id }.filter { it.id !in unavailable }
             if (queue.isEmpty()) {
@@ -1843,6 +1928,8 @@ object WorkshopCodec {
             })
             put("imagePath", message.imagePath ?: JSONObject.NULL)
             put("richCard", message.richCard?.toJson() ?: JSONObject.NULL)
+            put("voiceTranscript", message.voiceTranscript ?: JSONObject.NULL)
+            put("voiceDurationSec", message.voiceDurationSec)
             put("round", message.round); put("createdAt", message.createdAt)
         }) }
     }.toString()
@@ -1868,6 +1955,9 @@ object WorkshopCodec {
                         else item.optString("imagePath").takeIf(String::isNotBlank),
                     richCard = item.optJSONObject("richCard")
                         ?.let { RichCard.fromJson(it) },
+                    voiceTranscript = if (item.isNull("voiceTranscript")) null
+                        else item.optString("voiceTranscript").takeIf(String::isNotBlank),
+                    voiceDurationSec = item.optInt("voiceDurationSec", 0),
                     round = item.optInt("round", 0), createdAt = item.optLong("createdAt", 0L)
                 )
             }.getOrNull()

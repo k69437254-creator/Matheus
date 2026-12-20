@@ -53,6 +53,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -98,6 +99,19 @@ import com.matheus.app.ai.workshop.WorkshopExecutionPlan
 import com.matheus.app.ai.workshop.WorkshopLimits
 import com.matheus.app.ai.workshop.WorkshopAgents
 import com.matheus.app.ai.workshop.WorkshopMessage
+import com.matheus.app.ai.workshop.AgentDirectives
+import com.matheus.app.ai.workshop.AgentPersona
+import com.matheus.app.ai.workshop.DEFAULT_USER_ID
+import com.matheus.app.ai.workshop.LeaderControl
+import com.matheus.app.ai.workshop.MuteDecision
+import com.matheus.app.ai.workshop.PrivateChatKind
+import com.matheus.app.ai.workshop.PrivateChatResult
+import com.matheus.app.ai.workshop.PrivateChatStore
+import com.matheus.app.ai.workshop.OpenChatResult
+import com.matheus.app.ai.workshop.SessionResult
+import com.matheus.app.ai.workshop.UnmuteResult
+import com.matheus.app.ai.workshop.VoteResult
+import com.matheus.app.ai.workshop.WorkshopReaction
 import com.matheus.app.ai.workshop.LoginRequest
 import com.matheus.app.ai.workshop.LoginRequestDetector
 import com.matheus.app.ai.workshop.PlanImageModel
@@ -191,6 +205,27 @@ fun WorkshopScreen(
         statusMuted = !statusMuted
         uiPrefs.edit().putBoolean("status_notice_muted", statusMuted).apply()
     }
+    // Leader control (mute/session/vote) + private chats, persisted.
+    var leaderTick by remember { mutableIntStateOf(0) }
+    val leaderControl = remember(context) {
+        uiPrefs.getString("leader_control", null)?.let {
+            runCatching { LeaderControl.fromJson(it) }.getOrNull()
+        } ?: LeaderControl()
+    }
+    val privateStore = remember(context) {
+        uiPrefs.getString("private_chats", null)?.let {
+            runCatching { PrivateChatStore.fromJson(it) }.getOrNull()
+        } ?: PrivateChatStore()
+    }
+    var showPrivateChats by remember { mutableStateOf(false) }
+    var openPrivateChatId by remember { mutableStateOf<String?>(null) }
+    fun saveLeaderPrivate() {
+        uiPrefs.edit()
+            .putString("leader_control", leaderControl.toJson())
+            .putString("private_chats", privateStore.toJson())
+            .apply()
+        leaderTick++
+    }
 
     LaunchedEffect(Unit) {
         val (loadedMessages, loadedAvailability, loadedPinned) = withContext(Dispatchers.IO) {
@@ -218,6 +253,155 @@ fun WorkshopScreen(
 
     fun appendSystem(text: String, base: List<WorkshopMessage> = messages) {
         persist(base + WorkshopMessage(authorId = "system", text = text))
+    }
+
+    fun agentName(id: String): String = when (id) {
+        DEFAULT_USER_ID, "user" -> "آرام"
+        "system" -> "النظام"
+        else -> WorkshopAgents.byId(id)?.arabicName ?: id
+    }
+
+    /** Apply leader/private directives an agent emitted in its reply. */
+    fun onAgentDirective(agent: AgentPersona, directives: AgentDirectives) {
+        val now = System.currentTimeMillis()
+        directives.muteHandle?.let { handle ->
+            val target = WorkshopAgents.byHandle(handle)
+            if (target != null && agent.isLeader) {
+                when (val decision = leaderControl.mute(
+                    agent.id, target.id,
+                    directives.muteMinutes.coerceAtLeast(1).toLong(),
+                    directives.muteReason.ifBlank { "قرار القائد لتنظيم العمل" },
+                    now
+                )) {
+                    is MuteDecision.Allowed -> appendSystem(decision.announcementAr)
+                    is MuteDecision.Blocked ->
+                        appendSystem("تعذّر الكتم: ${decision.reasonAr}")
+                }
+                saveLeaderPrivate()
+            }
+        }
+        directives.unmuteHandle?.let { handle ->
+            val target = WorkshopAgents.byHandle(handle)
+            if (target != null && agent.isLeader) {
+                when (val result = leaderControl.unmute(
+                    agent.id, target.id, now, "رفع القائد الكتم"
+                )) {
+                    is UnmuteResult.Lifted -> appendSystem(result.announcementAr)
+                    is UnmuteResult.Denied ->
+                        appendSystem("تعذّر رفع الكتم: ${result.reasonAr}")
+                }
+                saveLeaderPrivate()
+            }
+        }
+        directives.voteUnmuteHandle?.let { handle ->
+            val target = WorkshopAgents.byHandle(handle)
+            if (target != null) {
+                when (val result = leaderControl.proposeUnmuteVote(
+                    agent.id, target.id, "طلب ${agent.arabicName} رفع كتم زميله",
+                    WorkshopAgents.all.map { it.id }, now
+                )) {
+                    is VoteResult.Proposed -> {
+                        appendSystem(result.card.summaryAr)
+                        // Real votes: every eligible ready agent votes
+                        // from its relationship/temperament, recorded
+                        // one by one in the same store.
+                        val social = SocialMemory.load(context)
+                        result.vote.eligibleVoters.forEach { voterId ->
+                            val voter = WorkshopAgents.byId(voterId)
+                            val rel = social.between(voterId, target.id)
+                            val approve = voter != null &&
+                                ((rel?.affinity ?: 0) + (rel?.trust ?: 0) >= 0 ||
+                                    voter.temperament.expressiveness > 0.6)
+                            leaderControl.castVote(
+                                voterId, result.vote.id, approve,
+                                System.currentTimeMillis()
+                            )
+                        }
+                        leaderControl.openVoteFor(target.id)?.let { vote ->
+                            appendSystem(
+                                "نتيجة التصويت الحقيقية على رفع كتم " +
+                                    "${target.arabicName}: مع ${vote.yesCount}، " +
+                                    "ضد ${vote.noCount} (المطلوب ${vote.majorityNeeded})."
+                            )
+                        } ?: appendSystem(
+                            "حُسم التصويت على كتم ${target.arabicName} ورُفع الكتم بالأغلبية."
+                        )
+                    }
+                    is VoteResult.Rejected ->
+                        appendSystem("تعذّر بدء التصويت: ${result.reasonAr}")
+                    is VoteResult.Cast -> Unit
+                }
+                saveLeaderPrivate()
+            }
+        }
+        directives.sessionAction?.let { action ->
+            if (agent.isLeader) {
+                val result = when (action) {
+                    "start" -> leaderControl.startSession(agent.id, "جلسة الورشة", now)
+                    "pause" -> leaderControl.pauseSession(agent.id, now)
+                    "resume" -> leaderControl.resumeSession(agent.id, now)
+                    else -> leaderControl.endSession(agent.id, "قرار القائد", now)
+                }
+                when (result) {
+                    is SessionResult.Ok -> appendSystem(result.announcementAr)
+                    is SessionResult.Rejected ->
+                        appendSystem("تعذّر إجراء الجلسة: ${result.reasonAr}")
+                }
+                saveLeaderPrivate()
+            }
+        }
+        directives.privateChatWith?.let { with ->
+            val peerId = if (with == "aram" || with == "user") DEFAULT_USER_ID
+                else WorkshopAgents.byHandle(with.removePrefix("@"))?.id
+            if (peerId != null && peerId != agent.id) {
+                val reason = directives.privateChatReason
+                    .ifBlank { "موضوع خاص يحتاج نقاشاً على انفراد" }
+                val kind = when {
+                    reason.contains("تحرش") -> PrivateChatKind.HARASSMENT_COMPLAINT
+                    reason.contains("مزعج") || reason.contains("أسلوب") ->
+                        PrivateChatKind.ANNOYING_STYLE
+                    reason.contains("فكرة") -> PrivateChatKind.IDEA
+                    else -> PrivateChatKind.NECESSITY
+                }
+                when (val opened = privateStore.openChat(
+                    agent.id, peerId, kind, reason, now
+                )) {
+                    is OpenChatResult.Opened -> {
+                        privateStore.sendMessage(
+                            opened.chat.id, agent.id,
+                            "آرام، أريد أكلمك على انفراد: $reason", now
+                        )
+                        appendSystem(
+                            "📩 ${agent.arabicName} فتح محادثة خاصة مع " +
+                                "${agentName(peerId)} (${kind.labelAr}). " +
+                                "ما يقال فيها يبقى خاصاً."
+                        )
+                        AssistantNotifications.notifyAssistantMessage(
+                            context, "محادثة خاصة جديدة",
+                            "${agent.arabicName}: $reason"
+                        )
+                    }
+                    is OpenChatResult.AlreadyOpen -> Unit
+                    is OpenChatResult.Rejected ->
+                        appendSystem("تعذّرت المحادثة الخاصة: ${opened.reasonAr}")
+                }
+                saveLeaderPrivate()
+            }
+        }
+        if (directives.imageExplain) {
+            // Real local image from real discussion data (plan model).
+            val plan = ExecutionPlanner.fromDiscussion("شرح بالصورة", messages)
+            val model = PlanImageModel.from(plan, agent, "شرح ${agent.arabicName}")
+            val image = runCatching {
+                PlanImageRenderer.savePng(context, model).absolutePath
+            }.getOrNull()
+            if (image != null) {
+                persist(messages + WorkshopMessage(
+                    authorId = agent.id, text = model.renderText(),
+                    imagePath = image
+                ))
+            }
+        }
     }
 
     // Autonomous talk (off until آرام enables it on an agent computer):
@@ -460,6 +644,13 @@ fun WorkshopScreen(
                     onSocialStateChanged = { state -> SocialMemory.save(context, state) },
                     interjections = {
                         generateSequence { interjectionQueue.poll() }.toList()
+                    },
+                    mutedAgentIds = {
+                        leaderControl.activeMutes(System.currentTimeMillis())
+                            .map { it.agentId }.toSet()
+                    },
+                    onDirective = { agent, directives, _ ->
+                        onAgentDirective(agent, directives)
                     }
                 )
                 runCatching {
@@ -510,6 +701,33 @@ fun WorkshopScreen(
             )
         }
     }
+
+    fun onReactToMessage(messageId: String, emoji: String) {
+        val updated = messages.map { message ->
+            if (message.id != messageId) message
+            else {
+                val mine = WorkshopReaction("user", emoji)
+                val without = message.reactions.filterNot { it.agentId == "user" }
+                message.copy(reactions = without + mine)
+            }
+        }
+        persist(updated)
+        status = "تفاعلت بـ$emoji — سيراه الوكلاء في سياقهم"
+    }
+
+    fun onCardAction(option: String) {
+        when {
+            option.contains("أوافق") || option.contains("أرفض") ->
+                onSend(option, null)
+            option.contains("أدوات") -> onSend("اعرضوا أدوات الأمان المتاحة فعلاً", null)
+            option.contains("النطاق") -> onSend(
+                "أؤكد أن النطاق مصرّح به للاختبار في بيئة آمنة، تابعوا", null
+            )
+            option.contains("إلغاء") -> { stopFlag.set(true); status = "أُلغي العمل الجاري" }
+            else -> onSend(option, null)
+        }
+    }
+
 
     val testedCount = availability.count { it.testedReady }
     // The engine streams each agent message as it lands; while busy,
@@ -578,42 +796,6 @@ fun WorkshopScreen(
                             )
                         }
                         Spacer(Modifier.width(6.dp))
-                    }
-                    IconButton(
-                        onClick = { toggleStatusMuted() },
-                        modifier = Modifier.size(38.dp)
-                            .border(1.dp, WsGoldSoft, CircleShape)
-                    ) {
-                        Icon(
-                            if (statusMuted) Icons.Default.NotificationsOff
-                            else Icons.Default.Notifications,
-                            if (statusMuted) "إشعارات حالة الوكلاء مكتومة — اضغط للتفعيل"
-                            else "كتم إشعارات حالة الوكلاء",
-                            tint = if (statusMuted) WsMuted else WsGold,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    IconButton(
-                        onClick = { showGroupInfo = true },
-                        modifier = Modifier.size(38.dp)
-                            .border(1.dp, WsGoldSoft, CircleShape)
-                    ) {
-                        Icon(
-                            Icons.Default.Groups, "معلومات المجموعة والأعضاء",
-                            tint = WsGold, modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.size(38.dp)
-                            .border(1.dp, WsGoldSoft, CircleShape)
-                    ) {
-                        Icon(
-                            Icons.Default.Settings, "إعدادات المفاتيح",
-                            tint = WsGold, modifier = Modifier.size(18.dp)
-                        )
                     }
                 }
             }
@@ -769,6 +951,54 @@ fun WorkshopScreen(
                 )
             }
         }
+            // Private chats + active mutes: slim real action row.
+            run {
+                val tick = leaderTick
+                val activeMutes = leaderControl.activeMutes(System.currentTimeMillis())
+                val privateCount = privateStore.chats.count { it.isActive }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = WsPanel, shape = RoundedCornerShape(50),
+                        modifier = Modifier.border(1.dp, WsGoldSoft, RoundedCornerShape(50))
+                            .clickable { showPrivateChats = true }
+                    ) {
+                        Text(
+                            "💬 محادثات خاصة" + if (privateCount > 0) " ($privateCount)" else "",
+                            color = WsSilver, fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                    activeMutes.forEach { mute ->
+                        Surface(
+                            color = Color(0xFF3A1414), shape = RoundedCornerShape(50),
+                            modifier = Modifier.border(1.dp, Color(0xFFFF8A8A), RoundedCornerShape(50))
+                                .clickable {
+                                    // Aram lifts any mute instantly.
+                                    val result = leaderControl.unmute(
+                                        DEFAULT_USER_ID, mute.agentId,
+                                        System.currentTimeMillis(), "رفع آرام الكتم"
+                                    )
+                                    if (result is UnmuteResult.Lifted) {
+                                        appendSystem(result.announcementAr)
+                                    }
+                                    saveLeaderPrivate()
+                                }
+                        ) {
+                            Text(
+                                "🔇 ${agentName(mute.agentId)} — اضغط لرفع الكتم",
+                                color = Color(0xFFFFB3B3), fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 WorkshopPanel(
                     availability = availability,
@@ -779,6 +1009,9 @@ fun WorkshopScreen(
                     onOpenGroupInfo = { showGroupInfo = true },
                     // Members list is where each agent's computer opens.
                     onOpenComputers = { showGroupInfo = true },
+                    onReact = { id, emoji -> onReactToMessage(id, emoji) },
+                    onCardAction = { option -> onCardAction(option) },
+                    onOpenComputer = { computerAgentId = it },
                     modifier = Modifier.fillMaxSize()
                 )
                 SingleStatusNotice(
@@ -798,6 +1031,56 @@ fun WorkshopScreen(
                 onBack = { showGroupInfo = false },
                 onOpenAgent = { computerAgentId = it },
                 onOpenSettings = onOpenSettings,
+                statusMuted = statusMuted,
+                onToggleStatusMuted = { toggleStatusMuted() },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        if (showPrivateChats) {
+            PrivateChatsOverlay(
+                store = privateStore,
+                tick = leaderTick,
+                agentName = { agentName(it) },
+                onBack = { showPrivateChats = false; openPrivateChatId = null },
+                openChatId = openPrivateChatId,
+                onOpenChat = { openPrivateChatId = it },
+                onChanged = { saveLeaderPrivate() },
+                onSendToAgent = { chatId, text ->
+                    val chat = privateStore.chat(chatId)
+                    val agentId = chat?.participants
+                        ?.firstOrNull { it != DEFAULT_USER_ID }
+                    val agent = agentId?.let { WorkshopAgents.byId(it) }
+                    if (chat != null && agent != null) {
+                        scope.launch {
+                            val reply = withContext(Dispatchers.IO) {
+                                ProviderWorkshopRunner(
+                                    AiProviderClient(vault), settings, context = context
+                                ).reply(
+                                    agent, agent.systemPrompt(),
+                                    "محادثة خاصة بينك وبين آرام (${chat.kind.labelAr}: " +
+                                        "${chat.topic}). ما يقال هنا خاص ولا يُنشر في " +
+                                        "المجموعة. رد طبيعياً باختصار.
+" +
+                                        chat.messages.takeLast(12).joinToString("
+") {
+                                            "${agentName(it.authorId)}: ${it.text}"
+                                        }
+                                )
+                            }
+                            reply.getOrNull()?.let { text2 ->
+                                privateStore.sendMessage(
+                                    chatId, agent.id, text2.take(2000),
+                                    System.currentTimeMillis()
+                                )
+                                saveLeaderPrivate()
+                            } ?: run {
+                                status = "تعذّر رد ${agent.arabicName} خاصاً: " +
+                                    (reply.exceptionOrNull()?.message ?: "لا مفتاح متاح")
+                            }
+                        }
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -1307,6 +1590,137 @@ private fun LoginWebViewDialog(
                         Text("لاحقاً", color = WsSilver)
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Private chats list + one open private conversation (agent↔Aram). */
+@Composable
+private fun PrivateChatsOverlay(
+    store: PrivateChatStore,
+    tick: Int,
+    agentName: (String) -> String,
+    onBack: () -> Unit,
+    openChatId: String?,
+    onOpenChat: (String?) -> Unit,
+    onChanged: () -> Unit,
+    onSendToAgent: (String, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val chats = remember(tick) {
+        store.chatsVisibleTo(DEFAULT_USER_ID).sortedByDescending { it.createdAtMs }
+    }
+    val open = openChatId?.let { store.chat(it) }
+    var draft by remember(openChatId) { mutableStateOf("") }
+    Column(modifier.background(WsBg).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { if (open != null) onOpenChat(null) else onBack() }) {
+                Text("رجوع", color = WsGold)
+            }
+            Text(
+                if (open == null) "المحادثات الخاصة"
+                else "خاصة: ${agentName(open.initiatorId)} ↔ ${agentName(open.peerId)}",
+                color = WsSilver, fontSize = 17.sp, fontWeight = FontWeight.Bold
+            )
+        }
+        Text(
+            "ما يقال هنا خاص ولا يُنشر في المجموعة إلا بموافقة الطرفين. " +
+                "الشكاوى يستطيع القائد/آرام التدخل فيها.",
+            color = WsMuted, fontSize = 11.5.sp
+        )
+        Spacer(Modifier.height(10.dp))
+        if (open == null) {
+            if (chats.isEmpty()) {
+                Text(
+                    "لا محادثات خاصة بعد. حين يحتاج وكيل أن يكلمك على انفراد " +
+                        "(فكرة أو شكوى أو ضرورة) ستظهر هنا مع إشعار.",
+                    color = WsMuted, fontSize = 13.sp
+                )
+            }
+            chats.forEach { chat ->
+                Surface(
+                    color = WsPanel, shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                        .border(1.dp, WsGoldSoft, RoundedCornerShape(14.dp))
+                        .clickable { onOpenChat(chat.id) }
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(
+                            "${agentName(chat.initiatorId)} ↔ ${agentName(chat.peerId)}" +
+                                " • ${chat.kind.labelAr}" +
+                                if (chat.isActive) "" else " • مغلقة",
+                            color = WsSilver, fontWeight = FontWeight.Bold, fontSize = 13.sp
+                        )
+                        Text(chat.topic, color = WsMuted, fontSize = 12.sp, maxLines = 2)
+                        Text(
+                            "${chat.messages.size} رسالة",
+                            color = WsAccent, fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(Modifier.weight(1f)) {
+                open.messages.forEach { message ->
+                    val mine = message.authorId == DEFAULT_USER_ID
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                        horizontalArrangement =
+                            if (mine) Arrangement.End else Arrangement.Start
+                    ) {
+                        Surface(
+                            color = if (mine) Color(0xFF0B4F3A) else WsPanel,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.border(
+                                1.dp, WsGoldSoft, RoundedCornerShape(14.dp)
+                            )
+                        ) {
+                            Column(Modifier.padding(horizontal = 11.dp, vertical = 7.dp)) {
+                                Text(
+                                    agentName(message.authorId),
+                                    color = WsGold, fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                SelectionContainer {
+                                    Text(message.text, color = WsSilver, fontSize = 13.5.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (open.isActive) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        draft, { draft = it }, modifier = Modifier.weight(1f),
+                        label = { Text("رسالة خاصة") }
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        enabled = draft.isNotBlank(),
+                        onClick = {
+                            val text = draft.trim()
+                            draft = ""
+                            val result = store.sendMessage(
+                                open.id, DEFAULT_USER_ID, text,
+                                System.currentTimeMillis()
+                            )
+                            if (result is PrivateChatResult.Ok) {
+                                onChanged()
+                                onSendToAgent(open.id, text)
+                            }
+                        }
+                    ) { Text("إرسال") }
+                }
+                TextButton(onClick = {
+                    store.closeChat(
+                        open.id, DEFAULT_USER_ID, "انتهى الموضوع",
+                        System.currentTimeMillis()
+                    )
+                    onChanged()
+                    onOpenChat(null)
+                }) { Text("إنهاء المحادثة والرجوع للمجموعة", color = WsWarn) }
             }
         }
     }

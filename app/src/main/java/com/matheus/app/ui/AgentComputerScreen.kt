@@ -870,6 +870,97 @@ fun AgentComputerScreen(
                 Text(notice, color = AcWarn, fontSize = 11.sp, lineHeight = 15.sp)
             }
 
+            // Shared computer session: a colleague joins this agent's
+            // real workspace to inspect/fix a fault together. Joining
+            // takes a lock file and every join/leave is audit-logged
+            // in the workspace (who did what, when).
+            run {
+                var guestId by remember(agentId) { mutableStateOf<String?>(null) }
+                var joined by remember(agentId) { mutableStateOf(false) }
+                GoldCard(borderColor = AcGoldSoft) {
+                    Text(
+                        "🤝 جلسة كمبيوتر مشتركة — استعراض وتفقد خلل مع زميل",
+                        color = AcSilver, fontSize = 12.5.sp, fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        if (joined && guestId != null)
+                            "${WorkshopAgents.byId(guestId!!)?.arabicName} متصل الآن " +
+                                "بكمبيوتر ${agent?.arabicName} (قفل جلسة + سجل تدقيق " +
+                                "في مساحة العمل). الكتابة الحساسة تبقى بإذن آرام."
+                        else "اختر زميلاً ليتصل بهذا الكمبيوتر ويتفقد العمل حياً مع صاحبه.",
+                        color = AcMuted, fontSize = 11.sp, lineHeight = 15.sp
+                    )
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        WorkshopAgents.all.filter { it.id != agentId }.forEach { other ->
+                            Surface(
+                                color = if (guestId == other.id) AcGold else AcPanel,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .border(1.dp, AcGoldSoft, RoundedCornerShape(50))
+                                    .clickable { guestId = other.id }
+                            ) {
+                                Text(
+                                    other.arabicName,
+                                    color = if (guestId == other.id)
+                                        Color(0xFF1B1405) else AcSilver,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(
+                                        horizontal = 10.dp, vertical = 5.dp
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = guestId != null && !joined,
+                            onClick = {
+                                val guest = guestId ?: return@Button
+                                runCatching {
+                                    val dir = computer.workspaceDir()
+                                    dir.mkdirs()
+                                    java.io.File(dir, ".shared-session.lock")
+                                        .writeText(
+                                            "guest=$guest owner=$agentId " +
+                                                "at=${System.currentTimeMillis()}"
+                                        )
+                                    java.io.File(dir, "shared-session.log")
+                                        .appendText(
+                                            "${System.currentTimeMillis()} JOIN " +
+                                                "$guest -> $agentId\n"
+                                        )
+                                }.onSuccess {
+                                    joined = true
+                                    notice = "اتصل ${WorkshopAgents.byId(guest)?.arabicName} " +
+                                        "بكمبيوتر ${agent?.arabicName} وسُجّل في سجل الجلسة"
+                                }.onFailure {
+                                    notice = "تعذّر بدء الجلسة المشتركة: ${it.message}"
+                                }
+                            }
+                        ) { Text("اتصال مشترك", fontSize = 11.sp) }
+                        OutlinedButton(
+                            enabled = joined,
+                            onClick = {
+                                runCatching {
+                                    val dir = computer.workspaceDir()
+                                    java.io.File(dir, "shared-session.log")
+                                        .appendText(
+                                            "${System.currentTimeMillis()} LEAVE " +
+                                                "$guestId -> $agentId\n"
+                                        )
+                                    java.io.File(dir, ".shared-session.lock").delete()
+                                }
+                                joined = false
+                                notice = "انتهت الجلسة المشتركة وحُرّر القفل"
+                            }
+                        ) { Text("إنهاء الجلسة", fontSize = 11.sp) }
+                    }
+                }
+            }
+
             ScrollableTabRow(
                 selectedTabIndex = tab.ordinal,
                 containerColor = AcPanel,

@@ -31,8 +31,8 @@ import kotlin.math.roundToInt
 /**
  * Swipe-to-reply wrapper, shared by chat surfaces.
  *
- * Aram's rule: swipe LEFT only (never right). Dragging the content to
- * the left reveals a reply badge on the right edge; releasing past the
+ * Aram's rule: swipe RIGHT only (never left) — reversed at Aram's request.
+ * Dragging the content to the right reveals a reply badge on the left edge; releasing past the
  * threshold fires [onReply], releasing below it cancels and the content
  * springs back. Rightward drags are ignored entirely. Vertical
  * scrolling of a surrounding LazyColumn is untouched.
@@ -49,13 +49,13 @@ fun SwipeToReplyBox(
     val density = LocalDensity.current
     val thresholdPx = with(density) { 56.dp.toPx() }
     val maxPx = with(density) { 76.dp.toPx() }
-    val progress = (-offsetX.value / thresholdPx).coerceIn(0f, 1f)
+    val progress = (offsetX.value / thresholdPx).coerceIn(0f, 1f)
 
     Box(modifier) {
-        if (offsetX.value < 0f) {
+        if (offsetX.value > 0f) {
             Box(
                 Modifier
-                    .align(Alignment.CenterEnd)
+                    .align(Alignment.CenterStart)
                     .padding(horizontal = 6.dp)
                     .size(30.dp)
                     .scale(0.6f + 0.4f * progress)
@@ -79,7 +79,7 @@ fun SwipeToReplyBox(
                         onDragEnd = {
                             // Left swipe only: trigger past threshold,
                             // otherwise cancel (spring back, no reply).
-                            val triggered = offsetX.value <= -thresholdPx
+                            val triggered = offsetX.value >= thresholdPx
                             scope.launch {
                                 offsetX.animateTo(0f, tween(180))
                                 if (triggered) onReply()
@@ -90,10 +90,10 @@ fun SwipeToReplyBox(
                         }
                     ) { change, dragAmount ->
                         change.consume()
-                        // Left only: rightward movement never moves the
-                        // bubble (clamped at 0), left is capped at maxPx.
+                        // Right only: leftward movement never moves the
+                        // bubble (clamped at 0), right is capped at maxPx.
                         val target = (offsetX.value + dragAmount)
-                            .coerceIn(-maxPx, 0f)
+                            .coerceIn(0f, maxPx)
                         scope.launch { offsetX.snapTo(target) }
                     }
                 }
@@ -103,16 +103,16 @@ fun SwipeToReplyBox(
     }
 }
 
-/** Pure left-only swipe logic (unit-testable without Compose). */
+/** Pure right-only swipe logic (unit-testable without Compose). */
 object SwipeReplyLogic {
-    /** Clamp a drag offset: left up to [maxPx], right never moves. */
+    /** Clamp a drag offset: right up to [maxPx], left never moves. */
     fun clampOffset(current: Float, dragAmount: Float, maxPx: Float): Float =
-        (current + dragAmount).coerceIn(-maxPx, 0f)
+        (current + dragAmount).coerceIn(0f, maxPx)
 
-    /** Reply fires only when released at/past the left threshold. */
+    /** Reply fires only when released at/past the right threshold. */
     fun triggered(offsetX: Float, thresholdPx: Float): Boolean =
-        offsetX <= -thresholdPx
+        offsetX >= thresholdPx
 
     fun progress(offsetX: Float, thresholdPx: Float): Float =
-        if (thresholdPx <= 0f) 0f else (-offsetX / thresholdPx).coerceIn(0f, 1f)
+        if (thresholdPx <= 0f) 0f else (offsetX / thresholdPx).coerceIn(0f, 1f)
 }

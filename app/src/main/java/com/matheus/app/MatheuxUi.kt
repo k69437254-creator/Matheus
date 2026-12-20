@@ -160,6 +160,9 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
         mutableStateOf(SystemReportSettings.isEnabled(context))
     }
     var showActivationWizard by remember { mutableStateOf(false) }
+    var smartKey by remember { mutableStateOf("") }
+    var smartBusy by remember { mutableStateOf(false) }
+    var smartResult by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
     fun fetchModels(provider: AiProvider, id: String) {
@@ -254,6 +257,58 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
                                 else "عُطّل تقرير النظام"
                         }
                     )
+                }
+            }
+        }
+        item {
+            Surface(
+                color = ChatPanel, shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .border(1.5.dp, ChatGold, RoundedCornerShape(16.dp))
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("🔑 إضافة مفتاح ذكية — الصقه فقط", color = Color.White,
+                        fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(
+                        "الصق أي مفتاح API هنا فقط: يتعرف التطبيق على مزوده من صيغته، " +
+                            "يتحقق منه بطلب خفيف رسمي ثم يجرّب نماذجه المرشحة، ويختار " +
+                            "أفضل نموذج عامل ويحفظ المفتاح مشفراً بعد نجاحه فقط. " +
+                            "لا يُعرض المفتاح ولا يُحفظ إن فشل.",
+                        color = ChatMuted, fontSize = 11.sp, lineHeight = 16.sp
+                    )
+                    OutlinedTextField(
+                        smartKey, { smartKey = it.trim() },
+                        label = { Text("المفتاح") }, singleLine = true,
+                        visualTransformation =
+                            androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        enabled = !smartBusy && smartKey.length >= 12,
+                        onClick = {
+                            val pasted = smartKey
+                            smartBusy = true
+                            smartResult = "جارٍ التعرف على المزود والتحقق الرسمي…"
+                            scope.launch {
+                                val outcome = withContext(Dispatchers.IO) {
+                                    com.matheus.app.ai.workshop.SmartKeyIntake
+                                        .probeAndInstall(pasted, vault, settings, readinessStore)
+                                }
+                                smartBusy = false
+                                smartResult = outcome
+                                if (outcome.startsWith("✓")) {
+                                    smartKey = ""
+                                    refresh++
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (smartBusy) "جارٍ الفحص…" else "تعرّف وفعّل تلقائياً")
+                    }
+                    if (smartResult.isNotBlank()) {
+                        Text(smartResult, color = ChatSilver, fontSize = 12.sp,
+                            lineHeight = 18.sp)
+                    }
                 }
             }
         }
@@ -962,9 +1017,38 @@ fun MatheuxDashboard(
             pinnedTaskStatus = ""
         }
     }
+    // Reading-position preservation (same logic as the workshop):
+    // arrivals while Aram reads above never drag him down; a badge
+    // counts new messages and jumps to the bottom on tap.
+    var chatScroll by remember {
+        mutableStateOf(com.matheus.app.ui.ChatScrollLogic.initial(0))
+    }
+    var lastChatCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(listState) {
+        androidx.compose.runtime.snapshotFlow {
+            listState.firstVisibleItemIndex to
+                (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+                    ?: listState.firstVisibleItemIndex)
+        }.collect { (first, lastVisible) ->
+            chatScroll = com.matheus.app.ui.ChatScrollLogic.onScroll(
+                chatScroll, first, messages.size, lastVisible
+            )
+        }
+    }
     LaunchedEffect(messages.size, busy) {
-        val target = messages.size + if (busy) 1 else 0
-        if (target > 0) runCatching { listState.animateScrollToItem(target - 1) }
+        val total = messages.size + if (busy) 1 else 0
+        val sentByUser = messages.lastOrNull()?.role == "user" &&
+            messages.size > lastChatCount
+        val decision = com.matheus.app.ui.ChatScrollLogic.onMessagesArrived(
+            chatScroll.copy(totalCount = lastChatCount), total, sentByUser
+        )
+        chatScroll = decision.state
+        lastChatCount = total
+        if (decision.action == com.matheus.app.ui.ScrollAction.SCROLL_TO_BOTTOM &&
+            decision.targetIndex != null && total > 0
+        ) {
+            runCatching { listState.animateScrollToItem(decision.targetIndex) }
+        }
     }
 
     fun send(rawText: String) {
@@ -1517,6 +1601,34 @@ fun MatheuxDashboard(
                                 Text("جاري الكتابة…", color = ChatMuted, fontSize = 12.sp)
                             }
                         }
+                    }
+                }
+            }
+            if (chatScroll.showNewMessagesBadge) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Surface(
+                        color = ChatGold, shape = RoundedCornerShape(50),
+                        modifier = Modifier.clickable {
+                            chatScroll = com.matheus.app.ui.ChatScrollLogic
+                                .onJumpToBottomClicked(chatScroll).state
+                            scope.launch {
+                                val total = listState.layoutInfo.totalItemsCount
+                                if (total > 0) runCatching {
+                                    listState.animateScrollToItem(total - 1)
+                                }
+                            }
+                        }
+                    ) {
+                        Text(
+                            "⬇ " + com.matheus.app.ui.ChatScrollLogic
+                                .newMessagesLabel(chatScroll.unseenCount),
+                            color = Color(0xFF1B1405), fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
                     }
                 }
             }

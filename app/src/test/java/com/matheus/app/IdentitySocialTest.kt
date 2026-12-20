@@ -40,10 +40,10 @@ class IdentitySocialTest {
     @Test fun modernNamesDistributedAndIdsUnchanged() {
         assertEquals(11, WorkshopAgents.all.size)
         val expected = mapOf(
-            "gemini" to "Matheux", "groq" to "Kratos", "openai" to "Ethan",
-            "anthropic" to "Michael", "deepseek" to "Noah", "xai" to "Dylan",
+            "gemini" to "Matheux", "groq" to "Kratos", "openai" to "Seraphina",
+            "anthropic" to "Michael", "deepseek" to "Noah", "xai" to "Aurelia",
             "mistral" to "Rose", "together" to "Ishtar", "nvidia" to "Marcus",
-            "openrouter" to "Julian", "sambanova" to "Lucas"
+            "openrouter" to "Julian", "sambanova" to "Celestine"
         )
         expected.forEach { (id, name) -> assertEquals(name, agent(id).displayName) }
         // No Arabic titles as names anymore; names are distinct.
