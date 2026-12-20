@@ -131,3 +131,5 @@ are preserved.
   (Meta/WhatsApp, Plaid Link, LinkedIn, paid X…) cannot be "connected"
   until Aram completes those official steps; the UI says so.
 - ARTEX remains not integrated (previous batch) and is not claimed.
+
+CI note: build+unit tests green on 4224a51/8097b9b/48b82ad; emulator job failed 3x (historically flaky on this branch: ~1 success per 3-4 runs); re-running on this head.
