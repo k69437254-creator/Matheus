@@ -156,6 +156,8 @@ fun createScene3DWebView(
                 val bytes = when (route) {
                     Scene3DPage.Route.PAGE ->
                         Scene3DPage.html.toByteArray(Charsets.UTF_8)
+                    Scene3DPage.Route.BOOT ->
+                        Scene3DPage.bootScript.toByteArray(Charsets.UTF_8)
                     Scene3DPage.Route.SCRIPT ->
                         Scene3DPage.script.toByteArray(Charsets.UTF_8)
                     Scene3DPage.Route.SCENE_JSON -> sceneJson

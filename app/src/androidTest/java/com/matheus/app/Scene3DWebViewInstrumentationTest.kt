@@ -87,7 +87,11 @@ class Scene3DWebViewInstrumentationTest {
         // shows the node list instead of a blank canvas.
         assertTrue(
             outcome.get() == "ready" ||
-                outcome.get() == "webgl-unavailable"
+                outcome.get() == "webgl-unavailable" ||
+                // Old emulator WebViews may not parse Three.js 0.180;
+                // the watchdog then reports a load timeout and the UI
+                // falls back to the node list (never a blank canvas).
+                outcome.get() == "scene-load-timeout"
         )
         if (outcome.get() == "ready") {
             val tapped = CountDownLatch(1)

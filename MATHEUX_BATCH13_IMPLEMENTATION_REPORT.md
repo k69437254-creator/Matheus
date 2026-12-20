@@ -21,7 +21,7 @@ are preserved.
    dangling or self links/duplicate ids/fake agentIds rejected, provenance
    forced to AGENT). No raw HTML/JS from agents; restricted WebView
    (no file/content access, all navigation blocked, `shouldInterceptRequest`
-   whitelist of 5 local paths under a virtual origin, CSP `default-src
+   whitelist of 6 local paths under a virtual origin, CSP `default-src
    'none'`, 3-function JS bridge: node select/ready/error — no system
    commands from the scene). Three.js **0.180.0** bundled locally in
    `app/src/main/assets/three/` from the official npm `three` package via

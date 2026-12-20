@@ -16,10 +16,11 @@ object Scene3DPage {
     const val PAGE_URL = "$ORIGIN/scene3d.html"
 
     /** Whitelisted routes; anything else is refused by the WebView. */
-    enum class Route { PAGE, SCRIPT, SCENE_JSON, THREE_MODULE, THREE_CORE }
+    enum class Route { PAGE, BOOT, SCRIPT, SCENE_JSON, THREE_MODULE, THREE_CORE }
 
     fun routeFor(url: String): Route? = when (url) {
         PAGE_URL -> Route.PAGE
+        "$ORIGIN/scene3d-boot.js" -> Route.BOOT
         "$ORIGIN/scene3d.js" -> Route.SCRIPT
         "$ORIGIN/scene.json" -> Route.SCENE_JSON
         "$ORIGIN/three/three.module.min.js" -> Route.THREE_MODULE
@@ -35,7 +36,7 @@ object Scene3DPage {
 
     fun mimeType(route: Route): String = when (route) {
         Route.PAGE -> "text/html"
-        Route.SCRIPT, Route.THREE_MODULE, Route.THREE_CORE ->
+        Route.BOOT, Route.SCRIPT, Route.THREE_MODULE, Route.THREE_CORE ->
             "text/javascript"
         Route.SCENE_JSON -> "application/json"
     }
@@ -58,9 +59,26 @@ object Scene3DPage {
         <body>
         <div id="scene"></div>
         <div id="hint">اسحب للتدوير • قرّب بإصبعين أو عجلة الفأرة • اضغط عقدة لعرض معلوماتها</div>
+        <script src="/scene3d-boot.js"></script>
         <script type="module" src="/scene3d.js"></script>
         </body>
         </html>
+    """.trimIndent()
+
+    // Classic-script watchdog: if the module script cannot even parse
+    // on an old WebView (or WebGL init hangs), no ready/error would
+    // ever fire and the card would spin forever. This reports a
+    // load timeout so the UI falls back to the node list honestly.
+    val bootScript: String = """
+        window.__sceneReady = false;
+        window.__sceneError = false;
+        setTimeout(function () {
+          if (!window.__sceneReady && !window.__sceneError &&
+              window.MatheuxScene3D) {
+            window.__sceneError = true;
+            window.MatheuxScene3D.onError('scene-load-timeout');
+          }
+        }, 10000);
     """.trimIndent()
 
     // Plain JS (no Kotlin string templates inside): deterministic
@@ -71,7 +89,7 @@ object Scene3DPage {
         import * as THREE from '/three/three.module.min.js';
 
         const bridge = window.MatheuxScene3D || null;
-        function fail(code) { if (bridge) bridge.onError(String(code).slice(0, 80)); }
+        function fail(code) { window.__sceneError = true; if (bridge) bridge.onError(String(code).slice(0, 80)); }
 
         let renderer;
         try {
@@ -318,7 +336,7 @@ object Scene3DPage {
           if (data.focus && nodeObjects.has(data.focus)) select(data.focus, false);
           resize();
           renderer.render(scene, camera);
-          if (bridge) bridge.onReady();
+          window.__sceneReady = true; if (bridge) bridge.onReady();
         }).catch(function (e) { fail(e && e.message ? e.message : 'load-failed'); });
 
         const clock = new THREE.Clock();
