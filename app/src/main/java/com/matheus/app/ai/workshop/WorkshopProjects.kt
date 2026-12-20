@@ -4,6 +4,7 @@ import android.content.Context
 import com.matheus.app.ai.computer.AgentComputers
 import com.matheus.app.ai.computer.AgentMemories
 import com.matheus.app.ai.computer.AgentProfiles
+import com.matheus.app.ai.connectors.ConnectorTools
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -900,7 +901,7 @@ object AgentToolCallParser {
         // Loop meta-tools: plan / verify / learn / finish
         "plan", "verify", "ask_user",
         "request_permission", "remember", "finish"
-    ) + GitHubTools.TOOL_NAMES
+    ) + GitHubTools.TOOL_NAMES + ConnectorTools.TOOL_NAMES
 
     fun parse(reply: String): AgentToolCall? {
         val block = Regex("""```tool\s*(\{.*?\})\s*```""", RegexOption.DOT_MATCHES_ALL)
@@ -945,6 +946,7 @@ object AgentToolCallParser {
         - finish {"result","files":"ملفات أنشأتها مفصولة بفواصل","verify_command":"أمر تحقق اختياري"}: إنهاء بنتيجة تُتحقق آلياً؛ إن فشل التحقق ستُعاد إليك المشكلة لإصلاحها
         لا تتجاوز تسجيل دخول أو CAPTCHA أو حاجزاً مدفوعاً في الويب؛ توقف واشرح. اذكر المصادر عند استخدام الويب.
         ${GitHubTools.specForPrompt()}
+        ${ConnectorTools.specForPrompt()}
         لا تخترع نتائج أدوات؛ انتظر الملاحظة الحقيقية بعد كل استدعاء.
     """.trimIndent()
 }
@@ -1590,6 +1592,11 @@ class ProjectExecutor(
                     "حُفظ في ذاكرتك."
                 }
                 in GitHubTools.TOOL_NAMES -> GitHubTools.execute(github, agent.id, call.tool, args)
+                in ConnectorTools.TOOL_NAMES -> {
+                    val ctx = context
+                    if (ctx == null) "أدوات الموصّلات تحتاج سياق التطبيق؛ لم يُنفَّذ شيء."
+                    else ConnectorTools.execute(ctx, agent.id, call.tool, args, gate)
+                }
                 else -> "أداة غير معروفة: ${call.tool}"
             }
         }.getOrElse { error -> "خطأ أداة ${call.tool}: ${error.message ?: error.javaClass.simpleName}" }

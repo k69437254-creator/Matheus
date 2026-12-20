@@ -186,7 +186,16 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
     LaunchedEffect(screen) { AssistantPresence.setScreen(screen) }
     BackHandler(enabled = screen != AppScreen.HOME) { screen = AppScreen.HOME }
     MaterialTheme(colorScheme = darkColorScheme(background = Ink, surface = Panel, primary = Silver, secondary = BlueGrey)) {
+        // Item 4: inside a chat (Matheux / workshop incl. private
+        // chats) the bottom menus disappear — conversation only.
+        // Chat screens stay composed after first visit so draft and
+        // reading position survive leaving and returning.
+        var visitedMatheux by remember { mutableStateOf(false) }
+        var visitedWorkshop by remember { mutableStateOf(false) }
+        if (screen == AppScreen.MATHEUX) visitedMatheux = true
+        if (screen == AppScreen.WORKSHOP) visitedWorkshop = true
         Scaffold(containerColor = Ink, bottomBar = {
+          if (!screen.isChat) {
             val navColors = NavigationBarItemDefaults.colors(
                 selectedIconColor = NavGold, selectedTextColor = NavGold,
                 unselectedIconColor = Color(0xFFE9E4D8), unselectedTextColor = Color(0xFFB9C4BC),
@@ -199,6 +208,7 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                 NavigationBarItem(bottom == AppScreen.WORKSHOP, { screen = AppScreen.WORKSHOP }, icon = { Icon(Icons.Default.Groups, null) }, label = { Text("ورشة الوكلاء") }, colors = navColors)
                 NavigationBarItem(bottom == AppScreen.SETTINGS, { screen = AppScreen.SETTINGS }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("الإعدادات") }, colors = navColors)
             }
+          }
         }) { pad ->
             when (screen) {
                 AppScreen.WEB_API -> SubSection(screen.titleAr, { screen = AppScreen.HOME }, Modifier.padding(pad)) {
@@ -210,17 +220,33 @@ private fun MatheusScreen(inspect: (Uri, () -> Boolean, (AnalysisProgress) -> Un
                 AppScreen.APK -> SubSection(screen.titleAr, { screen = AppScreen.HOME }, Modifier.padding(pad)) {
                     ApkDashboard(picker, report, loading, message, analysisProgress, { cancellation.set(true); analysisJob?.cancel() }, dexRequest, { dexRequest = null }, Modifier.weight(1f))
                 }
-                AppScreen.MATHEUX -> MatheuxDashboard(
-                    report, frida,
-                    onOpenDex = { query -> dexRequest = query; screen = AppScreen.APK },
-                    onNavigate = { target -> screen = target },
-                    modifier = Modifier.padding(pad)
-                )
-                AppScreen.WORKSHOP -> WorkshopScreen(
-                    report, frida,
-                    onOpenSettings = { screen = AppScreen.SETTINGS },
-                    modifier = Modifier.padding(pad)
-                )
+                AppScreen.MATHEUX, AppScreen.WORKSHOP -> Box(Modifier.padding(pad).fillMaxSize()) {
+                    if (visitedMatheux) {
+                        Box(
+                            if (screen == AppScreen.MATHEUX) Modifier.fillMaxSize()
+                            else Modifier.size(0.dp)
+                        ) {
+                            MatheuxDashboard(
+                                report, frida,
+                                onOpenDex = { query -> dexRequest = query; screen = AppScreen.APK },
+                                onNavigate = { target -> screen = target },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                    if (visitedWorkshop) {
+                        Box(
+                            if (screen == AppScreen.WORKSHOP) Modifier.fillMaxSize()
+                            else Modifier.size(0.dp)
+                        ) {
+                            WorkshopScreen(
+                                report, frida,
+                                onOpenSettings = { screen = AppScreen.SETTINGS },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
                 AppScreen.SETTINGS -> AiProvidersDashboard(Modifier.padding(pad))
                 AppScreen.HOME -> HomeDashboard(
                     openApk = { screen = AppScreen.APK },

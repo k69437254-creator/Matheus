@@ -430,6 +430,8 @@ fun WorkshopPanel(
                 ) {
                     WorkshopMessageBubble(
                         message = message,
+                        availability = availability,
+                        allMessages = visibleMessages,
                         replyTarget = byId[message.replyToId],
                         firstOfRun = firstOfRun,
                         // Green dot = saved key, red = no key; null
@@ -752,6 +754,8 @@ private fun TypingDots() {
 @Composable
 private fun WorkshopMessageBubble(
     message: WorkshopMessage,
+    availability: List<AgentAvailability> = emptyList(),
+    allMessages: List<WorkshopMessage> = emptyList(),
     replyTarget: WorkshopMessage?,
     firstOfRun: Boolean,
     ready: Boolean? = null,
@@ -890,7 +894,10 @@ private fun WorkshopMessageBubble(
                     )
                 }
                 message.richCard?.let { card ->
-                    RichCardInBubble(card, onCardAction, onOpenComputer, message.authorId)
+                    RichCardInBubble(
+                        card, onCardAction, onOpenComputer, message.authorId,
+                        availability, allMessages
+                    )
                 }
                 if (showReactionPicker) {
                     Row(
@@ -1340,7 +1347,9 @@ private fun RichCardInBubble(
     card: com.matheus.app.ai.workshop.RichCard,
     onCardAction: (String, com.matheus.app.ai.workshop.RichCard?) -> Unit = { _, _ -> },
     onOpenComputer: (String) -> Unit = {},
-    authorId: String = ""
+    authorId: String = "",
+    availability: List<AgentAvailability> = emptyList(),
+    allMessages: List<WorkshopMessage> = emptyList()
 ) {
     var expanded by remember(card.title, card.url) { mutableStateOf(false) }
     val icon = when (card.type) {
@@ -1354,6 +1363,7 @@ private fun RichCardInBubble(
         com.matheus.app.ai.workshop.RichCardType.PERMISSION -> "✋"
         com.matheus.app.ai.workshop.RichCardType.QUESTION -> "❓"
         com.matheus.app.ai.workshop.RichCardType.LINKS -> "🔗"
+        com.matheus.app.ai.workshop.RichCardType.SCENE_3D -> "🧊"
     }
     Surface(
         color = WcPanel, shape = RoundedCornerShape(14.dp),
@@ -1397,6 +1407,39 @@ private fun RichCardInBubble(
                         ) androidx.compose.ui.text.font.FontFamily.Monospace
                         else androidx.compose.ui.text.font.FontFamily.Default
                     )
+                }
+            }
+            if (card.type ==
+                com.matheus.app.ai.workshop.RichCardType.SCENE_3D
+            ) {
+                // Folded by default inside the bubble; expanding only
+                // grows this card in place, so the draft and reading
+                // position survive. The scene is built from real app
+                // state (or strictly validated agent data) — see
+                // Scene3D.kt. Folding again disposes the WebView.
+                if (!expanded) {
+                    TextButton(onClick = { expanded = true }) {
+                        Text(
+                            "فتح المشهد ثلاثي الأبعاد",
+                            color = WcGold, fontSize = 12.sp
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                    com.matheus.app.ai.workshop.Scene3DCardContent(
+                        card = card,
+                        availability = availability,
+                        messages = allMessages,
+                        authorId = authorId,
+                        onCardAction = onCardAction,
+                        onOpenComputer = onOpenComputer
+                    )
+                    TextButton(onClick = { expanded = false }) {
+                        Text(
+                            "طيّ المشهد والعودة للمحادثة",
+                            color = WcMuted, fontSize = 12.sp
+                        )
+                    }
                 }
             }
             val effectiveOptions = card.options.ifEmpty {

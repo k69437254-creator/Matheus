@@ -1,0 +1,115 @@
+package com.matheus.app
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.matheus.app.ai.workshop.Scene3DData
+import com.matheus.app.ai.workshop.Scene3DPage
+import com.matheus.app.ai.workshop.SceneNode
+import com.matheus.app.ai.workshop.SceneNodeKind
+import com.matheus.app.ai.workshop.createScene3DWebView
+import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * On-device check of the restricted scene WebView: bundled Three.js
+ * assets are present and hash-pinned, the local page becomes ready
+ * (or reports WebGL unavailable, which the UI turns into the node
+ * list), node selection crosses only the narrow bridge, and external
+ * navigation is blocked.
+ */
+@RunWith(AndroidJUnit4::class)
+class Scene3DWebViewInstrumentationTest {
+
+    @Test fun bundledThreeJsAssetsMatchPinnedHashes() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val expected = mapOf(
+            "three/three.module.min.js" to
+                "e2b5ee6bccd38fd6d8a2428546b83c5f2426d84b152ef82be8055556e3b40eb6",
+            "three/three.core.min.js" to
+                "61ba0df005b05991361d040d8ff670e1aadfd0ce7aeebd1fdb0725957a8957de"
+        )
+        for ((path, hash) in expected) {
+            val bytes = context.assets.open(path).use { it.readBytes() }
+            val actual = MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+            assertEquals(path, hash, actual)
+        }
+    }
+
+    @Test fun sceneLoadsSelectsNodeAndBlocksExternalNavigation() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val scene = Scene3DData(
+            nodes = listOf(
+                SceneNode("workshop", "ورشة الوكلاء", SceneNodeKind.TOPIC),
+                SceneNode("agent-gemini", "Matheux", SceneNodeKind.AGENT)
+            ),
+            focusNodeId = "workshop"
+        )
+        val readyOrError = CountDownLatch(1)
+        val outcome = AtomicReference<String?>(null)
+        val selected = AtomicReference<String?>(null)
+        val main = Handler(Looper.getMainLooper())
+        val created = CountDownLatch(1)
+        lateinit var webView: android.webkit.WebView
+        main.post {
+            webView = createScene3DWebView(
+                context, scene,
+                onNodeSelected = { selected.set(it) },
+                onReady = {
+                    outcome.set("ready"); readyOrError.countDown()
+                },
+                onError = { code ->
+                    outcome.set(code); readyOrError.countDown()
+                }
+            )
+            created.countDown()
+        }
+        assertTrue(created.await(10, TimeUnit.SECONDS))
+        assertTrue(
+            "scene neither ready nor errored",
+            readyOrError.await(20, TimeUnit.SECONDS)
+        )
+        // WebGL-less emulators legitimately report this; the card then
+        // shows the node list instead of a blank canvas.
+        assertTrue(
+            outcome.get() == "ready" ||
+                outcome.get() == "webgl-unavailable"
+        )
+        if (outcome.get() == "ready") {
+            val tapped = CountDownLatch(1)
+            main.post {
+                webView.evaluateJavascript(
+                    "window.__sceneSelect('agent-gemini');" +
+                        "window.MatheuxScene3D.onNodeSelected('agent-gemini');" +
+                        "window.MatheuxScene3D.onNodeSelected('ghost');",
+                    null
+                )
+                // Page-initiated external navigation must be refused.
+                webView.evaluateJavascript(
+                    "window.location.href='https://example.com/'", null
+                )
+                main.postDelayed({ tapped.countDown() }, 800)
+            }
+            assertTrue(tapped.await(10, TimeUnit.SECONDS))
+            assertEquals("agent-gemini", selected.get())
+            val url = AtomicReference<String?>(null)
+            val read = CountDownLatch(1)
+            main.post {
+                url.set(webView.url)
+                webView.destroy()
+                read.countDown()
+            }
+            assertTrue(read.await(10, TimeUnit.SECONDS))
+            assertEquals(Scene3DPage.PAGE_URL, url.get())
+        }
+    }
+}

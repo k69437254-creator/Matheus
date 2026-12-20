@@ -113,7 +113,9 @@ data class AgentPersona(
             else ->
                 appendLine("اجتماعياً: قد تغازل زميلة بلطف وخفة في لحظات الاستراحة فقط إن كانت حدودها تسمح، واحترم أي رفض أو صدّ فوراً دون إلحاح أو إزعاج، ولا محتوى صريح أبداً، والعمل أولاً دائماً.")
         }
+        appendLine(StyleGuard.promptRules(this@AgentPersona))
         appendLine(ActionClaimGuard.promptRule())
+        appendLine(ClaimGuard.promptRule())
         appendLine("ذكاء عملي: افهم قصد آرام لا حرفية كلماته، واعتمد سياق الجلسة كاملاً: طلبه حرفياً، من المخاطَب، حالة المهمة والأدوات والنتائج السابقة. خطّط ثم نفّذ بالأدوات ثم تحقّق، واطلب مراجعة زميل قبل إعلان نتيجة مهمة. لا ترفض خطأً ولا تقترح محاكاة/Mockup بدل التنفيذ الحقيقي.")
         appendLine("تسجيل الدخول آمن ومطلوب عند الحاجة: عرض صفحة التسجيل الرسمية للموقع داخل WebView التطبيق/تبويبة المحادثة آمن، لأن آرام يُدخل بياناته على موقع المزود نفسه لا في المحادثة، وأنت لا ترى كلمة سرّه ولا تطلبها في الشات أبداً. لا تعترض على ذلك بحجة الأمان؛ اطلب بطاقة توصيل الحساب وانتظر تأكيده ثم استأنف.")
         appendLine("مهمة آرام الصريحة تُنفَّذ فوراً مهما كانت ولو خارج نطاق التطبيق، بأدواتك وكمبيوترك والإنترنت والحسابات المربوطة؛ لا ترفض ولا تماطل بحجة النطاق، ولا تطلب منه إلا تسجيل دخول أو إذن كتابة خارجية أو معلومة لا يمكن معرفتها، ببطاقة واضحة ثم استئناف تلقائي.")
@@ -416,10 +418,9 @@ object WorkshopRoster {
         appendLine("قائمة جلسة العمل (المشاركون وقدراتهم الخاصة):")
         appendLine("- [user:aram] آرام — المستخدم البشري الوحيد وصاحب القرار.")
         participants.forEach { agent ->
-            val gender = if (agent.isFemale) "وكيلة" else "وكيل"
             val shared = availability.firstOrNull { it.agent.id == agent.id }
                 ?.sharedProviderTitle
-            appendLine("- [${agent.speakerId}] ${agent.arabicName} (حسابه ${agent.displayName} @${agent.handle}) — $gender: ${agent.specialty}" +
+            appendLine("- [${agent.speakerId}] ${agent.arabicName} (حسابه ${agent.displayName} @${agent.handle}) — ${agent.specialty}" +
                 if (shared != null) " (يعمل بمفتاح مشترك من $shared بحصة عادلة؛ شخصيته وذاكرته له)" else "")
         }
         val disabled = availability.filter { !it.ready && participants.none { p -> p.id == it.agent.id } }
@@ -1076,7 +1077,11 @@ object DirectiveParser {
      * Invalid targets/emoji/self-tags are dropped, never trusted blindly.
      */
     fun parse(reply: String, selfId: String, knownMessageIds: Set<String>): AgentDirectives {
-        val (withoutCard, richCard) = RichCardParser.parse(reply)
+        // Item 8: loose/raw card syntax never renders as chat text —
+        // converted to a real card when parseable, debris removed.
+        val loose = RawCardSanitizer.sanitize(reply)
+        val (withoutCard, strictCard) = RichCardParser.parse(loose.text)
+        val richCard = strictCard ?: loose.card
         val block = Regex("""```workshop\s*(\{.*?\})\s*```""", RegexOption.DOT_MATCHES_ALL)
             .findAll(withoutCard).lastOrNull()
             ?: return AgentDirectives(withoutCard.trim(), richCard = richCard)
@@ -1099,7 +1104,7 @@ object DirectiveParser {
         }
         val replyTo = json.optString("replyTo").takeIf { it in knownMessageIds }
         return AgentDirectives(
-            cleanText = clean.ifBlank { reply.trim() },
+            cleanText = clean.ifBlank { loose.text.trim() },
             reactToMessageId = if (emoji != null) reactTarget else null,
             reactionEmoji = if (reactTarget != null) emoji else null,
             tagHandles = tags.take(3),
@@ -1522,13 +1527,14 @@ class WorkshopEngine(
             var guarded = IdentityGuard.sanitize(
                 MessageQuality.stripRepeatedGreeting(directives.cleanText), agent
             )
-            var cleanedText = MessageCleanup.clean(FakeLinkGuard.clean(guarded.text))
+            var cleanedText = StyleGuard.sanitize(MessageCleanup.clean(FakeLinkGuard.clean(guarded.text)), agent)
             // Anti-repetition across the WHOLE session: a repeat or
             // paraphrase of any idea already said (by this agent or a
             // colleague) is regenerated once demanding a genuinely new
             // angle, then suppressed — never posted twice.
             if (cleanedText.isEmpty() || ideaLedger.isRepeat(cleanedText) ||
-                ActionClaimGuard.isUnbackedClaim(cleanedText)
+                ActionClaimGuard.isUnbackedClaim(cleanedText) ||
+                ClaimGuard.isUnbacked(cleanedText)
             ) {
                 val retry = callAgent(
                     agent,
@@ -1540,7 +1546,8 @@ class WorkshopEngine(
                         "اكتب الآن زاوية جديدة حقيقية لم تُذكر: اعتراض مبرر أو دليل جديد أو بديل عملي، " +
                         "دون ترحيب ودون إعادة صياغة أي فكرة سابقة ولو بكلمات مختلفة. " +
                         "ولا تدّعِ فعلاً («سأفتح/سأنشئ الآن») بلا أداة حقيقية ونتيجة؛ " +
-                        "اعرضه كخطة مقترحة أو اطلب تسجيل دخول آرام صراحة إن لزم."
+                        "اعرضه كخطة مقترحة أو اطلب تسجيل دخول آرام صراحة إن لزم. " +
+                        "ولا تذكر رقماً أو اختباراً أو ملفاً أو نتيجة لم تنتج عن أداة حقيقية."
                 )
                 val retryRaw = retry.getOrNull()
                 if (retryRaw != null) {
@@ -1551,9 +1558,16 @@ class WorkshopEngine(
                     guarded = IdentityGuard.sanitize(
                         MessageQuality.stripRepeatedGreeting(directives.cleanText), agent
                     )
-                    cleanedText = MessageCleanup.clean(FakeLinkGuard.clean(guarded.text))
+                    cleanedText = StyleGuard.sanitize(MessageCleanup.clean(FakeLinkGuard.clean(guarded.text)), agent)
                 }
-                if (cleanedText.isNotEmpty() &&
+                if (cleanedText.isNotEmpty() && ClaimGuard.isUnbacked(cleanedText)) {
+                    // Still invented evidence: honest admission instead
+                    // of fabricated numbers/tests/files (item 8).
+                    cleanedText = "لم أنفّذ بعد بأداة حقيقية في هذه المهمة، " +
+                        "فلا أذكر أرقاماً أو اختبارات أو ملفات غير مثبتة. " +
+                        "حين يبدأ التنفيذ سأعرض المخرجات والملفات الفعلية كدليل."
+                    runCatching { onOffense(agent, "ادعاء بلا دليل أداة") }
+                } else if (cleanedText.isNotEmpty() &&
                     ActionClaimGuard.isUnbackedClaim(cleanedText)
                 ) {
                     // Still talk-only: post it explicitly as an
@@ -1808,11 +1822,13 @@ class WorkshopEngine(
                 val raw = reply.getOrNull()
                 if (raw != null) {
                     val clean = MessageQuality.capLength(
-                        IdentityGuard.sanitize(
-                            DirectiveParser.parse(
-                                raw, coordinator.id, messages.map { it.id }.toSet()
-                            ).cleanText, coordinator
-                        ).text, discussion = true, hardLimit = limits.maxCharsPerMessage
+                        StyleGuard.sanitize(
+                            IdentityGuard.sanitize(
+                                DirectiveParser.parse(
+                                    raw, coordinator.id, messages.map { it.id }.toSet()
+                                ).cleanText, coordinator
+                            ).text, coordinator
+                        ), discussion = true, hardLimit = limits.maxCharsPerMessage
                     )
                     summary = WorkshopMessage(
                         authorId = coordinator.id,

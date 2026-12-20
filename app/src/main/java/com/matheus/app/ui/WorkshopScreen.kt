@@ -90,7 +90,11 @@ import com.matheus.app.ai.workshop.AgentAvailability
 import com.matheus.app.ai.workshop.AutonomousDiscussion
 import com.matheus.app.ai.workshop.AutonomyStore
 import com.matheus.app.ai.workshop.AutonomyTrigger
+import com.matheus.app.ai.ProviderReadinessStore
+import com.matheus.app.ai.workshop.BulkKeyIntake
+import com.matheus.app.ai.workshop.ExecutionIntent
 import com.matheus.app.ai.workshop.ExecutionPlanner
+import com.matheus.app.ai.workshop.KeyPoolStore
 import com.matheus.app.ai.workshop.PendingKind
 import com.matheus.app.ai.workshop.PermissionGate
 import com.matheus.app.ai.workshop.ProviderWorkshopRunner
@@ -218,6 +222,7 @@ fun WorkshopScreen(
         } ?: PrivateChatStore()
     }
     var showPrivateChats by remember { mutableStateOf(false) }
+    var showVoiceCall by remember { mutableStateOf(false) }
     var openPrivateChatId by remember { mutableStateOf<String?>(null) }
     fun saveLeaderPrivate() {
         uiPrefs.edit()
@@ -571,8 +576,33 @@ fun WorkshopScreen(
         }
     }
 
-    fun onSend(text: String, replyToId: String?) {
+    fun onSend(rawText: String, replyToId: String?) {
         AutonomyStore(context).markUserActivity()
+        // Item 6: >10 API keys pasted in one message are extracted,
+        // tested, merged into the pools and shared fairly; the chat
+        // only ever shows the redacted text + a per-key report.
+        if (com.matheus.app.ai.workshop.BulkKeyExtractor.looksLikeKeys(rawText)) {
+            status = "أتعرف على المفاتيح الملصقة وأختبرها وأوزّعها على الوكلاء…"
+            scope.launch {
+                val bulk = withContext(Dispatchers.IO) {
+                    BulkKeyIntake.handleWorkshopMessage(
+                        rawText, vault, settings,
+                        ProviderReadinessStore(context), KeyPoolStore(context)
+                    )
+                }
+                availability = withContext(Dispatchers.IO) {
+                    workshopAvailability(context, vault, settings)
+                }
+                val shown = bulk.cleanText.ifBlank { "🔑 مفاتيح API ملصقة" }
+                persist(messages + WorkshopMessage(
+                    authorId = "user", text = shown, replyToId = replyToId
+                ))
+                bulk.reportAr?.let { appendSystem(it) }
+                status = "عولجت المفاتيح الملصقة ووُزّعت على الوكلاء"
+            }
+            return
+        }
+        val text = rawText
         // Task needs Aram's account on a site: show the login card in
         // chat (one at a time) while agents keep working on the rest.
         LoginRequestDetector.detect(text)?.let { request ->
@@ -615,6 +645,26 @@ fun WorkshopScreen(
             } else {
                 executePlan(plan, base)
             }
+            return
+        }
+
+        // Item 7: an explicit work order (create a site/app/…) starts
+        // real execution immediately — plan, distribute, tools,
+        // files — instead of endless discussion. Discussion only
+        // when Aram asks to discuss.
+        if (readyAgents.isNotEmpty() && ExecutionIntent.isWorkRequest(text) &&
+            com.matheus.app.ai.workshop.DiscussionIntent.detect(text) == null
+        ) {
+            val userMessage = WorkshopMessage(authorId = "user", text = text, replyToId = replyToId)
+            val base = messages + userMessage
+            persist(base)
+            status = "طلب عمل صريح: يبدأ التنفيذ الحقيقي الآن دون نقاش مطوّل"
+            executePlan(
+                ExecutionPlanner.fromLines(
+                    text.take(80), ExecutionIntent.planLines(text)
+                ),
+                base
+            )
             return
         }
 
@@ -1057,6 +1107,18 @@ fun WorkshopScreen(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
+                    Surface(
+                        color = WsPanel, shape = RoundedCornerShape(50),
+                        modifier = Modifier.border(1.dp, WsGoldSoft, RoundedCornerShape(50))
+                            .clickable { showVoiceCall = true }
+                    ) {
+                        Text(
+                            "🎙️ مكالمة صوتية",
+                            color = WsSilver, fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
                     activeMutes.forEach { mute ->
                         Surface(
                             color = Color(0xFF3A1414), shape = RoundedCornerShape(50),
@@ -1107,6 +1169,56 @@ fun WorkshopScreen(
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                 )
             }
+        }
+
+        if (showVoiceCall) {
+            VoiceCallOverlay(
+                agents = readyAgents,
+                onTurn = { spoken, agent, onReply ->
+                    // Real provider reply in the agent's own persona;
+                    // also lands in the group chat as a voice turn.
+                    persist(messages + WorkshopMessage(
+                        authorId = "user", text = "🎙️ $spoken"
+                    ))
+                    scope.launch {
+                        val reply = withContext(Dispatchers.IO) {
+                            ProviderWorkshopRunner(
+                                AiProviderClient(vault), settings, context = context
+                            ).reply(
+                                agent, agent.systemPrompt(),
+                                "مكالمة صوتية مع آرام. رد باختصار وطبيعية " +
+                                    "ككلام منطوق، بلا قوائم طويلة.\nآرام: $spoken"
+                            )
+                        }
+                        val clean = reply.getOrNull()
+                            ?.let {
+                                com.matheus.app.ai.workshop.StyleGuard.sanitize(
+                                    com.matheus.app.ai.workshop.RawCardSanitizer
+                                        .sanitize(it).text, agent
+                                )
+                            }
+                            ?.take(1200)
+                        if (!clean.isNullOrBlank()) {
+                            persist(messages + WorkshopMessage(
+                                authorId = agent.id, text = clean,
+                                voiceTranscript = clean,
+                                voiceDurationSec = (clean.split(
+                                    Regex("\\s+")
+                                ).size / 2.4).toInt().coerceIn(2, 90)
+                            ))
+                            onReply(clean)
+                        } else {
+                            onReply(
+                                "تعذّر الرد الآن: " +
+                                    (reply.exceptionOrNull()?.message
+                                        ?: "تحقق من مفتاح المزود في الإعدادات")
+                            )
+                        }
+                    }
+                },
+                onClose = { showVoiceCall = false },
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         if (showGroupInfo) {

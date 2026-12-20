@@ -83,6 +83,8 @@ import com.matheus.app.ai.internet.InternetLimits
 import com.matheus.app.ai.internet.InternetScope
 import com.matheus.app.ai.repair.SelfRepairEngine
 import com.matheus.app.ai.repair.SelfRepairIntent
+import com.matheus.app.ai.workshop.WorkshopBridge
+import com.matheus.app.ai.workshop.WorkshopBridgeIntent
 import com.matheus.app.ui.AgentSpeaker
 import com.matheus.app.ui.AppScreen
 import com.matheus.app.ui.CatalogQuestionDetector
@@ -336,6 +338,18 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxWidth(),
                 onActivated = { refresh++ }
             )
+        }
+        // بند 3: مفتاح من إعدادات وكيل مختار (يُختبر ضد مزوّده ويفعّله فوراً).
+        item {
+            com.matheus.app.ai.connectors.AgentKeySection(onChanged = { refresh++ })
+        }
+        // بند 6: لصق أكثر من 10 مفاتيح في حقل واحد (استخراج/اختبار/دمج/توزيع عادل).
+        item {
+            com.matheus.app.ai.connectors.BulkKeysSection(onChanged = { refresh++ })
+        }
+        // بند 2: الموصّلات (بحث، متوفرة/متصلة، فئات، اختبار رسمي، أدوات للوكلاء).
+        item {
+            com.matheus.app.ai.connectors.ConnectorsSection(onChanged = { refresh++ })
         }
         item {
             OutlinedTextField(
@@ -1249,6 +1263,24 @@ fun MatheuxDashboard(
                             suggestions = repair.suggestions,
                             navScreen = if (repair.navToSettings) AppScreen.SETTINGS else null,
                             navLabel = if (repair.navToSettings) "فتح الإعدادات" else null
+                        )
+                        role = "tool"
+                    }
+                    // Item 10: an order to the workshop executes there
+                    // for real (leader distributes, agents work, result
+                    // + evidence return here) — never mere analysis or
+                    // catalogue tokens.
+                    WorkshopBridgeIntent.detect(text) != null -> {
+                        val bridge = withContext(Dispatchers.IO) {
+                            WorkshopBridge.execute(context, vault, settings, text) { step ->
+                                status = step
+                            }
+                        }
+                        outcome = CommandOutcome(
+                            bridge.textAr,
+                            suggestions = listOf("مساعدة"),
+                            navScreen = AppScreen.WORKSHOP,
+                            navLabel = "فتح الورشة / النتيجة"
                         )
                         role = "tool"
                     }

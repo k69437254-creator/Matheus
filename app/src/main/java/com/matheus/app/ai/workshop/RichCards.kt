@@ -14,7 +14,9 @@ import org.json.JSONObject
  */
 enum class RichCardType {
     ACCOUNT_CONNECT, BROWSER, PLAN, PROGRESS, TERMINAL, FILE,
-    REPORT, PERMISSION, QUESTION, LINKS
+    REPORT, PERMISSION, QUESTION, LINKS,
+    /** Local Three.js scene from structured, validated data only. */
+    SCENE_3D
 }
 
 /** Structured real action a card button executes literally in the app. */
@@ -33,7 +35,9 @@ data class RichCard(
     /** Real app function the confirm button runs (never just a message). */
     val action: CardAction = CardAction.NONE,
     /** Action argument: authorized scope/target, account site, etc. */
-    val actionArg: String = ""
+    val actionArg: String = "",
+    /** Structured 3D scene for SCENE_3D cards (see Scene3D.kt). */
+    val scene: Scene3DData? = null
 ) {
     /** Explicit action, or inferred literally from title/options. */
     fun effectiveAction(): CardAction {
@@ -60,6 +64,7 @@ data class RichCard(
         progressPercent?.let { put("progress", it) }
         if (action != CardAction.NONE) put("action", action.name)
         if (actionArg.isNotBlank()) put("actionArg", actionArg)
+        scene?.let { put("scene", it.toJson()) }
     }
 
     companion object {
@@ -79,6 +84,12 @@ data class RichCard(
                     array.optString(it).trim().takeIf(String::isNotEmpty)?.take(80)
                 }.take(6)
             } ?: emptyList()
+            // A 3D card without a strictly valid scene is rejected
+            // outright; a scene on any other type is dropped.
+            val scene = if (type == RichCardType.SCENE_3D) {
+                json.optJSONObject("scene")
+                    ?.let { Scene3DData.fromJson(it) } ?: return null
+            } else null
             return RichCard(
                 type = type,
                 title = title,
@@ -91,24 +102,29 @@ data class RichCard(
                 action = runCatching {
                     CardAction.valueOf(json.optString("action").uppercase())
                 }.getOrDefault(CardAction.NONE),
-                actionArg = json.optString("actionArg").trim().take(300)
+                actionArg = json.optString("actionArg").trim().take(300),
+                scene = scene
             )
         }
     }
 }
 
 object RichCardParser {
+    // Whole fenced block: scene cards carry nested JSON objects, so a
+    // lazy brace match would stop at the first inner '}'.
     private val block = Regex(
-        """```card\s*(\{.*?\})\s*```""", RegexOption.DOT_MATCHES_ALL
+        """```card\s*(.*?)\s*```""", RegexOption.DOT_MATCHES_ALL
     )
+    private const val MAX_CARD_JSON = 32_768
 
     /** Returns (text without the card block, parsed card or null). */
     fun parse(reply: String): Pair<String, RichCard?> {
         val match = block.findAll(reply).lastOrNull()
             ?: return reply.trim() to null
         val clean = reply.removeRange(match.range).trim()
-        val card = runCatching {
-            RichCard.fromJson(JSONObject(match.groupValues[1]))
+        val raw = match.groupValues[1].trim()
+        val card = if (raw.length > MAX_CARD_JSON) null else runCatching {
+            RichCard.fromJson(JSONObject(raw))
         }.getOrNull()
         return clean to card
     }
@@ -117,10 +133,11 @@ object RichCardParser {
         لست محصوراً بالرسائل النصية: يمكنك عرض بطاقة/تبويبة غنية حقيقية داخل المحادثة
         بإضافة كتلة واحدة في نهاية ردك (بيانات منظمة فقط، لا HTML خام):
         ```card
-        {"type":"ACCOUNT_CONNECT|BROWSER|PLAN|PROGRESS|TERMINAL|FILE|REPORT|PERMISSION|QUESTION|LINKS","title":"عنوان","body":"محتوى حقيقي","url":"https://…","options":["خيار"],"progress":50}
+        {"type":"ACCOUNT_CONNECT|BROWSER|PLAN|PROGRESS|TERMINAL|FILE|REPORT|PERMISSION|QUESTION|LINKS|SCENE_3D","title":"عنوان","body":"محتوى حقيقي","url":"https://…","options":["خيار"],"progress":50}
         ```
         ACCOUNT_CONNECT/BROWSER: تبويبة توصيل حساب/متصفح حقيقية برابط رسمي يفتح داخل المحادثة.
         QUESTION: سؤال بخيارات. PERMISSION: طلب إذن. البقية لعرض خطة/تقدم/تيرمنال/ملف/تقرير/روابط من بيانات حقيقية.
+        SCENE_3D: مشهد ثلاثي الأبعاد محلي (Three.js) عند الحاجة فقط لعرض علاقات/خطة/أدلة، مطوي افتراضياً. إما {"type":"SCENE_3D","title":"…","scene":{"kind":"WORKSHOP"}} فيبني التطبيق المشهد من حالة الورشة الحقيقية (وكلاء/اتصال/كمبيوترات/تقارير)، أو scene مخصص: {"kind":"CUSTOM","nodes":[{"id":"a","label":"…","kind":"AGENT|COMPUTER|TASK|PLAN|REPORT|FILE|EVIDENCE|TOOL|TOPIC","detail":"…","status":"…","agentId":"معرّف وكيل حقيقي عند الحاجة","progress":50}],"links":[{"from":"a","to":"b","label":"…"}],"focus":"a"} بحد أقصى 60 عقدة و120 رابطاً. بياناتك المخصصة تظهر موسومة «مقدمة من وكيل» ولا تُدّعى متحققاً منها؛ لا HTML/JS خام أبداً.
         action: فعل منظم حقيقي ينفّذه التطبيق حرفياً عند ضغط آرام «تأكيد»: CONFIRM_SCOPE_START_SCAN (مع actionArg=النطاق/الهدف المصرّح)، OPEN_ACCOUNT_TAB، GRANT_PERMISSION، START_PLAN_EXECUTION، SHOW_TOOLS، CANCEL_WORK. لا روابط وهمية ولا رموز route داخلية في النص.
     """.trimIndent()
 }

@@ -160,7 +160,11 @@ object AssistantTextCleaner {
      * فتُبقى مقدمة التعريف (ويُحذف العنوان القالبي وحده).
      */
     fun clean(reply: String, isFirstAssistantMessage: Boolean): String {
-        val original = reply.trim()
+        // Internal catalogue/route tokens never reach Aram (item 10).
+        val original = reply
+            .replace(Regex("""\[(?:section|route|screen|tab)\.[\w.-]+\]"""), "")
+            .replace(Regex("""[ \t]{2,}"""), " ")
+            .trim()
         if (original.isEmpty()) return original
         var result = original
         // حلقة محدودة: كل حذف يجب أن يقصّر النص، وإلا نتوقف.
