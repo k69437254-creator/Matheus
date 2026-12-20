@@ -174,5 +174,6 @@ summary = os.environ.get('GITHUB_STEP_SUMMARY')
 if summary:
     with open(summary, 'a') as f: f.write('## Android instrumentation classification\n\n' + '\n'.join('- ' + x for x in out[:-1]) + '\n\n' + detail + '\n')
 print('\n'.join(out))
+print('::notice title=Instrumentation classification::' + ' | '.join(out[:-1]))
 PY
 exit "${test_status:-42}"
