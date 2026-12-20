@@ -176,7 +176,34 @@ if summary:
 print('\n'.join(out))
 print('::notice title=Instrumentation classification::' + ' | '.join(out[:-1]))
 import re as _re
-for _m in _re.finditer(r'<testcase name="([^"]+)" classname="([^"]+)"[^>]*>\s*<(?:failure|error) message="([^"]*)"', text):
-    print('::error title=Failed instrumentation test::' + (_m.group(2) + '.' + _m.group(1) + ': ' + _m.group(3))[:900])
+import xml.etree.ElementTree as _ET
+def _esc(s):
+    return str(s).replace('%', '%25').replace('\r', ' ').replace('\n', ' | ')
+_summary = []
+for _p in candidates:
+    try:
+        _root = _ET.parse(_p).getroot()
+    except Exception as _e:
+        _summary.append(os.path.basename(_p) + ':unparseable:' + str(_e)[:120])
+        continue
+    _summary.append('%s tests=%s failures=%s errors=%s skipped=%s' % (
+        os.path.basename(_p), _root.get('tests'), _root.get('failures'),
+        _root.get('errors'), _root.get('skipped')))
+    for _tc in _root.iter('testcase'):
+        for _tag in ('failure', 'error'):
+            _el = _tc.find(_tag)
+            if _el is not None:
+                _msg = (_el.get('message') or '') + ' ' + (_el.text or '')
+                print('::error title=Failed instrumentation test::' + _esc(
+                    (_tc.get('classname') or '') + '.' + (_tc.get('name') or '') +
+                    ': ' + _msg.strip())[:900])
+print('::notice title=Instrumentation XML summary::' + _esc(
+    'files=%d ' % len(candidates) + '; '.join(_summary))[:900])
+_failed_lines = [ln.strip() for ln in gradle_log.splitlines()
+                 if ('FAILED' in ln or 'tests completed' in ln or
+                     'There were failing tests' in ln or 'Execution failed' in ln)]
+print('::notice title=Gradle instrumentation tail::' + _esc(
+    ' || '.join(_failed_lines[-6:]) or
+    'no FAILED lines; last: ' + ' || '.join(gradle_log.strip().splitlines()[-3:]))[:900])
 PY
 exit "${test_status:-42}"
