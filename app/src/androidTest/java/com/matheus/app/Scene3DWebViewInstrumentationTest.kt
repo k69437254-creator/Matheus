@@ -3,6 +3,7 @@ package com.matheus.app
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.matheus.app.ai.workshop.Scene3DData
@@ -60,7 +61,10 @@ class Scene3DWebViewInstrumentationTest {
         val main = Handler(Looper.getMainLooper())
         val created = CountDownLatch(1)
         lateinit var webView: android.webkit.WebView
-        main.post {
+        // Attach to a real window: an unattached WebView may never run
+        // its JS timers/rAF on an emulator, so "ready" would not fire.
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        scenario.onActivity { activity ->
             webView = createScene3DWebView(
                 context, scene,
                 onNodeSelected = { selected.set(it) },
@@ -71,12 +75,13 @@ class Scene3DWebViewInstrumentationTest {
                     outcome.set(code); readyOrError.countDown()
                 }
             )
+            activity.setContentView(webView)
             created.countDown()
         }
         assertTrue(created.await(10, TimeUnit.SECONDS))
         assertTrue(
             "scene neither ready nor errored",
-            readyOrError.await(20, TimeUnit.SECONDS)
+            readyOrError.await(30, TimeUnit.SECONDS)
         )
         // WebGL-less emulators legitimately report this; the card then
         // shows the node list instead of a blank canvas.
@@ -111,5 +116,6 @@ class Scene3DWebViewInstrumentationTest {
             assertTrue(read.await(10, TimeUnit.SECONDS))
             assertEquals(Scene3DPage.PAGE_URL, url.get())
         }
+        scenario.close()
     }
 }
