@@ -651,6 +651,15 @@ fun WorkshopScreen(
                     },
                     onDirective = { agent, directives, _ ->
                         onAgentDirective(agent, directives)
+                    },
+                    onOffense = { agent, offense ->
+                        val decision = leaderControl.recordOffense(
+                            agent.id, offense, System.currentTimeMillis()
+                        )
+                        if (decision is MuteDecision.Allowed) {
+                            appendSystem(decision.announcementAr)
+                            saveLeaderPrivate()
+                        }
                     }
                 )
                 runCatching {
@@ -715,19 +724,94 @@ fun WorkshopScreen(
         status = "تفاعلت بـ$emoji — سيراه الوكلاء في سياقهم"
     }
 
-    fun onCardAction(option: String) {
+    /**
+     * Card confirm executes literally (item 13): the card's structured
+     * action runs the real app function now, verifies/reports its
+     * result — never just closing a card or sending talk.
+     */
+    fun onCardAction(
+        option: String,
+        card: com.matheus.app.ai.workshop.RichCard? = null
+    ) {
+        val rejected = option.contains("أرفض") || option.contains("إلغاء")
+        val action = card?.effectiveAction()
+            ?: com.matheus.app.ai.workshop.CardAction.NONE
         when {
-            option.contains("أوافق") || option.contains("أرفض") ->
-                onSend(option, null)
-            option.contains("أدوات") -> onSend("اعرضوا أدوات الأمان المتاحة فعلاً", null)
-            option.contains("النطاق") -> onSend(
-                "أؤكد أن النطاق مصرّح به للاختبار في بيئة آمنة، تابعوا", null
+            rejected -> {
+                stopFlag.set(true)
+                appendSystem("رفض آرام «$option»؛ أُلغي العمل المرتبط بالبطاقة ولم يُنفَّذ.")
+                status = "رُفض الإجراء ولم يُنفَّذ"
+            }
+            action == com.matheus.app.ai.workshop.CardAction.CONFIRM_SCOPE_START_SCAN -> {
+                val scope = card?.actionArg?.takeIf(String::isNotBlank)
+                    ?: Regex("""(?:https?://)?([A-Za-z0-9.-]+\.[A-Za-z]{2,})""")
+                        .find(card?.body.orEmpty())?.groupValues?.get(1)
+                    ?: "النطاق المذكور في البطاقة"
+                uiPrefs.edit().putString("authorized_scope", scope)
+                    .putLong("authorized_scope_at", System.currentTimeMillis())
+                    .apply()
+                appendSystem(
+                    "✅ أكّد آرام النطاق المصرّح به حرفياً: $scope — سُجّل التأكيد " +
+                        "في نظام التطبيق وبدأ الفحص الآن بالأدوات الحقيقية."
+                )
+                val plan = ExecutionPlanner.fromDiscussion(
+                    "فحص النطاق المصرّح: $scope", messages
+                )
+                if (plan.steps.any { it.executable }) {
+                    executePlan(plan, messages)
+                } else {
+                    onSend(
+                        "نفّذ: افحص $scope فحصاً مصرّحاً به الآن بالأدوات " +
+                            "والكمبيوترات والإنترنت، وابدأ فوراً دون سؤال إضافي",
+                        null
+                    )
+                }
+            }
+            action == com.matheus.app.ai.workshop.CardAction.OPEN_ACCOUNT_TAB -> {
+                val url = card?.url
+                val detected = url?.let {
+                    com.matheus.app.ai.workshop.LoginRequestDetector.detect(it)
+                }
+                if (detected != null) {
+                    loginRequest = detected
+                    loginMinimized = false
+                    loginWebViewOpen = true
+                    appendSystem("فُتحت تبويبة الحساب الرسمية؛ سجّل دخولك بنفسك وسيستأنف الوكيل تلقائياً.")
+                } else {
+                    onSend("افتحوا تبويبة الحساب الرسمية المطلوبة الآن", null)
+                }
+            }
+            action == com.matheus.app.ai.workshop.CardAction.GRANT_PERMISSION -> {
+                uiPrefs.edit()
+                    .putLong("card_permission_granted_at", System.currentTimeMillis())
+                    .apply()
+                appendSystem("✅ منح آرام الإذن المطلوب في البطاقة حرفياً؛ يُستأنف العمل الآن.")
+                onSend("وافقت على الإذن المطلوب؛ تابعوا التنفيذ فوراً بالأدوات", null)
+            }
+            action == com.matheus.app.ai.workshop.CardAction.START_PLAN_EXECUTION -> {
+                val plan = ExecutionPlanner.fromDiscussion("خطة ورشة الوكلاء", messages)
+                if (plan.steps.any { it.executable }) executePlan(plan, messages)
+                else onSend("نفّذ الخطة المتفق عليها الآن بالأدوات الحقيقية", null)
+            }
+            action == com.matheus.app.ai.workshop.CardAction.SHOW_TOOLS ->
+                onSend("اعرضوا أدوات الأمان المتاحة فعلاً مع ما تستطيع كل أداة فعله", null)
+            action == com.matheus.app.ai.workshop.CardAction.CANCEL_WORK -> {
+                stopFlag.set(true)
+                appendSystem("أُلغي العمل الجاري بطلب آرام من البطاقة.")
+            }
+            option.contains("أدوات") ->
+                onSend("اعرضوا أدوات الأمان المتاحة فعلاً", null)
+            option.contains("النطاق") -> onCardAction(
+                option,
+                (card ?: com.matheus.app.ai.workshop.RichCard(
+                    com.matheus.app.ai.workshop.RichCardType.REPORT, option
+                )).copy(
+                    action = com.matheus.app.ai.workshop.CardAction.CONFIRM_SCOPE_START_SCAN
+                )
             )
-            option.contains("إلغاء") -> { stopFlag.set(true); status = "أُلغي العمل الجاري" }
             else -> onSend(option, null)
         }
     }
-
 
     val testedCount = availability.count { it.testedReady }
     // The engine streams each agent message as it lands; while busy,
@@ -1010,7 +1094,7 @@ fun WorkshopScreen(
                     // Members list is where each agent's computer opens.
                     onOpenComputers = { showGroupInfo = true },
                     onReact = { id, emoji -> onReactToMessage(id, emoji) },
-                    onCardAction = { option -> onCardAction(option) },
+                    onCardAction = { option, card -> onCardAction(option, card) },
                     onOpenComputer = { computerAgentId = it },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -1060,10 +1144,8 @@ fun WorkshopScreen(
                                     agent, agent.systemPrompt(),
                                     "محادثة خاصة بينك وبين آرام (${chat.kind.labelAr}: " +
                                         "${chat.topic}). ما يقال هنا خاص ولا يُنشر في " +
-                                        "المجموعة. رد طبيعياً باختصار.
-" +
-                                        chat.messages.takeLast(12).joinToString("
-") {
+                                        "المجموعة. رد طبيعياً باختصار.\n" +
+                                        chat.messages.takeLast(12).joinToString("\n") {
                                             "${agentName(it.authorId)}: ${it.text}"
                                         }
                                 )

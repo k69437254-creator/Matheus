@@ -58,8 +58,8 @@ class KeySharingTest {
         // كل وكيل بلا مفتاح خاص استعار مفتاح Groq، وصاحبه استعمل مفتاحه.
         val borrower = scheduler.acquire(KeyShareRequest("xai"))
         assertTrue(borrower.lease!!.borrowed)
-        assertEquals(AiProvider.GROQ, borrower.lease.provider)
-        scheduler.release(borrower.lease)
+        assertEquals(AiProvider.GROQ, borrower.lease!!.provider)
+        scheduler.release(borrower.lease!!)
     }
 
     @Test fun monopolyCapBlocksHammeringAgentOnceContended() {
@@ -127,7 +127,7 @@ class KeySharingTest {
         val leader = scheduler.acquire(KeyShareRequest("gemini")) // NORMAL يُرفع لقائد
         assertTrue(leader.granted)
         assertEquals(KeySharePriority.LEADER, leader.lease!!.priority)
-        scheduler.release(leader.lease)
+        scheduler.release(leader.lease!!)
         // وكيل عادي بنفس الحصة تقريباً يُحجب، والخلفي سقفه أضيق.
         assertEquals(
             KeyShareDenial.MONOPOLY_CAP,
@@ -150,21 +150,21 @@ class KeySharingTest {
         // صاحب المفتاح يأخذ مفتاحه.
         val own = scheduler.acquire(KeyShareRequest("xai", ownProvider = AiProvider.XAI))
         assertEquals(AiProvider.XAI, own.lease!!.provider)
-        assertFalse(own.lease.borrowed)
-        scheduler.release(own.lease)
+        assertFalse(own.lease!!.borrowed)
+        scheduler.release(own.lease!!)
         // حمّل مفتاح Groq بشدة (تسجيل مباشر، لأن المجدول نفسه كان سيوزّع
         // طلبات وكيل Groq على الزملاء)، فالوكيل بلا مفتاح يستعير الأقل حملاً.
         repeat(6) { scheduler.recordUsage("groq", AiProvider.GROQ, 20_000) }
         val borrowed = scheduler.acquire(KeyShareRequest("mistral"))
         assertTrue(borrowed.lease!!.borrowed)
-        assertTrue(borrowed.lease.provider != AiProvider.GROQ)
-        scheduler.release(borrowed.lease)
+        assertTrue(borrowed.lease!!.provider != AiProvider.GROQ)
+        scheduler.release(borrowed.lease!!)
         // المزود المفضّل للمهمة يُرجَّح عند تقارب الحمل.
         val preferred = scheduler.acquire(
             KeyShareRequest("mistral", preferredProvider = AiProvider.OPENROUTER)
         )
         assertEquals(AiProvider.OPENROUTER, preferred.lease!!.provider)
-        scheduler.release(preferred.lease)
+        scheduler.release(preferred.lease!!)
     }
 
     @Test fun concurrencyAndBudgetAndNoKeysDenials() {
@@ -213,8 +213,8 @@ class KeySharingTest {
         // أثناء تبريد Groq يُوجَّه الطلب لمفتاح آخر بدل الفشل.
         val redirected = scheduler.acquire(KeyShareRequest("groq", ownProvider = AiProvider.GROQ))
         assertEquals(AiProvider.XAI, redirected.lease!!.provider)
-        assertTrue(redirected.lease.borrowed)
-        scheduler.release(redirected.lease)
+        assertTrue(redirected.lease!!.borrowed)
+        scheduler.release(redirected.lease!!)
         // 429 ثانٍ يضاعف التراجع، وRetry-After الأطول يغلب.
         assertEquals(10_000L, scheduler.recordRateLimit(AiProvider.GROQ))
         assertEquals(45_000L, scheduler.recordRateLimit(AiProvider.GROQ, retryAfterMillis = 45_000))

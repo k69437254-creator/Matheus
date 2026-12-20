@@ -17,14 +17,40 @@ enum class RichCardType {
     REPORT, PERMISSION, QUESTION, LINKS
 }
 
+/** Structured real action a card button executes literally in the app. */
+enum class CardAction {
+    CONFIRM_SCOPE_START_SCAN, OPEN_ACCOUNT_TAB, GRANT_PERMISSION,
+    START_PLAN_EXECUTION, SHOW_TOOLS, CANCEL_WORK, NONE
+}
+
 data class RichCard(
     val type: RichCardType,
     val title: String,
     val body: String = "",
     val url: String? = null,
     val options: List<String> = emptyList(),
-    val progressPercent: Int? = null
+    val progressPercent: Int? = null,
+    /** Real app function the confirm button runs (never just a message). */
+    val action: CardAction = CardAction.NONE,
+    /** Action argument: authorized scope/target, account site, etc. */
+    val actionArg: String = ""
 ) {
+    /** Explicit action, or inferred literally from title/options. */
+    fun effectiveAction(): CardAction {
+        if (action != CardAction.NONE) return action
+        val hay = title + " " + body + " " + options.joinToString(" ")
+        return when {
+            hay.contains("تأكيد النطاق") || hay.contains("بدء الفحص") ->
+                CardAction.CONFIRM_SCOPE_START_SCAN
+            type == RichCardType.ACCOUNT_CONNECT || type == RichCardType.BROWSER ->
+                CardAction.OPEN_ACCOUNT_TAB
+            type == RichCardType.PERMISSION -> CardAction.GRANT_PERMISSION
+            hay.contains("تنفيذ الخطة") || hay.contains("بدء التنفيذ") ->
+                CardAction.START_PLAN_EXECUTION
+            hay.contains("أدوات") -> CardAction.SHOW_TOOLS
+            else -> CardAction.NONE
+        }
+    }
     fun toJson(): JSONObject = JSONObject().apply {
         put("type", type.name)
         put("title", title)
@@ -32,6 +58,8 @@ data class RichCard(
         url?.let { put("url", it) }
         if (options.isNotEmpty()) put("options", JSONArray(options))
         progressPercent?.let { put("progress", it) }
+        if (action != CardAction.NONE) put("action", action.name)
+        if (actionArg.isNotBlank()) put("actionArg", actionArg)
     }
 
     companion object {
@@ -59,7 +87,11 @@ data class RichCard(
                 options = options,
                 progressPercent = if (json.has("progress")) {
                     json.optInt("progress").coerceIn(0, 100)
-                } else null
+                } else null,
+                action = runCatching {
+                    CardAction.valueOf(json.optString("action").uppercase())
+                }.getOrDefault(CardAction.NONE),
+                actionArg = json.optString("actionArg").trim().take(300)
             )
         }
     }
@@ -89,6 +121,7 @@ object RichCardParser {
         ```
         ACCOUNT_CONNECT/BROWSER: تبويبة توصيل حساب/متصفح حقيقية برابط رسمي يفتح داخل المحادثة.
         QUESTION: سؤال بخيارات. PERMISSION: طلب إذن. البقية لعرض خطة/تقدم/تيرمنال/ملف/تقرير/روابط من بيانات حقيقية.
+        action: فعل منظم حقيقي ينفّذه التطبيق حرفياً عند ضغط آرام «تأكيد»: CONFIRM_SCOPE_START_SCAN (مع actionArg=النطاق/الهدف المصرّح)، OPEN_ACCOUNT_TAB، GRANT_PERMISSION، START_PLAN_EXECUTION، SHOW_TOOLS، CANCEL_WORK. لا روابط وهمية ولا رموز route داخلية في النص.
     """.trimIndent()
 }
 
@@ -120,6 +153,8 @@ object InternalIdCleanup {
         .replace(uuid, "")
         .replace(speakerId, "")
         .replace(rawTool, "")
+        .replace(Regex("""\[route\.[^]]*]"""), "")
+        .replace(Regex("""(?<![\p{L}\p{N}_.-])matheus\.(?:app|workshop|workspace)/\S*"""), "")
         .replace(Regex("""[ \t]{2,}"""), " ")
         .replace(Regex("""\s+([.،!؟:؛])"""), "$1")
         .trim()

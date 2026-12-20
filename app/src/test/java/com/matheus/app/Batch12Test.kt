@@ -41,7 +41,7 @@ class Batch12Test {
             SmartKeyIntake.detect("gsk_example123456789").first().provider)
         assertEquals(AiProvider.XAI,
             SmartKeyIntake.detect("xai-example123456789").first().provider)
-        assertEquals(AiProvider.NVIDIA,
+        assertEquals(AiProvider.NVIDIA_NIM,
             SmartKeyIntake.detect("nvapi-example1234567").first().provider)
         assertEquals(AiProvider.OPENAI,
             SmartKeyIntake.detect("sk-proj-example123456").first().provider)
@@ -87,6 +87,9 @@ class Batch12Test {
         )
         val file = candidates.firstOrNull { it.exists() } ?: return
         val source = file.readText()
-        assertFalse(source.contains("verticalScroll(rememberScrollState())"))
+        // Only the bounded-height steps column may scroll; the wizard
+        // root must never be a fillMaxSize vertical scroll again.
+        assertEquals(1, source.split("verticalScroll(rememberScrollState())").size - 1)
+        assertTrue(source.contains("heightIn(max = 170.dp)"))
     }
 }

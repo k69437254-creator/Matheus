@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -222,7 +223,7 @@ fun WorkshopPanel(
     onOpenGroupInfo: () -> Unit = {},
     onOpenComputers: () -> Unit = {},
     onReact: (messageId: String, emoji: String) -> Unit = { _, _ -> },
-    onCardAction: (String) -> Unit = {},
+    onCardAction: (String, com.matheus.app.ai.workshop.RichCard?) -> Unit = { _, _ -> },
     onOpenComputer: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -756,7 +757,7 @@ private fun WorkshopMessageBubble(
     ready: Boolean? = null,
     onReply: () -> Unit,
     onReact: (String) -> Unit = {},
-    onCardAction: (String) -> Unit = {},
+    onCardAction: (String, com.matheus.app.ai.workshop.RichCard?) -> Unit = { _, _ -> },
     onOpenComputer: (String) -> Unit = {}
 ) {
     var showReactionPicker by remember(message.id) { mutableStateOf(false) }
@@ -1337,7 +1338,7 @@ private fun PlanImageInBubble(path: String) {
 @Composable
 private fun RichCardInBubble(
     card: com.matheus.app.ai.workshop.RichCard,
-    onCardAction: (String) -> Unit = {},
+    onCardAction: (String, com.matheus.app.ai.workshop.RichCard?) -> Unit = { _, _ -> },
     onOpenComputer: (String) -> Unit = {},
     authorId: String = ""
 ) {
@@ -1414,7 +1415,7 @@ private fun RichCardInBubble(
                         color = WcBubbleTool, shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
                             .border(1.dp, WcGoldSoft, RoundedCornerShape(10.dp))
-                            .clickable { onCardAction(option) }
+                            .clickable { onCardAction(option, card) }
                     ) {
                         Text(
                             option, color = WcSilver, fontSize = 12.sp,

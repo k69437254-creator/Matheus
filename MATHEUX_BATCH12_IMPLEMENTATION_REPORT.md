@@ -122,3 +122,27 @@ showing real work and tools, sensitive writes still permission-gated.
   agent's real recorded stance; it is not a separate LLM call per
   voter.
 - ARTEX remains not integrated (unchanged from previous batch).
+
+## Additions 13–15 (sent during execution)
+
+13. **Literal card confirm.** Rich cards carry a structured
+    `CardAction` (+ `actionArg`): confirm authorized scope & start
+    scan, open account tab, grant permission, start plan execution,
+    show tools, cancel work. Pressing confirm executes that real app
+    function immediately (scope is recorded in app state and the
+    scan/plan starts through real tools; account tab opens the
+    official login WebView with auto-resume; permission is recorded
+    and work resumes) and reports the result — never just closing a
+    card. `matheus.workshop/…` fake links and `[route.…]` tokens are
+    stripped from displayed text.
+14. **Leader auto-mute.** Matheux mutes an annoying agent himself
+    when it repeats its mistake (3 recorded offenses/hour → 5-minute
+    mute with announced reason), in addition to explicit leader mute
+    directives. Aram lifts any mute instantly from the mute chip.
+15. **Multi-key pool per provider.** E.g. 10 Gemini keys: encrypted
+    storage under distinct keyIds, labels/state without revealing
+    keys, add/delete in the providers page, smart intake adds to the
+    pool instead of overwriting, fair rotation across keys+agents via
+    the scheduler, automatic failover to the next key on
+    limit/credit/429. Tests cover pool slots, rotation, failover,
+    literal card action, and leader auto-mute/Aram unmute.

@@ -151,6 +151,32 @@ class LeaderControl(
 
     private fun isAuthority(id: String): Boolean = id == leaderId || id == userId
 
+    private val offenses = mutableMapOf<String, MutableList<Long>>()
+
+    /**
+     * Item 14: Matheux mutes an annoying agent himself when it repeats
+     * its mistake — 3 recorded offenses within an hour auto-mute it
+     * for 5 minutes with an announced reason. Aram can lift any mute
+     * instantly at any time via [unmute] with his id.
+     */
+    fun recordOffense(agentId: String, offenseAr: String, nowMs: Long): MuteDecision? {
+        if (agentId == leaderId || agentId == userId) return null
+        val list = offenses.getOrPut(agentId) { mutableListOf() }
+        list.removeAll { nowMs - it > 60 * 60_000L }
+        list += nowMs
+        if (list.size < 3 || isMuted(agentId, nowMs)) return null
+        list.clear()
+        return mute(
+            leaderId, agentId, 5,
+            "كرر الخطأ/الإزعاج ثلاث مرات ($offenseAr)؛ كتمه القائد ماثيوكس مؤقتاً. " +
+                "آرام يستطيع فتح الكتم فوراً متى شاء.",
+            nowMs
+        )
+    }
+
+    fun offenseCount(agentId: String, nowMs: Long): Int =
+        offenses[agentId]?.count { nowMs - it <= 60 * 60_000L } ?: 0
+
     // ------------------------------------------------------------------ mute
 
     /**

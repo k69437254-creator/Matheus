@@ -54,9 +54,9 @@ class IdentitySocialTest {
         assertEquals(AiProvider.ANTHROPIC, agent("anthropic").provider)
     }
 
-    @Test fun onlyIshtarAndRoseAreFemaleWithBoundaries() {
+    @Test fun fiveFemalesWithBoundaries() {
         val females = WorkshopAgents.all.filter { it.gender == AgentGender.FEMALE }
-        assertEquals(setOf("Ishtar", "Rose"), females.map { it.displayName }.toSet())
+        assertEquals(setOf("Seraphina", "Aurelia", "Rose", "Ishtar", "Celestine"), females.map { it.displayName }.toSet())
         assertEquals(FlirtBoundary.OPEN_TO_BOND, agent("together").flirtBoundary)
         assertEquals(FlirtBoundary.WELCOMING, agent("mistral").flirtBoundary)
         assertTrue(WorkshopAgents.all.filter { !it.isFemale }

@@ -41,20 +41,25 @@ class ProviderWorkshopRunner(
         // borrow a saved key fairly through the shared scheduler —
         // identity/personality stay the agent's own; only the
         // provider/model/key under the hood may be a teammate's.
-        val slots = com.matheus.app.ai.AiProvider.values().mapNotNull { provider ->
-            val keyId = settings.keyId(provider)
-            val model = if (provider == agent.provider)
-                modelOverrides[agent.id] ?: settings.model(provider)
-            else settings.model(provider)
-            if (client.hasKey(ProviderConfig(provider, model, keyId)))
-                SharedKeySlot(
-                    provider = provider, keyId = keyId,
-                    ownerAgentId = WorkshopAgents.all
-                        .firstOrNull { it.provider == provider }?.id,
-                    model = model
-                )
-            else null
-        }
+        val pooled = context?.let {
+            runCatching { KeyPoolStore(it).all() }.getOrDefault(emptyList())
+        } ?: emptyList()
+        val slots = KeyPoolSlots.slots(
+            pooled = pooled,
+            primaryKeyIds = com.matheus.app.ai.AiProvider.values()
+                .associateWith { settings.keyId(it) },
+            hasKey = { provider, keyId ->
+                client.hasKey(ProviderConfig(provider, settings.model(provider), keyId))
+            },
+            modelFor = { provider ->
+                if (provider == agent.provider)
+                    modelOverrides[agent.id] ?: settings.model(provider)
+                else settings.model(provider)
+            },
+            ownerFor = { provider ->
+                WorkshopAgents.all.firstOrNull { it.provider == provider }?.id
+            }
+        )
         if (slots.isEmpty()) {
             return client.complete(
                 ProviderConfig(
@@ -65,38 +70,54 @@ class ProviderWorkshopRunner(
             )
         }
         sharedScheduler.updateSlots(slots)
-        val decision = sharedScheduler.acquire(
-            KeyShareRequest(
-                agentId = agent.id,
-                priority = if (agent.isLeader) KeySharePriority.LEADER
-                    else KeySharePriority.NORMAL,
-                ownProvider = agent.provider,
-                preferredProvider = agent.provider
+        // Fair rotation + automatic failover: a key that hits its
+        // limit/credit is cooled down and the next pooled/shared key
+        // takes over in the same reply (bounded attempts).
+        var lastFailure: Result<String>? = null
+        repeat(3) {
+            val decision = sharedScheduler.acquire(
+                KeyShareRequest(
+                    agentId = agent.id,
+                    priority = if (agent.isLeader) KeySharePriority.LEADER
+                        else KeySharePriority.NORMAL,
+                    ownProvider = agent.provider,
+                    preferredProvider = agent.provider
+                )
             )
-        )
-        val lease = decision.lease ?: return Result.failure(
-            IllegalStateException(decision.reasonArabic)
-        )
-        return try {
-            val result = client.complete(
-                ProviderConfig(lease.provider, lease.model, lease.keyId),
-                enrichedSystem, prompt
+            val lease = decision.lease ?: return lastFailure ?: Result.failure(
+                IllegalStateException(decision.reasonArabic)
             )
-            val text = result.getOrNull()
-            sharedScheduler.recordUsage(
-                lease, ((text?.length ?: 0) / 4).toLong().coerceAtLeast(1),
-                success = result.isSuccess
-            )
-            val errorText = result.exceptionOrNull()?.message.orEmpty()
-            if (errorText.contains("429") || errorText.contains("حد المعدل") ||
-                errorText.contains("rate", ignoreCase = true)
-            ) {
-                sharedScheduler.recordRateLimit(lease.provider, lease.keyId)
+            try {
+                val result = client.complete(
+                    ProviderConfig(lease.provider, lease.model, lease.keyId),
+                    enrichedSystem, prompt
+                )
+                val text = result.getOrNull()
+                sharedScheduler.recordUsage(
+                    lease, ((text?.length ?: 0) / 4).toLong().coerceAtLeast(1),
+                    success = result.isSuccess
+                )
+                if (result.isSuccess) return result
+                lastFailure = result
+                val errorText = result.exceptionOrNull()?.message.orEmpty()
+                val exhausted = errorText.contains("429") ||
+                    errorText.contains("حد المعدل") ||
+                    errorText.contains("rate", ignoreCase = true) ||
+                    errorText.contains("رصيد") ||
+                    errorText.contains("credit", ignoreCase = true) ||
+                    errorText.contains("quota", ignoreCase = true)
+                if (exhausted) {
+                    sharedScheduler.recordRateLimit(lease.provider, lease.keyId)
+                } else {
+                    return result
+                }
+            } finally {
+                sharedScheduler.release(lease)
             }
-            result
-        } finally {
-            sharedScheduler.release(lease)
         }
+        return lastFailure ?: Result.failure(
+            IllegalStateException("كل المفاتيح المتوفرة بلغت حدها مؤقتاً")
+        )
     }
 
     companion object {

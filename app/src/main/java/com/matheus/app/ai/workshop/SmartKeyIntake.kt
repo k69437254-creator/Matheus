@@ -40,7 +40,7 @@ object SmartKeyIntake {
             key.startsWith("xai-") ->
                 add(AiProvider.XAI, "صيغة مفاتيح xAI (xai-…)")
             key.startsWith("nvapi-") ->
-                add(AiProvider.NVIDIA, "صيغة مفاتيح NVIDIA (nvapi-…)")
+                add(AiProvider.NVIDIA_NIM, "صيغة مفاتيح NVIDIA (nvapi-…)")
             key.startsWith("sk-") -> {
                 add(AiProvider.OPENAI, "صيغة sk-… الشائعة لدى OpenAI")
                 add(AiProvider.DEEPSEEK, "صيغة sk-… يستخدمها DeepSeek أيضاً")
@@ -66,6 +66,7 @@ object SmartKeyIntake {
         vault: ApiKeyVault,
         settings: MatheuxSettingsStore,
         readiness: ProviderReadinessStore,
+        pool: KeyPoolStore? = null,
         clientFactory: (ApiKeySource) -> AiProviderClient = { AiProviderClient(it) }
     ): String {
         val key = rawKey.trim()
@@ -90,10 +91,22 @@ object SmartKeyIntake {
                 val live = runCatching {
                     client.listModels(ProviderConfig(provider, bestModel, "default"))
                 }.getOrNull()
-                vault.put(provider, settings.keyId(provider), key)
-                settings.select(provider, bestModel, settings.keyId(provider))
+                // Multi-key pool: if a primary key already exists,
+                // the new key joins the pool (rotation/failover)
+                // instead of overwriting it.
+                val primaryId = settings.keyId(provider)
+                val primaryExists = vault.has(provider, primaryId)
+                val savedKeyId = if (primaryExists && pool != null) {
+                    val entry = pool.add(provider, "")
+                    vault.put(provider, entry.keyId, key)
+                    entry.keyId
+                } else {
+                    vault.put(provider, primaryId, key)
+                    primaryId
+                }
+                settings.select(provider, bestModel, primaryId)
                 readiness.record(
-                    ProviderConfig(provider, bestModel, settings.keyId(provider)),
+                    ProviderConfig(provider, bestModel, savedKeyId),
                     key, result
                 )
                 settings.setConnection(provider, result.message)
@@ -103,7 +116,7 @@ object SmartKeyIntake {
                 else " (تعذّر جلب القائمة الحية الآن؛ النماذج الموثقة معروضة في البطاقة.)"
                 return "✓ تعرّف التطبيق على المفتاح: ${provider.title} " +
                     "(${candidate.reasonAr}). ${result.message} " +
-                    "حُفظ المفتاح مشفراً وفُعّل وكيل ${provider.title}، " +
+                    "حُفظ المفتاح مشفراً" + (if (savedKeyId != primaryId) " في مجمّع مفاتيح ${provider.title} للتدوير والتجاوز التلقائي" else "") + " وفُعّل وكيل ${provider.title}، " +
                     "وسيشارك بقية الوكلاء هذا المفتاح بعدالة إن لم تكن لديهم مفاتيح." +
                     liveNote
             }

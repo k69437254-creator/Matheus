@@ -88,6 +88,7 @@ data class AgentPersona(
     /** Structured speaker id, e.g. "agent:anthropic". Aram is "user:aram". */
     val speakerId: String get() = "agent:$id"
     val isFemale: Boolean get() = gender == AgentGender.FEMALE
+    val isLeader: Boolean get() = id == "gemini"
 
     fun systemPrompt(): String = buildString {
         appendLine("أنت «$displayName» (@$handle) [$speakerId] في ورشة وكلاء Matheus، مختبر تحليل مصرّح به.")
@@ -1330,7 +1331,9 @@ class WorkshopEngine(
     private val mutedAgentIds: () -> Set<String> = { emptySet() },
     /** Leader/private/image directives applied by the UI layer. */
     private val onDirective: (AgentPersona, AgentDirectives, WorkshopMessage) -> Unit =
-        { _, _, _ -> }
+        { _, _, _ -> },
+    /** Repeated-mistake signal for leader auto-mute (item 14). */
+    private val onOffense: (AgentPersona, String) -> Unit = { _, _ -> }
 ) {
     private var socialState: SocialState = initialSocialState
 
@@ -1560,6 +1563,7 @@ class WorkshopEngine(
                     // Still a repeat / no real content: suppress quietly,
                     // do not mark unavailable, do not count a done vote.
                     suppressedThisRound++
+                    runCatching { onOffense(agent, "تكرار/إعادة صياغة") }
                     return directives.copy(agreesDone = false)
                 }
             }
@@ -1632,6 +1636,11 @@ class WorkshopEngine(
                     else (voiceText.split(Regex("\\s+")).size / 2.4).toInt().coerceIn(2, 90),
                 round = round)
             messages += message; onMessage(message)
+            if (guarded.violations.isNotEmpty()) {
+                runCatching {
+                    onOffense(agent, guarded.violations.joinToString("؛ "))
+                }
+            }
             runCatching { onDirective(agent, directives, message) }
             // Apply the agent's reaction to the target message in place.
             if (directives.reactToMessageId != null && directives.reactionEmoji != null) {

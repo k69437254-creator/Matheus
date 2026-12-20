@@ -71,7 +71,7 @@ object FakeLinkGuard {
     // from being mangled: only a host-position match is fake.
     private val fakeHost = Regex(
         """(?<![\w./-])(?:https?://)?(?:www\.)?(?:[A-Za-z0-9-]+\.)*""" +
-            """(?:matheus|matheux)\.(?:app|workspace|local|internal|home|chat|ai|dev|io|com|net|org|xyz|site|online|cloud|agents?)""" +
+            """(?:matheus|matheux)\.(?:app|workspace|workshop|local|internal|home|chat|ai|dev|io|com|net|org|xyz|site|online|cloud|agents?)""" +
             """(?:\.[A-Za-z]{2,})*(?:/[^\s<>"']*)?""",
         RegexOption.IGNORE_CASE
     )

@@ -292,7 +292,8 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
                             scope.launch {
                                 val outcome = withContext(Dispatchers.IO) {
                                     com.matheus.app.ai.workshop.SmartKeyIntake
-                                        .probeAndInstall(pasted, vault, settings, readinessStore)
+                                        .probeAndInstall(pasted, vault, settings, readinessStore,
+                                            com.matheus.app.ai.workshop.KeyPoolStore(context))
                                 }
                                 smartBusy = false
                                 smartResult = outcome
@@ -426,7 +427,59 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
                 OutlinedButton(enabled = savedState != ApiKeyVault.KeyState.MISSING, onClick = { vault.delete(selected, keyId.ifBlank { "default" }); readinessStore.clear(selected, keyId.ifBlank { "default" }); key = ""; refresh++; status = "تم حذف المفتاح ونتيجة اختباره" }, modifier = Modifier.weight(1f)) { Text("حذف") }
             }
         }
-        item { Text("المفاتيح المحفوظة لهذا المزود: ${vault.ids(selected).joinToString().ifBlank { "لا توجد" }}", color = ChatMuted, fontSize = 11.sp) }
+        item {
+            // Multi-key pool for this provider (e.g. 10 Gemini keys):
+            // encrypted storage, labels, state without revealing keys,
+            // fair rotation + automatic failover across the pool.
+            val poolStore = remember(context) {
+                com.matheus.app.ai.workshop.KeyPoolStore(context)
+            }
+            val pooled = remember(selected, refresh) { poolStore.forProvider(selected) }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "🗝 مجمّع مفاتيح ${selected.title} (${pooled.size + if (savedState == ApiKeyVault.KeyState.SAVED) 1 else 0})",
+                    color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp
+                )
+                Text(
+                    "أضف مفاتيح متعددة لنفس المزود؛ تُحفظ مشفرة وتُدوَّر بعدالة " +
+                        "على الوكلاء، وإذا بلغ مفتاح حده/رصيده يُتجاوز تلقائياً للتالي. " +
+                        "المفتاح الذكي أعلاه يضيف للمجمّع تلقائياً إن وُجد مفتاح أساسي.",
+                    color = ChatMuted, fontSize = 11.sp, lineHeight = 16.sp
+                )
+                if (savedState == ApiKeyVault.KeyState.SAVED) {
+                    Text("• المفتاح الأساسي (${keyId.ifBlank { "default" }}) — محفوظ مشفراً",
+                        color = ChatSilver, fontSize = 12.sp)
+                }
+                pooled.forEach { entry ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "• ${entry.label} — " +
+                                if (vault.has(selected, entry.keyId)) "محفوظ مشفراً ✓"
+                                else "غير قابل للقراءة ⚠",
+                            color = ChatSilver, fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = {
+                            poolStore.remove(selected, entry.keyId, vault)
+                            refresh++
+                            status = "حُذف «${entry.label}» من المجمّع"
+                        }) { Text("حذف", color = Color(0xFFFF8A8A), fontSize = 12.sp) }
+                    }
+                }
+                Button(
+                    enabled = key.trim().length >= 8,
+                    onClick = {
+                        runCatching {
+                            val entry = poolStore.add(selected, "")
+                            vault.put(selected, entry.keyId, key.trim())
+                            key = ""; refresh++
+                            status = "أُضيف «${entry.label}» إلى مجمّع ${selected.title} مشفراً؛ سيُدوَّر بعدالة مع بقية المفاتيح"
+                        }.onFailure { status = it.message ?: "فشل إضافة المفتاح للمجمّع" }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("إضافة المفتاح المكتوب أعلاه إلى المجمّع") }
+            }
+        }
 
         // ---------- النماذج: قائمة حية قابلة للبحث + مخصص ----------
         item {
