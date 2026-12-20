@@ -11,6 +11,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebChromeClient
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -113,23 +114,28 @@ fun createScene3DWebView(
     // nor onReady/onError can fire. Report a load timeout from
     // native code so the card always falls back to the node list
     // instead of spinning forever. Callbacks settle exactly once.
-    val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+    // Batch 15: a late ready (slow Three.js parse on a low-end
+    // phone) must win over an earlier timeout error, so ready and
+    // error settle separately instead of exactly-once together.
+    val readySettled = java.util.concurrent.atomic.AtomicBoolean(false)
+    val errorSettled = java.util.concurrent.atomic.AtomicBoolean(false)
     val mainHandler = Handler(Looper.getMainLooper())
     lateinit var watchdog: Runnable
     fun settleReady() {
-        if (settled.compareAndSet(false, true)) {
+        if (readySettled.compareAndSet(false, true)) {
             mainHandler.removeCallbacks(watchdog)
             onReady()
         }
     }
     fun settleError(code: String) {
-        if (settled.compareAndSet(false, true)) {
-            mainHandler.removeCallbacks(watchdog)
+        if (!readySettled.get() &&
+            errorSettled.compareAndSet(false, true)
+        ) {
             onError(code)
         }
     }
     watchdog = Runnable { settleError("scene-load-timeout") }
-    mainHandler.postDelayed(watchdog, 12_000)
+    mainHandler.postDelayed(watchdog, 45_000)
     return WebView(context).apply {
         setBackgroundColor(0xFF07120E.toInt())
         settings.javaScriptEnabled = true // local page + Three.js only
@@ -153,6 +159,22 @@ fun createScene3DWebView(
             ),
             "MatheuxScene3D"
         )
+        webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(
+                msg: android.webkit.ConsoleMessage?
+            ): Boolean {
+                // Real diagnosis on the card instead of a bare
+                // timeout when the page itself reports a failure.
+                if (msg?.messageLevel() ==
+                    android.webkit.ConsoleMessage.MessageLevel.ERROR
+                ) {
+                    settleError(
+                        "console-" + (msg.message() ?: "error").take(60)
+                    )
+                }
+                return true
+            }
+        }
         webViewClient = object : WebViewClient() {
             // Only the scene page itself may load; every other
             // navigation is refused. Returning true for the page
@@ -249,6 +271,17 @@ fun sceneNodeKindLabel(kind: SceneNodeKind): String = when (kind) {
  * and reading position are untouched. When WebGL is unavailable or
  * loading fails, a useful node list replaces the canvas.
  */
+/**
+ * Batch 15: only ONE scene WebView/WebGL context lives at a time.
+ * Every expanded scene card used to create its own WebView; on a
+ * low-end phone several live WebGL contexts starve the GPU process
+ * and every scene hangs on «جارٍ تحميل المشهد». Other cards show
+ * the node list with a button to claim the live scene here.
+ */
+object Scene3DActive {
+    var current by mutableStateOf<String?>(null)
+}
+
 @Composable
 fun Scene3DCardContent(
     card: RichCard,
@@ -269,6 +302,20 @@ fun Scene3DCardContent(
     val errorState = remember { mutableStateOf<String?>(null) }
     var showList by remember { mutableStateOf(false) }
     var tall by remember { mutableStateOf(false) }
+    var attempt by remember { mutableStateOf(0) }
+    val isActiveScene = Scene3DActive.current == fingerprint
+    LaunchedEffect(fingerprint) {
+        if (Scene3DActive.current == null) {
+            Scene3DActive.current = fingerprint
+        }
+    }
+    DisposableEffect(fingerprint) {
+        onDispose {
+            if (Scene3DActive.current == fingerprint) {
+                Scene3DActive.current = null
+            }
+        }
+    }
     val selectedId = selectedState.value
     val ready = readyState.value
     val error = errorState.value
@@ -277,7 +324,7 @@ fun Scene3DCardContent(
         selectedState.value = scene.focusNodeId ?: scene.nodes.firstOrNull()?.id
         readyState.value = false
         errorState.value = null
-        delay(9_000)
+        delay(45_000)
         if (!readyState.value && errorState.value == null) {
             errorState.value = "timeout"
         }
@@ -286,23 +333,33 @@ fun Scene3DCardContent(
     // One WebView per scene fingerprint: no reload on recomposition,
     // destroyed (with its JS bridge) when the card leaves composition
     // or the scene really changes.
-    val webView = remember(fingerprint) {
-        createScene3DWebView(
+    // Created only while this card owns the single live scene;
+    // a fresh attempt (retry) builds a brand-new WebView instead
+    // of reloading a settled/dead one.
+    val webView = remember(fingerprint, attempt, isActiveScene) {
+        if (!isActiveScene) null else createScene3DWebView(
             context, scene,
             onNodeSelected = { selectedState.value = it },
-            onReady = { readyState.value = true },
-            onError = { errorState.value = it }
+            onReady = {
+                readyState.value = true
+                errorState.value = null
+            },
+            onError = {
+                if (!readyState.value) errorState.value = it
+            }
         )
     }
     DisposableEffect(webView) {
-        onDispose { destroyScene3DWebView(webView) }
+        onDispose { webView?.let { destroyScene3DWebView(it) } }
     }
 
     fun selectNode(id: String) {
         selectedState.value = id
         if (ready && error == null) {
             // id is validated against the scene, so this is safe.
-            webView.evaluateJavascript("window.__sceneSelect('$id')", null)
+            webView?.evaluateJavascript(
+                "window.__sceneSelect('$id')", null
+            )
         }
     }
 
@@ -329,7 +386,22 @@ fun Scene3DCardContent(
                 )
             }
         }
-        if (error != null || showList) {
+        if (!isActiveScene) {
+            Text(
+                "المشهد الحي يعمل في بطاقة أخرى الآن حتى لا تتزاحم " +
+                    "سياقات WebGL على الجهاز؛ هذه قائمة العقد نفسها.",
+                color = S3Muted, fontSize = 11.5.sp, lineHeight = 16.sp
+            )
+            TextButton(onClick = {
+                Scene3DActive.current = fingerprint
+                errorState.value = null
+                readyState.value = false
+                attempt++
+            }) {
+                Text("عرض المشهد ثلاثي الأبعاد هنا", color = S3Gold, fontSize = 12.sp)
+            }
+            Scene3DNodeList(scene, selectedId, ::selectNode)
+        } else if (error != null || showList) {
             if (error != null) {
                 Text(
                     if (error == "webgl-unavailable") {
@@ -342,11 +414,27 @@ fun Scene3DCardContent(
                 TextButton(onClick = {
                     errorState.value = null
                     readyState.value = false
-                    webView.loadUrl(Scene3DPage.PAGE_URL)
+                    attempt++
                 }) {
                     Text("إعادة محاولة تحميل المشهد", color = S3Gold, fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(5.dp))
+                // Keep the WebView mounted while the error shows:
+                // a slow scene may still become ready and replace
+                // this message (batch 15 root cause).
+                if (webView != null) {
+                    Box(
+                        Modifier.fillMaxWidth().height(300.dp)
+                            .background(S3Bg, RoundedCornerShape(12.dp))
+                            .border(1.dp, S3GoldSoft, RoundedCornerShape(12.dp))
+                    ) {
+                        AndroidView(
+                            factory = { webView },
+                            modifier = Modifier.fillMaxWidth().height(300.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(5.dp))
+                }
             }
             Scene3DNodeList(scene, selectedId, ::selectNode)
         } else {
@@ -357,7 +445,7 @@ fun Scene3DCardContent(
                     .border(1.dp, S3GoldSoft, RoundedCornerShape(12.dp))
             ) {
                 AndroidView(
-                    factory = { webView },
+                    factory = { webView!! },
                     modifier = Modifier.fillMaxWidth()
                         .height(if (tall) 520.dp else 300.dp)
                 )
@@ -373,17 +461,17 @@ fun Scene3DCardContent(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Scene3DZoomButton("+") {
-                        webView.evaluateJavascript(
+                        webView?.evaluateJavascript(
                             "window.__sceneZoom && window.__sceneZoom(0.78)", null
                         )
                     }
                     Scene3DZoomButton("−") {
-                        webView.evaluateJavascript(
+                        webView?.evaluateJavascript(
                             "window.__sceneZoom && window.__sceneZoom(1.28)", null
                         )
                     }
                     Scene3DZoomButton("⟲") {
-                        webView.evaluateJavascript(
+                        webView?.evaluateJavascript(
                             "window.__sceneReset && window.__sceneReset()", null
                         )
                     }

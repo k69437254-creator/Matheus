@@ -88,21 +88,57 @@ class MainActivity : ComponentActivity() {
                     mutableStateOf(com.matheus.app.ai.UserIdentity.name)
                 }
                 var nameError by remember { mutableStateOf("") }
+                // Batch 15 item 7: luxurious Matheus-themed name page
+                // (was a default white Material dialog outside the
+                // app theme).
                 AlertDialog(
                     onDismissRequest = { },
-                    title = { Text("👋 ما اسمك الحقيقي؟") },
+                    containerColor = Color(0xFF0B1F17),
+                    shape = RoundedCornerShape(26.dp),
+                    modifier = Modifier.border(
+                        1.dp, NavGold, RoundedCornerShape(26.dp)
+                    ),
+                    title = {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                "MATHEUS", color = NavGold, fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 3.sp
+                            )
+                            Text(
+                                "👋 ما اسمك الحقيقي؟",
+                                color = Color(0xFFF2EFE6), fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    },
                     text = {
-                        androidx.compose.foundation.layout.Column {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(
                                 "سيعرفك ماثيوكس وكل الوكلاء بهذا الاسم " +
                                     "وينادونك به. أكّده أو عدّله؛ تستطيع " +
-                                    "تغييره لاحقاً من الإعدادات."
+                                    "تغييره لاحقاً من الإعدادات.",
+                                color = Color(0xFFC8D6CC), fontSize = 13.sp,
+                                lineHeight = 20.sp
                             )
-                            androidx.compose.material3.OutlinedTextField(
+                            OutlinedTextField(
                                 value = nameDraft,
                                 onValueChange = { nameDraft = it },
                                 label = { Text("اسمك") },
-                                singleLine = true
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color(0xFFF2EFE6),
+                                    unfocusedTextColor = Color(0xFFF2EFE6),
+                                    focusedBorderColor = NavGold,
+                                    unfocusedBorderColor = Color(0xFF8A7134),
+                                    focusedLabelColor = NavGold,
+                                    unfocusedLabelColor = Color(0xFF9DB4A8),
+                                    cursorColor = NavGold,
+                                    focusedContainerColor = Color(0xFF10201A),
+                                    unfocusedContainerColor = Color(0xFF10201A)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
                             )
                             if (nameError.isNotBlank()) {
                                 Text(nameError, color = Color(0xFFE0655A))
@@ -110,12 +146,22 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     confirmButton = {
-                        TextButton(onClick = {
-                            val saved = com.matheus.app.ai.UserIdentity
-                                .confirm(this@MainActivity, nameDraft)
-                            if (saved != null) showNameConfirm = false
-                            else nameError = "أدخل اسماً صحيحاً (حروف ومسافات، 2–40 حرفاً)"
-                        }) { Text("تأكيد اسمي") }
+                        Button(
+                            onClick = {
+                                val saved = com.matheus.app.ai.UserIdentity
+                                    .confirm(this@MainActivity, nameDraft)
+                                if (saved != null) showNameConfirm = false
+                                else nameError =
+                                    "أدخل اسماً صحيحاً (حروف ومسافات، 2–40 حرفاً)"
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = NavGold,
+                                contentColor = Color(0xFF07120E)
+                            )
+                        ) {
+                            Text("تأكيد اسمي", fontWeight = FontWeight.Bold)
+                        }
                     }
                 )
             }

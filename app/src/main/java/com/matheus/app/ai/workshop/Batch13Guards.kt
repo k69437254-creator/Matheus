@@ -198,8 +198,10 @@ object ClaimGuard {
  * Discussion only when Aram asks to discuss; questions stay questions.
  */
 object ExecutionIntent {
+    // Batch 15: whole words only — «حدثني»/«تطوير» must not match
+    // «حدث»/«طور» and turn ordinary chat into a project.
     private val workVerbs = Regex(
-        """(?i)(?:أنشئ|انشئ|أنشئوا|اصنع|اصنعوا|ابنِ|ابني|ابنوا|ولّد|ولد|ولّدوا|اعملوا|نفّذوا|نفذوا|طوّر|طور|برمج|اكتب\s+(?:لي\s+)?(?:كود|موقع|تطبيق|سكربت|صفحة)|صمّم|صمم|نفّذ|نفذ|أصلح|اصلح|عدّل|عدل|حدّث|حدث|جهّز|جهز|اعمل\s+(?:لي\s+)?(?:موقع|تطبيق|صفحة|مشروع)|سوِّ|سوي|create|build|make|develop|implement|fix|write\s+(?:a\s+)?(?:site|website|app|code|script|page)|design\s+(?:a\s+)?(?:site|website|page))"""
+        """(?i)(?<![\p{L}])(?:أنشئ|انشئ|أنشئوا|انشئوا|اصنع|اصنعوا|ابنِ|ابني|ابنوا|ولّد|ولد|ولّدوا|اعملوا|نفّذوا|نفذوا|طوّروا|طوّر|طور|برمجوا|برمج|اكتب\s+(?:لي\s+)?(?:كود|موقع|تطبيق|سكربت|صفحة)|صمّموا|صمّم|صمم|نفّذ|نفذ|أصلحوا|أصلح|اصلح|عدّلوا|عدّل|عدل|حدّثوا|حدّث|حدث|جهّزوا|جهّز|جهز|اعمل\s+(?:لي\s+)?(?:موقع|تطبيق|صفحة|مشروع)|سوّوا|سوِّ|سوي|قوموا\s+ب(?:إنشاء|انشاء|صنع|بناء|تطوير|برمجة|تصميم|إصلاح|اصلاح)|create|build|make|develop|implement|fix|write\s+(?:a\s+)?(?:site|website|app|code|script|page)|design\s+(?:a\s+)?(?:site|website|page))(?![\p{L}])"""
     )
     private val workObjects = Regex(
         """(?i)(?:موقع|موقعاً|موقعا|صفحة|تطبيق|مشروع|كود|برنامج|لعبة|أداة|نظام|واجهة|بوت|سكربت|ملف|تقرير|website|site|app|project|code|game|tool|page|bot|script)"""
@@ -215,10 +217,21 @@ object ExecutionIntent {
     fun isWorkRequest(text: String): Boolean {
         val t = text.trim()
         if (t.isEmpty() || discussionAsk.containsMatchIn(t)) return false
-        if (questionOnly.containsMatchIn(t) && !workVerbs.containsMatchIn(t)) return false
-        // «أنشئ موقعاً…» / «ابنِ لي تطبيقاً» / "build a website"
-        return workVerbs.containsMatchIn(t) &&
-            (workObjects.containsMatchIn(t) || t.length >= 12)
+        // A question about building is not an order to build.
+        if (questionOnly.containsMatchIn(t) &&
+            (t.endsWith("؟") || t.endsWith("?") || !workVerbs.containsMatchIn(t))
+        ) return false
+        // «أنشئ موقعاً…» / «ابنِ لي تطبيقاً» / "build a website".
+        // Batch 15: a verb buried in long chat is not an order — the
+        // verb must open the message (after a name/tag) or pair with
+        // a concrete work object.
+        val verb = workVerbs.find(t) ?: return false
+        if (workObjects.containsMatchIn(t)) return true
+        val before = t.substring(0, verb.range.first).trim()
+            .removePrefix("@").trim()
+        val opensOrder = before.isEmpty() ||
+            before.split(Regex("\\s+")).size <= 2
+        return opensOrder && t.length >= 8
     }
 
     fun isDiscussionRequest(text: String): Boolean =
@@ -232,12 +245,17 @@ object ExecutionIntent {
     fun planLines(request: String): List<String> {
         val goal = request.trim().take(500)
         return listOf(
-            "نفّذ طلب آرام حرفياً بالأدوات والكمبيوترات: $goal",
-            "أنشئ الملفات الحقيقية المطلوبة في مساحة المشروع المشتركة " +
-                "(shared/) بحيث يستطيع آرام فتحها وعرضها، ولا تكتفِ بالكلام",
-            "تحقق من النتيجة بأداة حقيقية (تشغيل/فحص/قراءة الملفات) " +
-                "وأصلح أي خطأ قبل الإعلان",
-            "اكتب تقريراً قصيراً بالملفات المنشأة فعلاً ومساراتها وكيف تُفتح"
+            "حلّل هدف آرام حرفياً وحدّد الناتج المطلوب ومعايير قبوله: $goal",
+            "نفّذ بالأدوات والكمبيوترات الحقيقية (لا كلام): أنشئ الملفات " +
+                "المطلوبة في مساحة المشروع المشتركة (shared/) بحيث يستطيع " +
+                "آرام فتحها وعرضها، بجودة احترافية لا عملاً غبياً أو ناقصاً",
+            "تحقق من النتيجة بأداة حقيقية (تشغيل/فحص/قراءة الملفات/فتح " +
+                "الناتج) وأصلح أي خطأ، ثم أعد التحقق حتى ينجح فعلاً",
+            "راجع عملك بعين ناقدة (أو اطلب مراجعة زميل) وقارنه بطلب آرام " +
+                "الأصلي بنداً بنداً؛ لا تسلّم ناقصاً كأنه منجز، وإن تعذّر جزء " +
+                "اذكر ما نقص ولماذا بصراحة مع الدليل",
+            "اكتب تقريراً قصيراً بالملفات المنشأة فعلاً ومساراتها وكيف " +
+                "تُفتح ونتيجة التحقق الحقيقية"
         )
     }
 }

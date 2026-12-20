@@ -840,7 +840,8 @@ fun WorkshopScreen(
         replyToId: String?,
         participants: List<AgentPersona>,
         limits: WorkshopLimits,
-        historyBefore: List<WorkshopMessage>
+        historyBefore: List<WorkshopMessage>,
+        extraContext: String = ""
     ) {
         busy = true
         stopFlag.set(false)
@@ -883,7 +884,7 @@ fun WorkshopScreen(
                         participants = participants,
                         history = historyBefore,
                         replyToId = replyToId,
-                        extraContext = AppCatalog.contextForAgent(text),
+                        extraContext = AppCatalog.contextForAgent(text) + extraContext,
                         availability = availability
                     ) { message ->
                         val current = messages
@@ -982,6 +983,231 @@ fun WorkshopScreen(
         }
     }
 
+
+    /**
+     * Batch 15 item 8: image / 3D model / voice requests are delivered
+     * as real media in the chat, not described. Returns true if handled.
+     */
+    fun deliverMedia(
+        text: String,
+        single: AgentPersona?,
+        base: List<WorkshopMessage>
+    ): Boolean {
+        val kinds = com.matheus.app.ai.workshop.MediaRequestDetector.detect(text)
+        if (kinds.isEmpty()) return false
+        val author = single ?: WorkshopAgents.all.first { it.isLeader }
+        persist(base)
+        status = "يجهّز ${author.arabicName} الوسائط المطلوبة فعلياً…"
+        scope.launch {
+            var current = base
+            if (com.matheus.app.ai.workshop.MediaKind.IMAGE in kinds) {
+                val prompt = text.take(600)
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        com.matheus.app.ai.workshop.ImageGen.generate(context, prompt)
+                    }.getOrNull()
+                }
+                current = if (result != null) {
+                    current + WorkshopMessage(
+                        authorId = author.id,
+                        text = "هذه الصورة التي طلبتها يا " +
+                            "${com.matheus.app.ai.UserIdentity.name} 🎨 " +
+                            "(${result.sourceAr}). اضغطها للتكبير.",
+                        imagePath = result.file.absolutePath
+                    )
+                } else {
+                    current + WorkshopMessage(
+                        authorId = author.id,
+                        text = "تعذّر إنشاء الصورة على الجهاز هذه المرة؛ " +
+                            "أعد المحاولة أو أضف مفتاح مزوّد صور من الإعدادات."
+                    )
+                }
+                persist(current)
+            }
+            if (com.matheus.app.ai.workshop.MediaKind.MODEL_3D in kinds) {
+                val words = text.split(Regex("[\\s،,.؟!]+"))
+                    .filter { it.length >= 3 }.distinct().take(8)
+                val nodes = listOf(
+                    com.matheus.app.ai.workshop.SceneNode(
+                        id = "center", label = text.take(60),
+                        kind = com.matheus.app.ai.workshop.SceneNodeKind.TOPIC,
+                        detail = "المجسّم الذي طلبه " +
+                            com.matheus.app.ai.UserIdentity.name,
+                        provenance = com.matheus.app.ai.workshop
+                            .SceneProvenance.AGENT
+                    )
+                ) + words.mapIndexed { i, w ->
+                    com.matheus.app.ai.workshop.SceneNode(
+                        id = "n$i", label = w.take(40),
+                        kind = com.matheus.app.ai.workshop.SceneNodeKind.TASK,
+                        provenance = com.matheus.app.ai.workshop
+                            .SceneProvenance.AGENT
+                    )
+                }
+                val links = words.indices.map {
+                    com.matheus.app.ai.workshop.SceneLink("center", "n$it", "")
+                }
+                val card = com.matheus.app.ai.workshop.RichCard(
+                    type = com.matheus.app.ai.workshop.RichCardType.SCENE_3D,
+                    title = "🧊 مجسّم ثلاثي الأبعاد",
+                    body = "دوّره بإصبعك وكبّره بالقرص واضغط أي عقدة.",
+                    scene = com.matheus.app.ai.workshop.Scene3DData(
+                        kind = com.matheus.app.ai.workshop.SceneKind.CUSTOM,
+                        nodes = nodes, links = links, focusNodeId = "center"
+                    )
+                )
+                current = current + WorkshopMessage(
+                    authorId = author.id,
+                    text = "هذا المجسّم ثلاثي الأبعاد كما طلبت 🧊",
+                    richCard = card
+                )
+                persist(current)
+            }
+            if (com.matheus.app.ai.workshop.MediaKind.VOICE in kinds) {
+                val spoken = "حاضر يا ${com.matheus.app.ai.UserIdentity.name}، " +
+                    "هذه بصمتي الصوتية كما طلبت. أنا ${author.arabicName} " +
+                    "وجاهز لما تطلبه."
+                current = current + WorkshopMessage(
+                    authorId = author.id, text = "",
+                    voiceTranscript = spoken
+                )
+                persist(current)
+            }
+            status = "سُلّمت الوسائط المطلوبة في المحادثة"
+        }
+        return true
+    }
+
+    /**
+     * Batch 15 item 9: real browsing outside the app for ordinary
+     * replies — search/open with the existing internet engine, sources
+     * injected into the reply context. No login/CAPTCHA/paywall bypass.
+     */
+    fun browseAndReply(
+        text: String,
+        replyToId: String?,
+        single: AgentPersona?,
+        historyBefore: List<WorkshopMessage>,
+        base: List<WorkshopMessage>
+    ) {
+        persist(base)
+        status = "يتصفح الوكلاء الإنترنت خارج التطبيق الآن…"
+        scope.launch {
+            val evidence = withContext(Dispatchers.IO) {
+                runCatching {
+                    val tools = com.matheus.app.ai.internet.InternetTools(
+                        downloadDir = java.io.File(
+                            context.filesDir, "internet-downloads"
+                        ).apply { mkdirs() }
+                    )
+                    val url = com.matheus.app.ai.workshop.BrowseIntent
+                        .firstUrl(text)
+                    val obs = if (url != null) tools.openUrl(url)
+                    else tools.webSearch(
+                        com.matheus.app.ai.workshop.BrowseIntent.queryFor(text)
+                    )
+                    obs.text.take(6000) +
+                        if (obs.sources.isNotEmpty())
+                            "\nالمصادر: " + obs.sources.joinToString(" ، ")
+                        else ""
+                }.getOrElse {
+                    "تعذّر التصفح: ${it.message ?: it.javaClass.simpleName}"
+                }
+            }
+            val responders = single?.let { listOf(it) }
+                ?: com.matheus.app.ai.workshop.ResponderPicker
+                    .generalResponders(
+                        com.matheus.app.ai.workshop.OrderKind.QUESTION,
+                        readyAgents
+                    )
+            if (responders.isEmpty()) {
+                appendSystem("نتيجة التصفح الحقيقية:\n$evidence", base)
+                status = "انتهى التصفح؛ لا وكيل بمفتاح لصياغة الرد"
+                return@launch
+            }
+            runAgentsReply(
+                text, replyToId, responders,
+                WorkshopLimits(maxRounds = 1, maxMessages = 2),
+                historyBefore,
+                extraContext = "\n\n[نتائج تصفح حقيقية خارج التطبيق — " +
+                    "اعتمد عليها واذكر مصادرها بروابطها، ولا تخترع " +
+                    "معلومة خارجها]\n$evidence"
+            )
+        }
+    }
+
+    /**
+     * Batch 15 item 4: an order inside a private chat actually happens
+     * (group message in the agent's name / another agent really opens
+     * a private chat with Aram), with confirmation + evidence here.
+     */
+    fun executePrivateOrder(
+        chatId: String,
+        agent: AgentPersona,
+        text: String
+    ): Boolean {
+        val order = com.matheus.app.ai.workshop.PrivateOrderDetector
+            .detect(text, WorkshopAgents.all, agent.id) ?: return false
+        val now = System.currentTimeMillis()
+        when (order) {
+            is com.matheus.app.ai.workshop.PrivateOrder.SayInGroup -> {
+                persist(
+                    messages + WorkshopMessage(
+                        authorId = agent.id, text = order.text
+                    )
+                )
+                privateStore.sendMessage(
+                    chatId, agent.id,
+                    "نفّذت يا ${com.matheus.app.ai.UserIdentity.name} ✅ " +
+                        "ذهبت للمجموعة وقلت باسمي: «${order.text}» — " +
+                        "ستجدها الآن في محادثة المجموعة.",
+                    now
+                )
+                status = "نشر ${agent.arabicName} رسالتك في المجموعة"
+            }
+            is com.matheus.app.ai.workshop.PrivateOrder
+                .AskAgentToMessageUser -> {
+                val target = order.agent
+                val result = privateStore.openChat(
+                    target.id, DEFAULT_USER_ID,
+                    com.matheus.app.ai.workshop.PrivateChatKind.NECESSITY,
+                    order.topic, now
+                )
+                val targetChat = when (result) {
+                    is OpenChatResult.Opened -> result.chat
+                    is OpenChatResult.AlreadyOpen -> result.chat
+                    is OpenChatResult.Rejected -> {
+                        privateStore.sendMessage(
+                            chatId, agent.id,
+                            "تعذّر أن أطلب من ${target.arabicName} " +
+                                "مراسلتك: ${result.reasonAr}", now
+                        )
+                        saveLeaderPrivate()
+                        return true
+                    }
+                }
+                privateStore.sendMessage(
+                    targetChat.id, target.id,
+                    "مرحباً ${com.matheus.app.ai.UserIdentity.name} 👋 " +
+                        "طلب مني ${agent.arabicName} أن أراسلك على " +
+                        "انفراد، فجئتك هنا. بماذا أخدمك؟",
+                    now
+                )
+                privateStore.sendMessage(
+                    chatId, agent.id,
+                    "نفّذت يا ${com.matheus.app.ai.UserIdentity.name} ✅ " +
+                        "طلبت من ${target.arabicName} مراسلتك، وقد فتح " +
+                        "معك محادثة خاصة وأرسل لك فيها الآن — تجدها " +
+                        "في «محادثات خاصة».",
+                    now
+                )
+                status = "${target.arabicName} راسلك على انفراد"
+            }
+        }
+        saveLeaderPrivate()
+        return true
+    }
+
     /**
      * Central routing (batch 14 items 4/5/8/9/14): named agent only,
      * explicit order executes, discussion only when asked, ordinary
@@ -993,7 +1219,10 @@ fun WorkshopScreen(
         historyBefore: List<WorkshopMessage>,
         base: List<WorkshopMessage>
     ) {
-        val kind = com.matheus.app.ai.workshop.OrderRouter.classify(text)
+        // Batch 15 items 3/6: strict intent — ordinary chat/questions
+        // stay chat (leader alone replies), projects only on explicit
+        // work orders, discussion only when asked.
+        val kind = com.matheus.app.ai.workshop.IntentRouter.classify(text)
         val single = com.matheus.app.ai.workshop.AddresseeRouter
             .singleAddressee(text, WorkshopAgents.all)
         if (single != null &&
@@ -1010,6 +1239,16 @@ fun WorkshopScreen(
                 base
             )
             status = "${single.arabicName} بلا مفتاح محفوظ"
+            return
+        }
+        // Batch 15 item 8: media requests deliver real media now.
+        if (deliverMedia(text, single, base)) return
+        // Batch 15 item 9: browsing requests really browse first.
+        if (kind != com.matheus.app.ai.workshop.OrderKind.EXECUTE &&
+            kind != com.matheus.app.ai.workshop.OrderKind.DISCUSS &&
+            com.matheus.app.ai.workshop.BrowseIntent.needsBrowsing(text)
+        ) {
+            browseAndReply(text, replyToId, single, historyBefore, base)
             return
         }
         when {
@@ -1037,11 +1276,18 @@ fun WorkshopScreen(
                     text, replyToId, readyAgents,
                     WorkshopLimits(), historyBefore
                 )
-            else -> runAgentsReply(
-                text, replyToId, readyAgents,
-                WorkshopLimits(maxRounds = 1, maxMessages = 12),
-                historyBefore
-            )
+            else -> {
+                // Chat/question: only the leader (or first ready)
+                // replies — no pile-on from every agent.
+                val responders = com.matheus.app.ai.workshop
+                    .ResponderPicker.generalResponders(kind, readyAgents)
+                runAgentsReply(
+                    text, replyToId, responders,
+                    com.matheus.app.ai.workshop.ResponderPicker
+                        .limitsFor(kind, responders.size),
+                    historyBefore
+                )
+            }
         }
     }
 
@@ -1081,7 +1327,7 @@ fun WorkshopScreen(
             authorId = "user", text = text, replyToId = replyToId
         )
         if (busy) {
-            val kind = com.matheus.app.ai.workshop.OrderRouter.classify(text)
+            val kind = com.matheus.app.ai.workshop.IntentRouter.classify(text)
             val single = com.matheus.app.ai.workshop.AddresseeRouter
                 .singleAddressee(text, WorkshopAgents.all)
             val urgent = kind == com.matheus.app.ai.workshop.OrderKind.EXECUTE ||
@@ -1709,12 +1955,15 @@ fun WorkshopScreen(
                 openChatId = openPrivateChatId,
                 onOpenChat = { openPrivateChatId = it },
                 onChanged = { saveLeaderPrivate() },
-                onSendToAgent = { chatId, _ ->
+                onSendToAgent = { chatId, sentText ->
                     val chat = privateStore.chat(chatId)
                     val agentId = chat?.participants
                         ?.firstOrNull { it != DEFAULT_USER_ID }
                     val agent = agentId?.let { WorkshopAgents.byId(it) }
                     if (chat != null && agent != null) {
+                        // Batch 15 item 4: private orders happen for
+                        // real before any ordinary reply.
+                        if (!executePrivateOrder(chatId, agent, sentText)) {
                         scope.launch {
                             val ok = privateAgentReply(
                                 chatId, agent,
@@ -1724,6 +1973,7 @@ fun WorkshopScreen(
                                 status = "تعذّر رد ${agent.arabicName} خاصاً: " +
                                     "لا مفتاح متاح أو خطأ مزود"
                             }
+                        }
                         }
                     }
                 },

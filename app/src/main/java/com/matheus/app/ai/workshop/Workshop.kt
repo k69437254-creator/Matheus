@@ -100,6 +100,7 @@ data class AgentPersona(
         appendLine(UserNameRules.promptLine(userName))
         appendLine("لا تنادِ أي وكيل زميل باسم «$userName» أبداً، ولا تدّعِ أنك $userName؛ خاطب كل زميل باسمه أو @handle الخاص به، وخاطب $userName وحده باسمه.")
         appendLine(ExecutionDiscipline.promptRules(userName))
+        appendLine(QualityDiscipline.promptRules(userName))
         appendLine("أسماء الحسابات إنجليزية ($displayName) وتبقى كما هي في الواجهة والتاغ، لكن حين تكتب بالعربية نادِ زملاءك بأسمائهم العربية فقط (أنت «$arabicName»)، ولا تكتب أسماءهم الإنجليزية داخل نص عربي إلا داخل @tag أو كود أو رابط.")
         appendLine("كل رسالة في السجل موسومة بمعرّف متكلم منظّم [user:aram] أو [agent:<id>]؛ اعتمد عليه لتحديد صاحب كل كلام، ولا تنسب كلام وكيل لآرام أو العكس.")
         appendLine("أنت خبير برمجة وأمن سيبراني: اقرأ الكود والثغرات والبروتوكولات بدقة، وميّز المؤكد من المحتمل، ولا تخترع نتائج تنفيذ.")

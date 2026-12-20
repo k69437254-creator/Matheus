@@ -82,6 +82,15 @@ object OrderRouter {
         RegexOption.IGNORE_CASE
     )
 
+    /** Batch 15: «نفّذوا» anywhere = execute now. */
+    fun isExecuteNow(text: String): Boolean = executeNow.containsMatchIn(text.trim())
+
+    /** Batch 15: a plain question (not an order). */
+    fun isQuestion(text: String): Boolean {
+        val t = text.trim()
+        return questionStart.containsMatchIn(t) || t.endsWith("؟") || t.endsWith("?")
+    }
+
     fun classify(text: String): OrderKind {
         val t = text.trim()
         if (t.isEmpty()) return OrderKind.CHAT

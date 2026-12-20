@@ -72,13 +72,36 @@ object Scene3DPage {
     val bootScript: String = """
         window.__sceneReady = false;
         window.__sceneError = false;
+        // Surface real JS failures (module parse errors on old
+        // WebViews, WebGL init throws) instead of a silent timeout.
+        window.addEventListener('error', function (e) {
+          if (window.__sceneReady || window.__sceneError) return;
+          window.__sceneError = true;
+          if (window.MatheuxScene3D) {
+            window.MatheuxScene3D.onError('js-' +
+              String((e && e.message) || 'error').slice(0, 60));
+          }
+        }, true);
+        window.addEventListener('unhandledrejection', function (e) {
+          if (window.__sceneReady || window.__sceneError) return;
+          window.__sceneError = true;
+          if (window.MatheuxScene3D) {
+            window.MatheuxScene3D.onError('js-' +
+              String((e && e.reason && e.reason.message) || e.reason ||
+                'rejection').slice(0, 60));
+          }
+        });
+        // Batch 15: 720KB of Three.js can take well over 10s to
+        // parse on a low-end phone; the old 10s watchdog fired,
+        // the card swapped to the node list and the WebView was
+        // destroyed before the scene ever appeared.
         setTimeout(function () {
           if (!window.__sceneReady && !window.__sceneError &&
               window.MatheuxScene3D) {
             window.__sceneError = true;
             window.MatheuxScene3D.onError('scene-load-timeout');
           }
-        }, 10000);
+        }, 45000);
     """.trimIndent()
 
     // Plain JS (no Kotlin string templates inside): deterministic
@@ -101,7 +124,7 @@ object Scene3DPage {
         } catch (e) { fail('webgl-unavailable'); throw e; }
 
         const container = document.getElementById('scene');
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
         renderer.setClearColor(0x07120e, 1);
         container.appendChild(renderer.domElement);
 
@@ -128,7 +151,9 @@ object Scene3DPage {
           ctx.strokeStyle = verified ? '#c9a44c' : '#e0a458';
           ctx.lineWidth = 4;
           ctx.beginPath();
-          ctx.roundRect(6, 18, 500, 76, 20); ctx.fill(); ctx.stroke();
+          if (ctx.roundRect) { ctx.roundRect(6, 18, 500, 76, 20); }
+          else { ctx.rect(6, 18, 500, 76); }
+          ctx.fill(); ctx.stroke();
           ctx.fillStyle = '#f2efe6';
           ctx.font = 'bold 40px sans-serif';
           ctx.textAlign = 'center'; ctx.textBaseline = 'middle';

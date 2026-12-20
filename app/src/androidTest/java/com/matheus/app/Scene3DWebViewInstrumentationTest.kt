@@ -81,7 +81,7 @@ class Scene3DWebViewInstrumentationTest {
         assertTrue(created.await(10, TimeUnit.SECONDS))
         assertTrue(
             "scene neither ready nor errored",
-            readyOrError.await(30, TimeUnit.SECONDS)
+            readyOrError.await(60, TimeUnit.SECONDS)
         )
         // WebGL-less emulators legitimately report this; the card then
         // shows the node list instead of a blank canvas.

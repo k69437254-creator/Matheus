@@ -1,0 +1,147 @@
+# Matheux Batch 15 — Implementation Report
+
+Date: 2026-12-20 (Asia/Baghdad). Branch: `feature/frida-termux-bridge-20261216`
+(PR #3, not merged to `main`). Base: `91f7e6b` (batch 14, CI green 2/2).
+Source: Aram's live-phone test of batch 14 (22:15–22:17), direct order,
+plus the added item «ارفع مستوى ذكائهم واجعلهم يستطيعون التصفح خارج التطبيق».
+All changes are additive/surgical: existing functions, agent ids/handles,
+keys, chats, memory and data are preserved.
+
+## 1. 3D scene stuck on «جارٍ تحميل المشهد...» then `scene-load-timeout`
+
+Root causes found in code:
+
+- Three.js assets are ~720 KB; the old timeouts (JS watchdog 10 s, native
+  watchdog 12 s, Compose 9 s) were too short for a weak phone. When the
+  Compose timeout fired, the card replaced the scene with the node list,
+  removing and destroying the WebView before the scene could ever appear,
+  and the once-only callbacks meant a late "ready" could never win.
+- Every open scene card created its own WebView/WebGL context, so several
+  cards fought over one weak GPU.
+- `ctx.roundRect` is missing on old WebViews and threw inside label drawing.
+- JS/console errors were invisible; the only outcome was the timeout code.
+- The emulator instrumentation test accepted `scene-load-timeout` as a pass,
+  which is why CI stayed green while the phone failed.
+
+Fixes (`Scene3DPage.kt`, `Scene3DView.kt`):
+
+- All three timeouts raised to 45 s; readiness and error are resolved
+  separately — a late ready wins and clears the error, an error after
+  ready is ignored.
+- `window error` / `unhandledrejection` and `WebChromeClient`
+  console errors are reported to the card with a real code (`js-…`,
+  `console-…`) instead of a silent timeout.
+- `ctx.rect` fallback when `ctx.roundRect` is unavailable; devicePixelRatio
+  capped at 1.5 to lighten the GPU load.
+- Exactly one live WebView/WebGL scene at a time (`Scene3DActive`); other
+  cards show the node list with a «عرض المشهد ثلاثي الأبعاد هنا» button to
+  claim the live scene. Retry builds a fresh WebView. On error the WebView
+  stays mounted under the message so a late ready can still replace it.
+- Instrumentation test await raised to 60 s to match the real timeouts
+  (test not disabled).
+
+Honest limit: verified by local compile + unit tests + CI emulator;
+the actual WebGL render on Aram's arm64 phone still needs his live test.
+
+## 2. Agent work quality («أعمال غبية غير احترافية»)
+
+- `QualityDiscipline.promptRules` injected into every agent's system
+  prompt: understand the goal/context, answer what was asked, proportional
+  plan, real tools, verify with a tool and fix, review before delivery,
+  never deliver incomplete work as done, state honestly what is missing.
+- `ExecutionIntent.planLines` rewritten as professional steps: analyse the
+  goal + acceptance criteria → execute with real tools/files → verify with
+  a tool and re-verify after fixes → critical review against the original
+  request item by item → report with real paths and verification result.
+
+## 3. Ordinary chat became a project
+
+Root cause: `ExecutionIntent` verbs matched substrings anywhere («حدثني»
+contains «حدث», «تطوير» contains «طور») and any verb + long text counted
+as a work order; `OrderRouter` imperatives were similarly broad.
+
+- Whole-word verb matching; a work order now needs a verb paired with a
+  concrete work object, or a verb opening the order; questions about
+  building («كيف أنشئ موقعاً؟») are questions, not orders.
+- New `IntentRouter` (strict): greetings/small talk and talk-about-work
+  stay chat/question; EXECUTE only for explicit work orders or «نفّذوا»;
+  DISCUSS only when asked. Wired into `routeOrder` and the busy-interjection
+  path.
+
+## 4. Private-chat orders actually happen
+
+`PrivateOrderDetector` + `executePrivateOrder` in the private send path:
+
+- «اذهب للمجموعة وقل كذا» → a real group message is posted in that agent's
+  name with exactly the dictated text, then confirmation with evidence in
+  the private chat.
+- «اطلب من روز تراسلني» → that agent really opens a private chat with Aram
+  and sends him a message there; confirmation in the original private chat.
+  The agent itself is never the target.
+
+## 5/6. Understand the request; only addressed/necessary replies
+
+- `ResponderPicker`: general chat/question is answered by the leader alone
+  (one clear voice, max 2 messages) instead of every ready agent piling on;
+  all ready agents only for an explicit discussion. Addressed agents still
+  reply alone (existing `AddresseeRouter`).
+- Quality prompt rules require answering the specific request in context,
+  no random topics.
+
+## 7. «ما اسمك الحقيقي؟» page
+
+Was a default white Material dialog outside the app theme. Redesigned in
+the Matheus dark-green/gold theme: dark container, gold border and title
+accents, «MATHEUS» eyebrow, dark gold-bordered field, filled gold confirm
+button. Save/validation logic unchanged.
+
+## 8. Agents create images / 3D models / voice
+
+New `MediaGen.kt` + `MediaRequestDetector`, wired into routing before
+ordinary reply/execution (addressed agent delivers, else the leader):
+
+- Image: real generation via the official API of a saved key when present
+  (OpenAI `gpt-image-1`, xAI `grok-2-image-1212`, Gemini image models),
+  saved as a real PNG and sent in chat via the existing `imagePath`
+  (tap to zoom). With no working image-provider key, a real local Canvas
+  artwork is rendered on-device from the request and honestly labelled
+  «رسم محلي على الجهاز» — never claimed as AI generation.
+- 3D model: a real `SCENE_3D` CUSTOM card (centre topic + request keyword
+  nodes) that renders with the fixed scene path above.
+- Voice: a real voice-note message (`voiceTranscript` → synthesized WAV
+  file with the agent's pitch/rate, Telegram-style player), no text shown.
+
+Honest limits: image quality/provider depends on Aram's saved keys and
+their quotas; voice is device TTS with per-agent pitch/rate, not recorded
+human voices.
+
+## 9. Smarter agents + browsing outside the app (added item)
+
+- `BrowseIntent`: «ابحث/تصفح/أحدث/رابط…» in an ordinary reply now really
+  browses first with the existing internet engine (`InternetTools`
+  web search / open URL, SSRF guard, barrier detection), injects the
+  evidence + source URLs into the reply context, and the agent must cite
+  the real sources. No login/CAPTCHA/paywall bypass; Aram signs in himself
+  via the existing account card when needed.
+- Intelligence: quality discipline in every system prompt (above) plus
+  stricter intent/responder routing so replies are on-topic.
+
+## Tests
+
+- New `Batch15Test` (8 tests): chat never becomes a project (incl.
+  substring traps), explicit work still executes, leader-alone general
+  replies, private say-in-group / ask-agent detection, media detection,
+  browse intent/query, professional plan lines.
+- Local: main sources compile clean (kotlinc, warnings only); JUnitCore
+  **509 tests, 507 passed**; the 2 failures are the known dex-fixture
+  tests that need a fixture absent from the manual environment and pass
+  in CI. Batch15+14+13 guard tests: 32/32.
+- CI result on the pushed head is appended below after the run.
+
+## Live-verification limits
+
+CI/emulator success is not proof on Aram's phone. To verify live:
+3D scene actually renders (not node list), ordinary chat stays chat with
+one reply, private «اذهب للمجموعة وقل…» and «اطلب من روز تراسلني»,
+name page theme (needs fresh install/cleared data), image/3D/voice
+requests, and a browsing request with sources.
