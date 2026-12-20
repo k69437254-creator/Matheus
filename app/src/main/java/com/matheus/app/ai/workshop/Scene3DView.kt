@@ -256,7 +256,15 @@ fun createScene3DWebView(
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
-                    settleError("load-${error?.errorCode ?: 0}")
+                    val code = "load-${error?.errorCode ?: 0}"
+                    mainHandler.post {
+                        evaluateJavascript(
+                            "window.__sceneFallback && " +
+                                "window.__sceneFallback('load')",
+                            null
+                        )
+                    }
+                    mainHandler.postDelayed({ settleError(code) }, 25_000)
                 }
             }
         }

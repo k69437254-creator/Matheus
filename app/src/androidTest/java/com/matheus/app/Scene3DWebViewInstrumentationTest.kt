@@ -86,6 +86,7 @@ class Scene3DWebViewInstrumentationTest {
         // WebGL-less emulators legitimately report this; the card then
         // shows the node list instead of a blank canvas.
         assertTrue(
+            "scene outcome was: " + outcome.get(),
             outcome.get() == "ready" ||
                 outcome.get() == "webgl-unavailable" ||
                 // Old emulator WebViews may not parse Three.js 0.180;
