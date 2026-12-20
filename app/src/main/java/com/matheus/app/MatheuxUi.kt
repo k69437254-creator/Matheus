@@ -220,6 +220,53 @@ fun AiProvidersDashboard(modifier: Modifier = Modifier) {
     LazyColumn(modifier.fillMaxSize().background(ChatBg).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
         item { Text("MATHEUX", color = ChatMuted, fontSize = 12.sp); Text("مزودو الذكاء الاصطناعي", color = Color.White, fontSize = 24.sp) }
         item {
+            // Batch 14 item 7: editable confirmed user name.
+            var nameDraft by remember {
+                mutableStateOf(com.matheus.app.ai.UserIdentity.name)
+            }
+            var nameStatus by remember { mutableStateOf("") }
+            Surface(
+                color = ChatPanel, shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .border(1.dp, ChatGoldSoft, RoundedCornerShape(14.dp))
+            ) {
+                Column(Modifier.padding(14.dp)) {
+                    Text(
+                        "👤 اسمك الذي يعرفك به الوكلاء",
+                        color = ChatGold, fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = nameDraft,
+                            onValueChange = { nameDraft = it },
+                            label = { Text("اسمك الحقيقي") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = ChatGold,
+                                unfocusedBorderColor = ChatGoldSoft,
+                                focusedTextColor = ChatSilver,
+                                unfocusedTextColor = ChatSilver
+                            )
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = {
+                            val saved = com.matheus.app.ai.UserIdentity
+                                .confirm(context, nameDraft)
+                            nameStatus = if (saved != null)
+                                "✅ سيعرفك الوكلاء باسم «$saved» من الآن"
+                            else "أدخل اسماً صحيحاً (حروف ومسافات، 2–40 حرفاً)"
+                        }) { Text("حفظ") }
+                    }
+                    if (nameStatus.isNotBlank()) {
+                        Text(nameStatus, color = ChatMuted, fontSize = 11.5.sp)
+                    }
+                }
+            }
+        }
+        item {
             Text(
                 "مربوط بمفتاح: $linkedCount من ${AiProvider.values().size} مزوداً (النقطة الخضراء = مفتاح محفوظ، الحمراء = غير مربوط). " +
                     "اختر مزوداً واحداً لتعديل مفتاحه ونموذجه واختبار اتصاله. تُحفظ المفاتيح مشفّرة محلياً " +
@@ -987,9 +1034,14 @@ fun MatheuxDashboard(
     var pendingRepairConfirm by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var listening by remember { mutableStateOf(false) }
+    var recordingVoice by remember { mutableStateOf(false) }
+    val voiceRecorder = remember(context) {
+        com.matheus.app.ui.VoiceRecorder(context)
+    }
     var ttsEnabled by remember { mutableStateOf(false) }
     val speaker = remember(context) { AgentSpeaker(context) }
     val sendHolder = remember { arrayOf<(String) -> Unit>({}) }
+    val toggleVoiceHolder = remember { arrayOf<() -> Unit>({}) }
     val voiceInput = remember(context) {
         VoiceInputController(
             context = context,
@@ -1013,7 +1065,7 @@ fun MatheuxDashboard(
     val audioPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) voiceInput.start()
+        if (granted) toggleVoiceHolder[0]()
         else status = "لا إذن للميكروفون؛ اسمح لـ Matheus باستخدام الميكروفون من إعدادات التطبيق لتفعيل المحادثة الصوتية."
     }
     val notificationPermission = rememberLauncherForActivityResult(
@@ -1118,7 +1170,12 @@ fun MatheuxDashboard(
         }
     }
 
-    fun send(rawText: String) {
+    fun send(
+        rawText: String,
+        voiceFile: java.io.File? = null,
+        voiceDurationSec: Int = 0,
+        voicePeaks: List<Int> = emptyList()
+    ) {
         val attachments = pendingAttachments
         val text = rawText.trim().ifBlank {
             if (attachments.isNotEmpty()) "حلّل المرفق المرسل" else ""
@@ -1169,7 +1226,12 @@ fun MatheuxDashboard(
                     role = "user", text = text,
                     attachments = attachments.map { it.name },
                     replyToId = replyTarget?.id,
-                    pinned = pinTask
+                    pinned = pinTask,
+                    // Voice note: bubble shows the player only; text is
+                    // the hidden transcript used to understand the order.
+                    voiceAudioPath = voiceFile?.absolutePath,
+                    voiceDurationSec = voiceDurationSec,
+                    voicePeaks = voicePeaks
                 )
                 val withUser = conversation.copy(
                     title = if (conversation.messages.isEmpty()) text.take(60) else conversation.title,
@@ -1477,7 +1539,15 @@ fun MatheuxDashboard(
                                 pinned = if (keepPinned) message.pinned else false
                             )
                         } else message
-                    } + MatheuxMessage(role = role, text = outcome.text, evidenceIds = outcome.evidenceIds),
+                    } + MatheuxMessage(
+                        role = role,
+                        text = com.matheus.app.ai.workshop.ChatContextGuard
+                            .stripAbsentTags(
+                                outcome.text, setOf("gemini"),
+                                com.matheus.app.ai.workshop.WorkshopAgents.all
+                            ),
+                        evidenceIds = outcome.evidenceIds
+                    ),
                     updatedAt = System.currentTimeMillis()
                 )
                 conversations = withContext(Dispatchers.IO) { repository.save(finalConversation); repository.list() }
@@ -1542,25 +1612,81 @@ fun MatheuxDashboard(
 
     sendHolder[0] = { spoken -> send(spoken) }
     fun toggleVoice() {
-        if (listening) {
-            voiceInput.stop()
-            status = "أُوقف الاستماع؛ عدّل النص في الحقل أو أرسله كما هو."
-            return
-        }
-        if (!voiceInput.isAvailable()) {
-            status = "خدمة التعرف على الصوت غير متاحة على هذا الجهاز؛ اكتب رسالتك نصياً أو فعّل خدمة صوت Google من إعدادات النظام."
+        // Batch 14 item 1: mic records a real voice-note file; tapping
+        // again stops and sends it as a voice note (hidden transcript
+        // via Aram's own Whisper key only routes the order).
+        if (recordingVoice) {
+            recordingVoice = false
+            listening = false
+            val result = voiceRecorder.stop()
+            if (result == null) {
+                status = "تعذّر تسجيل البصمة (قصيرة جداً؟)؛ جرّب مجدداً"
+                return
+            }
+            status = "أُرسلت بصمتك الصوتية؛ أفهمها دون تحويلها لنص ظاهر"
+            scope.launch {
+                val transcript = withContext(Dispatchers.IO) {
+                    com.matheus.app.ui.VoiceTranscriber.transcribe(
+                        result.file,
+                        vault.get(AiProvider.GROQ, settings.keyId(AiProvider.GROQ))
+                            ?: vault.get(AiProvider.GROQ, "default"),
+                        vault.get(AiProvider.OPENAI, settings.keyId(AiProvider.OPENAI))
+                            ?: vault.get(AiProvider.OPENAI, "default")
+                    )
+                }
+                if (transcript.isNullOrBlank()) {
+                    status = "وصلت بصمتك وبقيت بصمة، لكن فهمها يحتاج مفتاح " +
+                        "Groq أو OpenAI محفوظاً للتفريغ؛ أضفه من الإعدادات " +
+                        "أو اكتب الأمر نصاً هذه المرة"
+                    // Still show the voice note in chat honestly.
+                    val conversation = active
+                    if (conversation != null) {
+                        val msg = MatheuxMessage(
+                            role = "user", text = "",
+                            voiceAudioPath = result.file.absolutePath,
+                            voiceDurationSec = result.durationSec,
+                            voicePeaks = result.peaks
+                        )
+                        val updated = conversation.copy(
+                            messages = conversation.messages + msg,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                        conversations = withContext(Dispatchers.IO) {
+                            repository.save(updated); repository.list()
+                        }
+                        activeId = conversation.id
+                    }
+                } else {
+                    ttsEnabled = true
+                    send(
+                        transcript,
+                        voiceFile = result.file,
+                        voiceDurationSec = result.durationSec,
+                        voicePeaks = result.peaks
+                    )
+                }
+            }
             return
         }
         if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
-            status = "أستمع… تحدث بالعربية أو الإنجليزية"
-            voiceInput.start()
+            val started = voiceRecorder.start(
+                java.util.UUID.randomUUID().toString()
+            )
+            if (started) {
+                recordingVoice = true
+                listening = true
+                status = "🔴 جارٍ تسجيل بصمتك الصوتية… اضغط الميكروفون للإرسال"
+            } else {
+                status = "تعذّر بدء التسجيل؛ جرّب مجدداً"
+            }
         } else {
             audioPermission.launch(android.Manifest.permission.RECORD_AUDIO)
         }
     }
 
+    toggleVoiceHolder[0] = { toggleVoice() }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Box(modifier.fillMaxSize().background(ChatBg)) {
         CrowBackground(Modifier.fillMaxSize())
@@ -1885,7 +2011,7 @@ private fun CircuitBackground(modifier: Modifier = Modifier) {
 }
 
 private fun replyAuthorLabel(message: MatheuxMessage): String = when (message.role) {
-    "user" -> "آرام"
+    "user" -> com.matheus.app.ai.UserIdentity.name
     "tool" -> "نتيجة تنفيذ"
     else -> "Matheux"
 }
@@ -1956,8 +2082,25 @@ private fun ChatBubble(message: MatheuxMessage, replyTarget: MatheuxMessage? = n
                         Text("📎 $name", color = ChatGold, fontSize = 11.sp)
                     }
                 }
-                // Full text, selectable, never ellipsized.
-                SelectionContainer { Text(message.text, color = ChatSilver, fontSize = 13.sp, lineHeight = 19.sp) }
+                if (message.voiceAudioPath != null) {
+                    // Batch 14 item 1: voice note stays a voice note.
+                    com.matheus.app.ui.VoiceNotePlayer(
+                        audioPath = message.voiceAudioPath,
+                        durationSec = message.voiceDurationSec,
+                        peaks = message.voicePeaks,
+                        accent = ChatGold
+                    )
+                } else {
+                    // Full text, selectable, never ellipsized; internal
+                    // tokens/absent tags never shown in this 1:1 chat.
+                    val display = if (mine) message.text else
+                        com.matheus.app.ai.workshop.ChatContextGuard
+                            .stripAbsentTags(
+                                message.text, setOf("gemini"),
+                                com.matheus.app.ai.workshop.WorkshopAgents.all
+                            )
+                    SelectionContainer { Text(display, color = ChatSilver, fontSize = 13.sp, lineHeight = 19.sp) }
+                }
                 message.reaction?.let { reaction ->
                     Surface(color = ChatPanel, shape = CircleShape, modifier = Modifier.align(Alignment.End).border(1.dp, ChatGoldSoft, CircleShape)) {
                         Text(reaction, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))

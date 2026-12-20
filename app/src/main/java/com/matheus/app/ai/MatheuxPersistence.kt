@@ -26,7 +26,11 @@ data class MatheuxMessage(
     /** Reactions as "agentId:emoji" entries placed by workshop agents. */
     val reactions: List<String> = emptyList(),
     /** Pinned task/message stays visible at the top of the chat. */
-    val pinned: Boolean = false
+    val pinned: Boolean = false,
+    /** Batch 14 item 1: real voice-note file; text is hidden transcript. */
+    val voiceAudioPath: String? = null,
+    val voiceDurationSec: Int = 0,
+    val voicePeaks: List<Int> = emptyList()
 )
 data class MatheuxConversation(
     val id: String = UUID.randomUUID().toString(), val title: String = "محادثة جديدة", val projectId: String?, val sessionId: String?,
@@ -50,6 +54,7 @@ object MatheuxConversationCodec {
             put("id", message.id); put("role", message.role); put("text", message.text); put("evidenceIds", JSONArray(message.evidenceIds)); put("createdAt", message.createdAt); put("reaction", message.reaction ?: JSONObject.NULL); put("attachments", JSONArray(message.attachments))
             put("authorId", message.authorId ?: JSONObject.NULL); put("replyToId", message.replyToId ?: JSONObject.NULL)
             put("mentions", JSONArray(message.mentions)); put("reactions", JSONArray(message.reactions)); put("pinned", message.pinned)
+            put("voiceAudioPath", message.voiceAudioPath ?: JSONObject.NULL); put("voiceDurationSec", message.voiceDurationSec); put("voicePeaks", JSONArray(message.voicePeaks))
         }) } })
     }
     fun decode(json: JSONObject): MatheuxConversation {
@@ -65,6 +70,7 @@ object MatheuxConversationCodec {
                 val atts = item.optJSONArray("attachments") ?: JSONArray()
                 val mentions = item.optJSONArray("mentions") ?: JSONArray()
                 val reactions = item.optJSONArray("reactions") ?: JSONArray()
+                val voicePeaks = item.optJSONArray("voicePeaks") ?: JSONArray()
                 // Full message text is preserved; no display/storage truncation.
                 MatheuxMessage(
                     item.getString("id"), item.getString("role"), item.getString("text"),
@@ -75,7 +81,10 @@ object MatheuxConversationCodec {
                     replyToId = if (item.isNull("replyToId")) null else item.optString("replyToId").takeIf(String::isNotBlank),
                     mentions = (0 until mentions.length()).map(mentions::getString),
                     reactions = (0 until reactions.length()).map(reactions::getString),
-                    pinned = item.optBoolean("pinned", false)
+                    pinned = item.optBoolean("pinned", false),
+                    voiceAudioPath = if (item.isNull("voiceAudioPath")) null else item.optString("voiceAudioPath").takeIf(String::isNotBlank),
+                    voiceDurationSec = item.optInt("voiceDurationSec", 0),
+                    voicePeaks = (0 until voicePeaks.length()).map(voicePeaks::getInt)
                 )
             }.getOrNull() }
         )

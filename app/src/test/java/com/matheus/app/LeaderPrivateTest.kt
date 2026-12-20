@@ -280,7 +280,9 @@ class LeaderPrivateTest {
         val complaint = (store.openChat("anthropic", "xai", PrivateChatKind.HARASSMENT_COMPLAINT, "شكوى", t0)
             as OpenChatResult.Opened).chat
         assertFalse(store.visibleTo(idea, leader))
-        assertFalse(store.visibleTo(idea, aram))
+        // Batch 14 item 15: Aram explicitly asked to see agents'
+        // private chats, so he can read ordinary ones too.
+        assertTrue(store.visibleTo(idea, aram))
         assertTrue(store.visibleTo(idea, "groq"))
         assertTrue(store.visibleTo(complaint, leader))
         assertTrue(store.visibleTo(complaint, aram))

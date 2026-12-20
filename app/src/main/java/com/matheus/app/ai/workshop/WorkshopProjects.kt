@@ -1372,7 +1372,32 @@ class ProjectExecutor(
                     .takeIf { path.startsWith("agents/${agent.id}/") }
             else -> ProjectPaths.resolveInside(agentDir, path)
         }
-        return runCatching {
+        // Batch 14 item 3 root-cause fix: project tools wrote files
+        // silently into workshop-projects/, so the agent's computer
+        // screen (agent-computers/) looked empty while he worked.
+        // Every tool call now publishes a live event, and written
+        // files are mirrored into his real computer workspace.
+        val toolKind = when {
+            call.tool.startsWith("web_") ->
+                com.matheus.app.ai.computer.ComputerEventKind.WEB
+            call.tool == "run_command" || call.tool == "ssh_run" ->
+                com.matheus.app.ai.computer.ComputerEventKind.COMMAND
+            call.tool.contains("file") || call.tool.contains("computer_") ||
+                call.tool in setOf("mkdir", "tree", "list_files", "search_files") ->
+                com.matheus.app.ai.computer.ComputerEventKind.FILE_OP
+            else -> com.matheus.app.ai.computer.ComputerEventKind.USING_COMPUTER
+        }
+        com.matheus.app.ai.computer.AgentActivityBus.publish(
+            agent.id, toolKind,
+            "${call.tool}: " + (args["path"] ?: args["command"] ?: args["url"]
+                ?: args["query"] ?: "").take(140),
+            com.matheus.app.ai.computer.EventStatus.RUNNING,
+            phase = com.matheus.app.ai.computer.AgentPhase.EXECUTING,
+            tool = call.tool,
+            url = args["url"],
+            filePath = args["path"]
+        )
+        val outcome = runCatching {
             when (call.tool) {
                 "write_file", "append_file" -> {
                     val path = arg("path")
@@ -1600,6 +1625,40 @@ class ProjectExecutor(
                 else -> "أداة غير معروفة: ${call.tool}"
             }
         }.getOrElse { error -> "خطأ أداة ${call.tool}: ${error.message ?: error.javaClass.simpleName}" }
+        val failed = outcome.startsWith("خطأ أداة") || outcome.startsWith("رفض المستخدم")
+        // Mirror real written files into the agent's own computer so
+        // his live screen shows the code/files he is producing.
+        val mirrorContext = context
+        if (!failed && mirrorContext != null &&
+            call.tool in setOf("write_file", "append_file", "edit_file")
+        ) {
+            runCatching {
+                val path = args["path"].orEmpty()
+                val src = resolve(path, forWrite = true)
+                if (src != null && src.isFile) {
+                    val computer = com.matheus.app.ai.computer.AgentComputers
+                        .forAgent(mirrorContext, agent.id)
+                    val rel = path.removePrefix("shared/")
+                        .removePrefix("agents/${agent.id}/")
+                    val dest = java.io.File(
+                        computer.workspaceDir(), "project/$rel"
+                    )
+                    dest.parentFile?.mkdirs()
+                    src.copyTo(dest, overwrite = true)
+                }
+            }
+        }
+        com.matheus.app.ai.computer.AgentActivityBus.publish(
+            agent.id, toolKind,
+            outcome.lineSequence().firstOrNull().orEmpty().take(180),
+            if (failed) com.matheus.app.ai.computer.EventStatus.FAILED
+            else com.matheus.app.ai.computer.EventStatus.DONE,
+            phase = com.matheus.app.ai.computer.AgentPhase.EXECUTING,
+            tool = call.tool,
+            url = args["url"],
+            filePath = args["path"]
+        )
+        return outcome
     }
 
     private fun searchProjectFiles(project: WorkshopProject, query: String): String {

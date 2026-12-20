@@ -173,7 +173,9 @@ class VoiceInputController(
 class AgentSpeaker(context: Context) {
     private var tts: TextToSpeech? = null
     @Volatile private var ready = false
-    @Volatile private var pending: String? = null
+    // Pending carries pitch/rate too: the first tap used to replay
+    // with default pitch, losing the agent's gender voice (batch 14).
+    @Volatile private var pending: Triple<String, Float, Float>? = null
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
@@ -186,7 +188,7 @@ class AgentSpeaker(context: Context) {
                 ) {
                     tts?.language = Locale.getDefault()
                 }
-                pending?.let { speak(it) }
+                pending?.let { (text, pitch, rate) -> speak(text, pitch, rate) }
                 pending = null
             }
         }
@@ -196,7 +198,7 @@ class AgentSpeaker(context: Context) {
         val clean = cleanForSpeech(text)
         if (clean.isBlank()) return
         if (!ready) {
-            pending = clean
+            pending = Triple(clean, pitch, rate)
             return
         }
         runCatching {

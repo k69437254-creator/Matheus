@@ -16,6 +16,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -261,9 +266,142 @@ fun WorkshopScreen(
     }
 
     fun agentName(id: String): String = when (id) {
-        DEFAULT_USER_ID, "user" -> "آرام"
+        DEFAULT_USER_ID, "user" -> com.matheus.app.ai.UserIdentity.name
         "system" -> "النظام"
         else -> WorkshopAgents.byId(id)?.arabicName ?: id
+    }
+
+    // Batch 14 item 16: lively workshop from REAL events only,
+    // rate-limited so it never becomes spam (ActivityFeed logic).
+    var activityState by remember {
+        mutableStateOf(com.matheus.app.ai.workshop.ActivityFeed.State())
+    }
+    fun postActivity(line: String) {
+        val (next, toPost) = com.matheus.app.ai.workshop.ActivityFeed.offer(
+            activityState, line, System.currentTimeMillis()
+        )
+        activityState = next
+        if (toPost != null) appendSystem(toPost)
+    }
+
+    /**
+     * One sanitized private-chat reply from [agent] (batch 14 items
+     * 6/10/11): no raw cards, no tags of absent colleagues, no
+     * internal tokens, correct private context (not the group).
+     */
+    suspend fun privateAgentReply(
+        chatId: String,
+        agent: AgentPersona,
+        peerLabel: String,
+        peer: AgentPersona?
+    ): Boolean {
+        val chat = privateStore.chat(chatId) ?: return false
+        val userName = com.matheus.app.ai.UserIdentity.name
+        val prompt = buildString {
+            appendLine(
+                "أنت الآن في محادثة خاصة 1:1 مع $peerLabel فقط " +
+                    "(${chat.kind.labelAr}: ${chat.topic}). هذه ليست " +
+                    "المجموعة: لا تعمل تاك لأي زميل غائب، ولا توزّع " +
+                    "مهام على آخرين، ولا تذكر رموزاً داخلية. " +
+                    "ما يقال هنا يراه $userName من «محادثات خاصة» " +
+                    "ولا يُنشر في المجموعة دون موافقة الطرفين. " +
+                    "رد طبيعياً باختصار وبشخصيتك، وإن احتجت قرار " +
+                    "$userName قل ذلك صراحة."
+            )
+            appendLine("سجل المحادثة الخاصة:")
+            chat.messages.takeLast(12).forEach {
+                appendLine("${agentName(it.authorId)}: ${it.text}")
+            }
+        }
+        val reply = withContext(Dispatchers.IO) {
+            ProviderWorkshopRunner(
+                AiProviderClient(vault), settings, context = context
+            ).reply(agent, agent.systemPrompt(), prompt)
+        }
+        val raw = reply.getOrNull() ?: return false
+        val directives = com.matheus.app.ai.workshop.DirectiveParser.parse(
+            raw, agent.id, emptySet()
+        )
+        val clean = com.matheus.app.ai.workshop.ChatContextGuard.cleanPrivateReply(
+            directives.cleanText, agent, peer, WorkshopAgents.all
+        )
+        if (clean.isBlank() && directives.richCard == null) return false
+        privateStore.sendMessage(
+            chatId,
+            com.matheus.app.ai.workshop.PrivateMessage(
+                authorId = agent.id,
+                text = clean.take(2000),
+                atMs = System.currentTimeMillis(),
+                richCard = directives.richCard?.let {
+                    com.matheus.app.ai.workshop.FakeLinkGuard.sanitizeCard(it).card
+                }
+            )
+        )
+        saveLeaderPrivate()
+        return true
+    }
+
+    /**
+     * Bounded agent↔agent private exchange (batch 14 items 10/15):
+     * the peer actually replies, they converse a few turns, then a
+     * short activity line lands in the group. Aram can read it all.
+     */
+    fun runPeerPrivateExchange(
+        chatId: String,
+        initiator: AgentPersona,
+        peerId: String,
+        reason: String
+    ) {
+        val peer = WorkshopAgents.byId(peerId) ?: return
+        scope.launch {
+            var speaker = peer
+            var other = initiator
+            var turns = 0
+            while (turns < 4) {
+                val ok = privateAgentReply(
+                    chatId, speaker, other.arabicName, other
+                )
+                if (!ok) break
+                turns++
+                val tmp = speaker; speaker = other; other = tmp
+            }
+            if (turns > 0) {
+                postActivity(
+                    com.matheus.app.ai.workshop.ActivityFeed.privateOpened(
+                        initiator.arabicName, peer.arabicName
+                    )
+                )
+            }
+        }
+    }
+
+    // Batch 14 item 1: synthesize real audio files for agent voice
+    // notes as they land (once per message); the bubble then plays
+    // the file, transcript stays hidden.
+    val voiceSynthAttempted = remember { mutableSetOf<String>() }
+    LaunchedEffect(messages) {
+        val pending = messages.filter {
+            it.voiceTranscript != null && it.voiceAudioPath == null &&
+                it.id !in voiceSynthAttempted && it.agent != null
+        }
+        for (msg in pending) {
+            voiceSynthAttempted += msg.id
+            val agent = msg.agent ?: continue
+            val synth = withContext(Dispatchers.IO) {
+                VoiceNoteStore.synthesizeAgentVoice(
+                    context, agent, msg.voiceTranscript.orEmpty(), msg.id
+                )
+            }
+            if (synth != null) {
+                persist(messages.map {
+                    if (it.id == msg.id) it.copy(
+                        voiceAudioPath = synth.file.absolutePath,
+                        voiceDurationSec = synth.durationSec,
+                        voicePeaks = synth.peaks
+                    ) else it
+                })
+            }
+        }
     }
 
     /** Apply leader/private directives an agent emitted in its reply. */
@@ -372,15 +510,21 @@ fun WorkshopScreen(
                     agent.id, peerId, kind, reason, now
                 )) {
                     is OpenChatResult.Opened -> {
+                        // Seed addressed to the ACTUAL peer (batch 14
+                        // items 10/15: agent↔agent chats were seeded
+                        // as if to Aram and never conversed).
                         privateStore.sendMessage(
                             opened.chat.id, agent.id,
-                            "آرام، أريد أكلمك على انفراد: $reason", now
+                            "${agentName(peerId)}، أريد أكلمك على انفراد: $reason", now
                         )
                         appendSystem(
                             "📩 ${agent.arabicName} فتح محادثة خاصة مع " +
                                 "${agentName(peerId)} (${kind.labelAr}). " +
-                                "ما يقال فيها يبقى خاصاً."
+                                "تستطيع رؤيتها من «محادثات خاصة»."
                         )
+                        if (peerId != DEFAULT_USER_ID) {
+                            runPeerPrivateExchange(opened.chat.id, agent, peerId, reason)
+                        }
                         AssistantNotifications.notifyAssistantMessage(
                             context, "محادثة خاصة جديدة",
                             "${agent.arabicName}: $reason"
@@ -436,11 +580,101 @@ fun WorkshopScreen(
         }
     }
 
-    fun executePlan(rawPlan: WorkshopExecutionPlan, baseMessages: List<WorkshopMessage>) {
-        // The leader assigns owners, draws the real plan image into the
-        // chat, orders execution, and only then work actually starts.
-        val plan = rawPlan.assigned(readyAgents)
-        val leader = plan.leader(readyAgents)
+    /** Batch 14 item 2: post the live 3D workshop scene, expanded. */
+    fun postSceneCard() {
+        val card = com.matheus.app.ai.workshop.RichCard(
+            type = com.matheus.app.ai.workshop.RichCardType.SCENE_3D,
+            title = "🧊 ورشة الوكلاء — مشهد ثلاثي الأبعاد حي",
+            body = "دوّر المشهد بإصبعك، كبّر بالقرص، واضغط أي وكيل " +
+                "لرؤية حالته وفتح كمبيوتره. البيانات حقيقية من حالة الورشة الآن.",
+            scene = com.matheus.app.ai.workshop.Scene3DData(
+                kind = com.matheus.app.ai.workshop.SceneKind.WORKSHOP
+            )
+        )
+        persist(messages + WorkshopMessage(
+            authorId = "gemini",
+            text = "هذا مشهد الورشة ثلاثي الأبعاد الحي — الوكلاء وكمبيوتراتهم ومهامهم كما هي الآن.",
+            richCard = card
+        ))
+        postActivity(com.matheus.app.ai.workshop.ActivityFeed.sceneReady())
+    }
+
+    /**
+     * Batch 14 item 12: deliver the REAL result files into the group
+     * (APK installable, website previewable, any file openable) —
+     * scanned from files actually created during this execution.
+     */
+    fun postDeliverables(sinceMs: Long, leader: AgentPersona?, goalText: String) {
+        scope.launch {
+            val found = withContext(Dispatchers.IO) {
+                val roots = listOf(
+                    java.io.File(context.filesDir, "workshop-projects"),
+                    java.io.File(context.filesDir, "agent-computers")
+                )
+                val files = mutableListOf<Pair<String, Long>>()
+                roots.forEach { root ->
+                    root.walkTopDown().maxDepth(6)
+                        .filter { it.isFile && it.lastModified() >= sinceMs - 2_000 }
+                        .forEach { files += it.absolutePath to it.length() }
+                }
+                com.matheus.app.ai.workshop.DeliverableClassifier
+                    .pickDeliverables(files)
+            }
+            val wantsApk = goalText.contains("apk", ignoreCase = true) ||
+                goalText.contains("تطبيق")
+            val hasApk = found.any {
+                it.kind == com.matheus.app.ai.workshop.DeliverableKind.APK
+            }
+            if (found.isEmpty()) {
+                appendSystem(
+                    "انتهى العمل دون ملفات نتيجة جديدة على الجهاز؛ " +
+                        "راجع تقرير التنفيذ أعلاه لسبب ذلك بصدق."
+                )
+                return@launch
+            }
+            var current = messages
+            for (d in found) {
+                val msg = WorkshopMessage(
+                    authorId = leader?.id ?: "system",
+                    text = "📦 النتيجة الحقيقية جاهزة: " +
+                        com.matheus.app.ai.workshop.DeliverableClassifier
+                            .labelAr(d.kind),
+                    filePath = d.path,
+                    fileName = d.name,
+                    fileMime = d.mimeType,
+                    fileSizeBytes = d.sizeBytes
+                )
+                current = current + msg
+            }
+            persist(current)
+            postActivity(
+                com.matheus.app.ai.workshop.ActivityFeed.deliverableReady(
+                    leader?.arabicName ?: "الورشة",
+                    com.matheus.app.ai.workshop.DeliverableClassifier
+                        .labelAr(found.first().kind)
+                )
+            )
+            if (wantsApk && !hasApk) {
+                appendSystem(
+                    "ملاحظة صادقة: لم يُبنَ ملف APK على الهاتف نفسه " +
+                        "(بناء APK يحتاج Android SDK/Gradle غير المتاحين " +
+                        "داخل التطبيق)، فسلّمتك ملفات المشروع الحقيقية " +
+                        "أعلاه جاهزة للبناء، ولم أدّعِ وجود APK."
+                )
+            }
+        }
+    }
+
+    fun executePlan(
+        rawPlan: WorkshopExecutionPlan,
+        baseMessages: List<WorkshopMessage>,
+        participants: List<AgentPersona>? = null
+    ) {
+        // Batch 14 item 8: a task addressed to one agent is executed
+        // by that agent only; otherwise all ready agents share it.
+        val execAgents = participants ?: readyAgents
+        val plan = rawPlan.assigned(execAgents)
+        val leader = plan.leader(execAgents)
         if (plan.steps.isEmpty()) {
             appendSystem(
                 "لا خطة قابلة للتنفيذ بعد؛ ناقش الموضوع مع الوكلاء أولاً أو اكتب «نفّذ:» متبوعة بخطوات صريحة سطراً لكل خطوة.",
@@ -470,10 +704,16 @@ fun WorkshopScreen(
             imagePath = planImage
         )
         persist(withPlan)
+        val executionStartedAtMs = System.currentTimeMillis()
+        postActivity(
+            com.matheus.app.ai.workshop.ActivityFeed.executionStarted(
+                leader?.arabicName ?: "القائد", plan.steps.size
+            )
+        )
         busy = true
         stopFlag.set(false)
         AutonomyStore(context).setSensitiveTaskActive(true)
-        status = if (readyAgents.isNotEmpty()) "الوكلاء يقسّمون المهام ويعملون بالتوازي على كمبيوتراتهم…" else "جارٍ تنفيذ الخطة بأدوات Matheus الحقيقية…"
+        status = if (execAgents.isNotEmpty()) "الوكلاء يقسّمون المهام ويعملون بالتوازي على كمبيوتراتهم…" else "جارٍ تنفيذ الخطة بأدوات Matheus الحقيقية…"
         scope.launch {
             val reportResult = withContext(Dispatchers.IO) {
                 val executor = WorkshopPlanExecutor(
@@ -495,8 +735,8 @@ fun WorkshopScreen(
                     // project: agents split tasks, work simultaneously on
                     // their own computers, review each other, and report.
                     // Without keys, real local commands still run directly.
-                    if (readyAgents.isNotEmpty()) {
-                        parallelWorkshopExecutor(context, vault, settings, readyAgents)
+                    if (execAgents.isNotEmpty()) {
+                        parallelWorkshopExecutor(context, vault, settings, execAgents)
                             .execute(
                                 plan, WORKSHOP_ID,
                                 saveTask = { task ->
@@ -558,6 +798,18 @@ fun WorkshopScreen(
                         context, "ورشة الوكلاء — تقرير التنفيذ",
                         "${execution.succeeded}/${execution.results.size} خطوات نجحت"
                     )
+                    // Batch 14 items 12+2+16: real deliverable files,
+                    // then the live 3D scene of the finished work.
+                    postDeliverables(
+                        executionStartedAtMs, leader, plan.title
+                    )
+                    postActivity(
+                        com.matheus.app.ai.workshop.ActivityFeed
+                            .executionFinished(
+                                execution.succeeded, execution.results.size
+                            )
+                    )
+                    postSceneCard()
                     maybeAutonomous(
                         if (execution.succeeded == execution.results.size)
                             AutonomyTrigger.TASK_COMPLETED else AutonomyTrigger.TASK_FAILED,
@@ -576,117 +828,30 @@ fun WorkshopScreen(
         }
     }
 
-    fun onSend(rawText: String, replyToId: String?) {
-        AutonomyStore(context).markUserActivity()
-        // Item 6: >10 API keys pasted in one message are extracted,
-        // tested, merged into the pools and shared fairly; the chat
-        // only ever shows the redacted text + a per-key report.
-        if (com.matheus.app.ai.workshop.BulkKeyExtractor.looksLikeKeys(rawText)) {
-            status = "أتعرف على المفاتيح الملصقة وأختبرها وأوزّعها على الوكلاء…"
-            scope.launch {
-                val bulk = withContext(Dispatchers.IO) {
-                    BulkKeyIntake.handleWorkshopMessage(
-                        rawText, vault, settings,
-                        ProviderReadinessStore(context), KeyPoolStore(context)
-                    )
-                }
-                availability = withContext(Dispatchers.IO) {
-                    workshopAvailability(context, vault, settings)
-                }
-                val shown = bulk.cleanText.ifBlank { "🔑 مفاتيح API ملصقة" }
-                persist(messages + WorkshopMessage(
-                    authorId = "user", text = shown, replyToId = replyToId
-                ))
-                bulk.reportAr?.let { appendSystem(it) }
-                status = "عولجت المفاتيح الملصقة ووُزّعت على الوكلاء"
-            }
-            return
-        }
-        val text = rawText
-        // Task needs Aram's account on a site: show the login card in
-        // chat (one at a time) while agents keep working on the rest.
-        LoginRequestDetector.detect(text)?.let { request ->
-            if (loginRequest?.site?.nameEn != request.site.nameEn) {
-                loginRequest = request
-                loginMinimized = false
-            }
-        }
-        if (busy) {
-            // Talk while they write: show it now, hand it to the engine
-            // for the next step, keep their work running.
-            val interjection = WorkshopMessage(
-                authorId = "user", text = text, replyToId = replyToId
-            )
-            interjectionQueue.add(interjection)
-            persist(messages + interjection)
-            status = "وصلت رسالتك إلى الوكلاء وستدخل سياقهم في الخطوة التالية دون إيقاف عملهم"
-            return
-        }
-        // «نفّذ» turns the discussion (or dictated lines) into a real plan.
-        if (WorkshopOrderDetector.isExecutionOrder(text)) {
-            val userMessage = WorkshopMessage(authorId = "user", text = text, replyToId = replyToId)
-            val base = messages + userMessage
-            persist(base)
-            val dictated = WorkshopOrderDetector.dictatedLines(text)
-            val plan = if (dictated.isNotEmpty()) {
-                ExecutionPlanner.fromLines(text.take(80), dictated)
-            } else {
-                ExecutionPlanner.fromDiscussion(text.take(80), messages)
-            }
-            if (plan.steps.none { it.executable }) {
-                appendSystem(
-                    buildString {
-                        appendLine("لا خطوات قابلة للتنفيذ بأدوات حقيقية في النقاش الحالي.")
-                        if (plan.steps.isNotEmpty()) appendLine(plan.render())
-                        append("اطلب من الوكلاء خطة مرقّمة بأوامر صريحة (مثل «افحص التطبيق» أو «ابحث في الإنترنت عن …») ثم قل «نفّذ».")
-                    },
-                    base
-                )
-            } else {
-                executePlan(plan, base)
-            }
-            return
-        }
+    val routeOrderHolder = remember {
+        arrayOf<(String, String?, List<WorkshopMessage>, List<WorkshopMessage>) -> Unit>(
+            { _, _, _, _ -> }
+        )
+    }
 
-        // Item 7: an explicit work order (create a site/app/…) starts
-        // real execution immediately — plan, distribute, tools,
-        // files — instead of endless discussion. Discussion only
-        // when Aram asks to discuss.
-        if (readyAgents.isNotEmpty() && ExecutionIntent.isWorkRequest(text) &&
-            com.matheus.app.ai.workshop.DiscussionIntent.detect(text) == null
-        ) {
-            val userMessage = WorkshopMessage(authorId = "user", text = text, replyToId = replyToId)
-            val base = messages + userMessage
-            persist(base)
-            status = "طلب عمل صريح: يبدأ التنفيذ الحقيقي الآن دون نقاش مطوّل"
-            executePlan(
-                ExecutionPlanner.fromLines(
-                    text.take(80), ExecutionIntent.planLines(text)
-                ),
-                base
-            )
-            return
-        }
-
-        if (readyAgents.isEmpty()) {
-            val userMessage = WorkshopMessage(authorId = "user", text = text, replyToId = replyToId)
-            appendSystem(
-                "لا وكيل بمفتاح محفوظ بعد: لم يُحفظ مفتاح لأي مزود. أضف مفاتيح المزودين من الإعدادات — تظهر هناك كل المزودين — وسيظهر كل وكيل بمفتاحه هنا دون اختلاق ردود.",
-                messages + userMessage
-            )
-            status = "لا مفاتيح محفوظة؛ افتح الإعدادات لإضافة مفتاح مزود"
-            return
-        }
-
+    /** Batch 14: run agents replying (discussion or bounded reply). */
+    fun runAgentsReply(
+        text: String,
+        replyToId: String?,
+        participants: List<AgentPersona>,
+        limits: WorkshopLimits,
+        historyBefore: List<WorkshopMessage>
+    ) {
         busy = true
         stopFlag.set(false)
-        status = "الوكلاء يتناقشون (${readyAgents.size} بمفتاح محفوظ)…"
-        val history = messages
+        status = if (participants.size == 1)
+            "${participants[0].arabicName} يرد عليك وحده…"
+        else "الوكلاء يردون (${participants.size} بمفتاح محفوظ)…"
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 val engine = WorkshopEngine(
                     ProviderWorkshopRunner(AiProviderClient(vault), settings, context = context),
-                    WorkshopLimits(), // realistic flow: consensus / no-new-substance / Aram stops; high safety ceiling only
+                    limits,
                     shouldStop = { stopFlag.get() },
                     promptEnricher = WorkshopPromptEnrichment.enricher(context),
                     onTyping = { agent -> typingAgent = agent },
@@ -715,13 +880,12 @@ fun WorkshopScreen(
                 runCatching {
                     engine.discuss(
                         topic = text,
-                        participants = readyAgents,
-                        history = history,
+                        participants = participants,
+                        history = historyBefore,
                         replyToId = replyToId,
                         extraContext = AppCatalog.contextForAgent(text),
                         availability = availability
                     ) { message ->
-                        // Live stream into the chat; replace on reaction updates.
                         val current = messages
                         messages = if (current.any { it.id == message.id }) {
                             current.map { if (it.id == message.id) message else it }
@@ -734,30 +898,273 @@ fun WorkshopScreen(
             result.fold(
                 { discussion ->
                     persist(discussion.messages)
-                    status = "انتهى النقاش: ${discussion.stoppedReason} • ${discussion.roundsUsed} جولات" +
+                    status = "انتهى الرد: ${discussion.stoppedReason} • ${discussion.roundsUsed} جولات" +
                         if (discussion.unavailable.isNotEmpty()) " • غير متاح: ${discussion.unavailable.size}" else ""
                     AssistantNotifications.notifyAssistantMessage(
-                        context, "ورشة الوكلاء", "انتهى النقاش: ${discussion.stoppedReason}"
+                        context, "ورشة الوكلاء", "انتهى الرد: ${discussion.stoppedReason}"
                     )
                     val leftover = generateSequence { interjectionQueue.poll() }.toList()
                     if (leftover.isNotEmpty()) {
-                        // Sent while the last round was closing: answer
-                        // them now rather than dropping them (remove the
-                        // already-shown copies first to avoid duplicates).
                         messages = messages.filterNot { m ->
                             leftover.any { it.id == m.id }
                         }
-                        onSend(
-                            leftover.joinToString("\n") { it.text },
-                            leftover.firstOrNull()?.replyToId
+                        val leftoverText = leftover.joinToString("\n") { it.text }
+                        val leftoverReply = leftover.firstOrNull()?.replyToId
+                        routeOrderHolder[0](
+                            leftoverText, leftoverReply, messages,
+                            messages + WorkshopMessage(
+                                authorId = "user", text = leftoverText,
+                                replyToId = leftoverReply
+                            )
                         )
                     }
                 },
                 { error ->
-                    status = "تعذّر النقاش: ${error.message ?: error.javaClass.simpleName}"
-                    appendSystem("تعذّر النقاش: ${error.message ?: error.javaClass.simpleName}")
+                    status = "تعذّر الرد: ${error.message ?: error.javaClass.simpleName}"
+                    appendSystem("تعذّر الرد: ${error.message ?: error.javaClass.simpleName}")
                 }
             )
+        }
+    }
+
+    /** Batch 14 items 4/5/9/14: explicit order = real execution now. */
+    fun startExecution(
+        text: String,
+        base: List<WorkshopMessage>,
+        participants: List<AgentPersona>? = null
+    ) {
+        status = "طلب صريح: يبدأ التنفيذ الحقيقي الآن دون نقاش"
+        val dictated = WorkshopOrderDetector.dictatedLines(text)
+        var plan = when {
+            dictated.isNotEmpty() ->
+                ExecutionPlanner.fromLines(text.take(80), dictated)
+            WorkshopOrderDetector.isExecutionOrder(text) ->
+                ExecutionPlanner.fromDiscussion(text.take(80), base)
+            else -> ExecutionPlanner.fromLines(
+                text.take(80), ExecutionIntent.planLines(text)
+            )
+        }
+        if (plan.steps.none { it.executable }) {
+            // Never bounce an explicit order back as talk: execute the
+            // request itself as a real tool project.
+            plan = ExecutionPlanner.fromLines(
+                text.take(80), ExecutionIntent.planLines(text)
+            )
+        }
+        executePlan(plan, base, participants)
+    }
+
+    /** Batch 14 items 8/10: open the private chat Aram asked for. */
+    fun openPrivateWithAgent(agent: AgentPersona, seedText: String) {
+        val now = System.currentTimeMillis()
+        val result = privateStore.openChat(
+            DEFAULT_USER_ID, agent.id,
+            com.matheus.app.ai.workshop.PrivateChatKind.NECESSITY,
+            seedText.take(120), now
+        )
+        val chat = when (result) {
+            is OpenChatResult.Opened -> result.chat
+            is OpenChatResult.AlreadyOpen -> result.chat
+            is OpenChatResult.Rejected -> {
+                appendSystem("تعذّرت المحادثة الخاصة: ${result.reasonAr}")
+                return
+            }
+        }
+        privateStore.sendMessage(chat.id, DEFAULT_USER_ID, seedText, now)
+        saveLeaderPrivate()
+        openPrivateChatId = chat.id
+        showPrivateChats = true
+        scope.launch {
+            val ok = privateAgentReply(
+                chat.id, agent, com.matheus.app.ai.UserIdentity.name, null
+            )
+            if (!ok) status = "تعذّر رد ${agent.arabicName} خاصاً: لا مفتاح متاح أو خطأ مزود"
+        }
+    }
+
+    /**
+     * Central routing (batch 14 items 4/5/8/9/14): named agent only,
+     * explicit order executes, discussion only when asked, ordinary
+     * question/chat gets one bounded round — no endless opposition.
+     */
+    fun routeOrder(
+        text: String,
+        replyToId: String?,
+        historyBefore: List<WorkshopMessage>,
+        base: List<WorkshopMessage>
+    ) {
+        val kind = com.matheus.app.ai.workshop.OrderRouter.classify(text)
+        val single = com.matheus.app.ai.workshop.AddresseeRouter
+            .singleAddressee(text, WorkshopAgents.all)
+        if (single != null &&
+            com.matheus.app.ai.workshop.OrderRouter.isPrivateChatRequest(text)
+        ) {
+            persist(base)
+            openPrivateWithAgent(single, text)
+            return
+        }
+        if (single != null && readyAgents.none { it.id == single.id }) {
+            appendSystem(
+                "طلبت ${single.arabicName} تحديداً، لكن لا مفتاح محفوظاً له بعد، " +
+                    "فلن أستبدله بغيره. أضف مفتاحه من الإعدادات وسيرد وحده.",
+                base
+            )
+            status = "${single.arabicName} بلا مفتاح محفوظ"
+            return
+        }
+        when {
+            kind == com.matheus.app.ai.workshop.OrderKind.EXECUTE -> {
+                persist(base)
+                startExecution(
+                    text, base,
+                    participants = single?.let { listOf(it) }
+                )
+            }
+            readyAgents.isEmpty() -> {
+                appendSystem(
+                    "لا وكيل بمفتاح محفوظ بعد: لم يُحفظ مفتاح لأي مزود. أضف مفاتيح المزودين من الإعدادات — تظهر هناك كل المزودين — وسيظهر كل وكيل بمفتاحه هنا دون اختلاق ردود.",
+                    base
+                )
+                status = "لا مفاتيح محفوظة؛ افتح الإعدادات لإضافة مفتاح مزود"
+            }
+            single != null -> runAgentsReply(
+                text, replyToId, listOf(single),
+                WorkshopLimits(maxRounds = 1, maxMessages = 2),
+                historyBefore
+            )
+            kind == com.matheus.app.ai.workshop.OrderKind.DISCUSS ->
+                runAgentsReply(
+                    text, replyToId, readyAgents,
+                    WorkshopLimits(), historyBefore
+                )
+            else -> runAgentsReply(
+                text, replyToId, readyAgents,
+                WorkshopLimits(maxRounds = 1, maxMessages = 12),
+                historyBefore
+            )
+        }
+    }
+
+    routeOrderHolder[0] = { t, r, h, b -> routeOrder(t, r, h, b) }
+
+    fun onSend(rawText: String, replyToId: String?) {
+        AutonomyStore(context).markUserActivity()
+        if (com.matheus.app.ai.workshop.BulkKeyExtractor.looksLikeKeys(rawText)) {
+            status = "أتعرف على المفاتيح الملصقة وأختبرها وأوزّعها على الوكلاء…"
+            scope.launch {
+                val bulk = withContext(Dispatchers.IO) {
+                    BulkKeyIntake.handleWorkshopMessage(
+                        rawText, vault, settings,
+                        ProviderReadinessStore(context), KeyPoolStore(context)
+                    )
+                }
+                availability = withContext(Dispatchers.IO) {
+                    workshopAvailability(context, vault, settings)
+                }
+                val shown = bulk.cleanText.ifBlank { "🔑 مفاتيح API ملصقة" }
+                persist(messages + WorkshopMessage(
+                    authorId = "user", text = shown, replyToId = replyToId
+                ))
+                bulk.reportAr?.let { appendSystem(it) }
+                status = "عولجت المفاتيح الملصقة ووُزّعت على الوكلاء"
+            }
+            return
+        }
+        val text = rawText
+        LoginRequestDetector.detect(text)?.let { request ->
+            if (loginRequest?.site?.nameEn != request.site.nameEn) {
+                loginRequest = request
+                loginMinimized = false
+            }
+        }
+        val userMessage = WorkshopMessage(
+            authorId = "user", text = text, replyToId = replyToId
+        )
+        if (busy) {
+            val kind = com.matheus.app.ai.workshop.OrderRouter.classify(text)
+            val single = com.matheus.app.ai.workshop.AddresseeRouter
+                .singleAddressee(text, WorkshopAgents.all)
+            val urgent = kind == com.matheus.app.ai.workshop.OrderKind.EXECUTE ||
+                single != null ||
+                com.matheus.app.ai.workshop.OrderRouter.isPrivateChatRequest(text)
+            if (urgent) {
+                // Batch 14 item 4: an explicit order while agents talk
+                // stops the talk and executes — never just queued.
+                stopFlag.set(true)
+                val historyBefore = messages
+                val base = messages + userMessage
+                persist(base)
+                status = "أوقفت النقاش الجاري؛ يُنفَّذ طلبك الآن"
+                scope.launch {
+                    var waited = 0
+                    while (busy && waited < 120) {
+                        kotlinx.coroutines.delay(250)
+                        waited++
+                    }
+                    routeOrder(text, replyToId, historyBefore, base)
+                }
+            } else {
+                interjectionQueue.add(userMessage)
+                persist(messages + userMessage)
+                status = "وصلت رسالتك إلى الوكلاء وستدخل سياقهم في الخطوة التالية دون إيقاف عملهم"
+            }
+            return
+        }
+        routeOrder(text, replyToId, messages, messages + userMessage)
+    }
+
+    /**
+     * Batch 14 item 1: Aram's voice note stays a voice note in the
+     * chat; a hidden transcript (his own Whisper key, if saved) only
+     * routes/understands the order — never shown as written text.
+     */
+    fun onSendVoice(
+        file: java.io.File, durationSec: Int,
+        peaks: List<Int>, replyToId: String?
+    ) {
+        AutonomyStore(context).markUserActivity()
+        val voiceMessage = WorkshopMessage(
+            authorId = "user", text = "",
+            voiceTranscript = "",
+            voiceDurationSec = durationSec,
+            voiceAudioPath = file.absolutePath,
+            voicePeaks = peaks,
+            replyToId = replyToId
+        )
+        val historyBefore = messages
+        val base = messages + voiceMessage
+        persist(base)
+        status = "وصلت بصمتك الصوتية؛ أفهمها وأوجّهها دون تحويلها لنص ظاهر"
+        scope.launch {
+            val transcript = withContext(Dispatchers.IO) {
+                VoiceTranscriber.transcribe(
+                    file,
+                    vault.get(com.matheus.app.ai.AiProvider.GROQ, settings.keyId(com.matheus.app.ai.AiProvider.GROQ)) ?: vault.get(com.matheus.app.ai.AiProvider.GROQ, "default"),
+                    vault.get(com.matheus.app.ai.AiProvider.OPENAI, settings.keyId(com.matheus.app.ai.AiProvider.OPENAI)) ?: vault.get(com.matheus.app.ai.AiProvider.OPENAI, "default")
+                )
+            }
+            if (transcript.isNullOrBlank()) {
+                appendSystem(
+                    "وصلت بصمتك الصوتية وبقيت بصمة كما هي، لكن تعذّر فهمها " +
+                        "تلقائياً (يحتاج مفتاح Groq أو OpenAI محفوظاً للتفريغ). " +
+                        "أضف أحدهما من الإعدادات أو اكتب الأمر نصاً هذه المرة."
+                )
+                status = "بصمة صوتية بلا تفريغ متاح"
+            } else {
+                val updated = messages.map {
+                    if (it.id == voiceMessage.id)
+                        it.copy(voiceTranscript = transcript)
+                    else it
+                }
+                persist(updated)
+                if (busy) stopFlag.set(true)
+                var waited = 0
+                while (busy && waited < 120) {
+                    kotlinx.coroutines.delay(250)
+                    waited++
+                }
+                routeOrder(transcript, replyToId, historyBefore, updated)
+            }
         }
     }
 
@@ -779,17 +1186,43 @@ fun WorkshopScreen(
      * action runs the real app function now, verifies/reports its
      * result — never just closing a card or sending talk.
      */
+    /**
+     * Batch 14 item 4: a card tap acts on that card only, silently in
+     * the app system — it NEVER becomes a user message to the agents
+     * and never starts a discussion. The card is marked resolved in
+     * place and its options disappear.
+     */
     fun onCardAction(
         option: String,
         card: com.matheus.app.ai.workshop.RichCard? = null
     ) {
+        val userName = com.matheus.app.ai.UserIdentity.name
+        // Resolve the card in its own message first.
+        if (card != null) {
+            val idx = messages.indexOfLast {
+                it.richCard != null && it.cardResolvedAr == null &&
+                    it.richCard.title == card.title &&
+                    it.richCard.body == card.body
+            }
+            if (idx >= 0) {
+                persist(messages.mapIndexed { i, m ->
+                    if (i == idx) m.copy(
+                        cardResolvedAr = "✅ $userName: $option"
+                    ) else m
+                })
+            }
+        }
         val rejected = option.contains("أرفض") || option.contains("إلغاء")
         val action = card?.effectiveAction()
             ?: com.matheus.app.ai.workshop.CardAction.NONE
         when {
             rejected -> {
-                stopFlag.set(true)
-                appendSystem("رفض آرام «$option»؛ أُلغي العمل المرتبط بالبطاقة ولم يُنفَّذ.")
+                // Deny any real pending permission silently.
+                com.matheus.app.ai.workshop.PermissionGate.shared
+                    .pending.value.forEach {
+                        com.matheus.app.ai.workshop.PermissionGate.shared.deny(it.id)
+                    }
+                appendSystem("رفض $userName «$option»؛ أُلغي العمل المرتبط بالبطاقة ولم يُنفَّذ.")
                 status = "رُفض الإجراء ولم يُنفَّذ"
             }
             action == com.matheus.app.ai.workshop.CardAction.CONFIRM_SCOPE_START_SCAN -> {
@@ -801,7 +1234,7 @@ fun WorkshopScreen(
                     .putLong("authorized_scope_at", System.currentTimeMillis())
                     .apply()
                 appendSystem(
-                    "✅ أكّد آرام النطاق المصرّح به حرفياً: $scope — سُجّل التأكيد " +
+                    "✅ أكّد $userName النطاق المصرّح به حرفياً: $scope — سُجّل التأكيد " +
                         "في نظام التطبيق وبدأ الفحص الآن بالأدوات الحقيقية."
                 )
                 val plan = ExecutionPlanner.fromDiscussion(
@@ -810,10 +1243,9 @@ fun WorkshopScreen(
                 if (plan.steps.any { it.executable }) {
                     executePlan(plan, messages)
                 } else {
-                    onSend(
-                        "نفّذ: افحص $scope فحصاً مصرّحاً به الآن بالأدوات " +
-                            "والكمبيوترات والإنترنت، وابدأ فوراً دون سؤال إضافي",
-                        null
+                    startExecution(
+                        "افحص $scope فحصاً مصرّحاً به بالأدوات والكمبيوترات والإنترنت",
+                        messages
                     )
                 }
             }
@@ -828,29 +1260,50 @@ fun WorkshopScreen(
                     loginWebViewOpen = true
                     appendSystem("فُتحت تبويبة الحساب الرسمية؛ سجّل دخولك بنفسك وسيستأنف الوكيل تلقائياً.")
                 } else {
-                    onSend("افتحوا تبويبة الحساب الرسمية المطلوبة الآن", null)
+                    appendSystem(
+                        "لا رابط حساب رسمياً مرفقاً بهذه البطاقة، فلم أفتح شيئاً " +
+                            "ولم أحوّل ضغطتك إلى رسالة للوكلاء."
+                    )
                 }
             }
             action == com.matheus.app.ai.workshop.CardAction.GRANT_PERMISSION -> {
                 uiPrefs.edit()
                     .putLong("card_permission_granted_at", System.currentTimeMillis())
                     .apply()
-                appendSystem("✅ منح آرام الإذن المطلوب في البطاقة حرفياً؛ يُستأنف العمل الآن.")
-                onSend("وافقت على الإذن المطلوب؛ تابعوا التنفيذ فوراً بالأدوات", null)
+                val pending = com.matheus.app.ai.workshop.PermissionGate.shared
+                    .pending.value
+                pending.forEach {
+                    com.matheus.app.ai.workshop.PermissionGate.shared.approve(it.id)
+                }
+                appendSystem(
+                    "✅ منح $userName الإذن المطلوب في البطاقة حرفياً" +
+                        if (pending.isNotEmpty())
+                            "؛ استُؤنف العمل المنتظر فوراً."
+                        else " وسُجّل في نظام التطبيق."
+                )
+                status = "مُنح الإذن واستُؤنف العمل"
             }
             action == com.matheus.app.ai.workshop.CardAction.START_PLAN_EXECUTION -> {
                 val plan = ExecutionPlanner.fromDiscussion("خطة ورشة الوكلاء", messages)
                 if (plan.steps.any { it.executable }) executePlan(plan, messages)
-                else onSend("نفّذ الخطة المتفق عليها الآن بالأدوات الحقيقية", null)
+                else startExecution(
+                    "نفّذ الخطة المتفق عليها في المحادثة بالأدوات الحقيقية",
+                    messages
+                )
             }
-            action == com.matheus.app.ai.workshop.CardAction.SHOW_TOOLS ->
-                onSend("اعرضوا أدوات الأمان المتاحة فعلاً مع ما تستطيع كل أداة فعله", null)
+            action == com.matheus.app.ai.workshop.CardAction.SHOW_TOOLS ||
+                option.contains("أدوات") -> {
+                appendSystem(
+                    "أدوات Matheus الحقيقية: كمبيوتر لكل وكيل (تيرمنال وملفات)، " +
+                        "وكيل إنترنت (بحث/فتح/تنزيل/فحص موقع مصرّح)، فحص تطبيق/APK، " +
+                        "Frida Gadget، GitHub، SSH، موصّلات الإعدادات، وصوت/صور شرح. " +
+                        "اطلب مهمة محددة وقل «نفّذوا» وستعمل الأدوات فوراً."
+                )
+            }
             action == com.matheus.app.ai.workshop.CardAction.CANCEL_WORK -> {
                 stopFlag.set(true)
-                appendSystem("أُلغي العمل الجاري بطلب آرام من البطاقة.")
+                appendSystem("أُلغي العمل الجاري بطلب $userName من البطاقة.")
             }
-            option.contains("أدوات") ->
-                onSend("اعرضوا أدوات الأمان المتاحة فعلاً", null)
             option.contains("النطاق") -> onCardAction(
                 option,
                 (card ?: com.matheus.app.ai.workshop.RichCard(
@@ -859,7 +1312,17 @@ fun WorkshopScreen(
                     action = com.matheus.app.ai.workshop.CardAction.CONFIRM_SCOPE_START_SCAN
                 )
             )
-            else -> onSend(option, null)
+            else -> {
+                // Unknown option: record it on the card only (done
+                // above) and act internally if it names real work;
+                // never send it as a chat message (item 4).
+                status = "سُجّل اختيارك «$option» على البطاقة"
+                if (com.matheus.app.ai.workshop.OrderRouter.classify(option) ==
+                    com.matheus.app.ai.workshop.OrderKind.EXECUTE
+                ) {
+                    startExecution(option, messages)
+                }
+            }
         }
     }
 
@@ -1158,6 +1621,10 @@ fun WorkshopScreen(
                     onReact = { id, emoji -> onReactToMessage(id, emoji) },
                     onCardAction = { option, card -> onCardAction(option, card) },
                     onOpenComputer = { computerAgentId = it },
+                    onSendVoice = { file, dur, peaks, replyId ->
+                        onSendVoice(file, dur, peaks, replyId)
+                    },
+                    onOpenScene = { postSceneCard() },
                     modifier = Modifier.fillMaxSize()
                 )
                 SingleStatusNotice(
@@ -1242,35 +1709,20 @@ fun WorkshopScreen(
                 openChatId = openPrivateChatId,
                 onOpenChat = { openPrivateChatId = it },
                 onChanged = { saveLeaderPrivate() },
-                onSendToAgent = { chatId, text ->
+                onSendToAgent = { chatId, _ ->
                     val chat = privateStore.chat(chatId)
                     val agentId = chat?.participants
                         ?.firstOrNull { it != DEFAULT_USER_ID }
                     val agent = agentId?.let { WorkshopAgents.byId(it) }
                     if (chat != null && agent != null) {
                         scope.launch {
-                            val reply = withContext(Dispatchers.IO) {
-                                ProviderWorkshopRunner(
-                                    AiProviderClient(vault), settings, context = context
-                                ).reply(
-                                    agent, agent.systemPrompt(),
-                                    "محادثة خاصة بينك وبين آرام (${chat.kind.labelAr}: " +
-                                        "${chat.topic}). ما يقال هنا خاص ولا يُنشر في " +
-                                        "المجموعة. رد طبيعياً باختصار.\n" +
-                                        chat.messages.takeLast(12).joinToString("\n") {
-                                            "${agentName(it.authorId)}: ${it.text}"
-                                        }
-                                )
-                            }
-                            reply.getOrNull()?.let { text2 ->
-                                privateStore.sendMessage(
-                                    chatId, agent.id, text2.take(2000),
-                                    System.currentTimeMillis()
-                                )
-                                saveLeaderPrivate()
-                            } ?: run {
+                            val ok = privateAgentReply(
+                                chatId, agent,
+                                com.matheus.app.ai.UserIdentity.name, null
+                            )
+                            if (!ok) {
                                 status = "تعذّر رد ${agent.arabicName} خاصاً: " +
-                                    (reply.exceptionOrNull()?.message ?: "لا مفتاح متاح")
+                                    "لا مفتاح متاح أو خطأ مزود"
                             }
                         }
                     }
@@ -1789,7 +2241,14 @@ private fun LoginWebViewDialog(
     }
 }
 
-/** Private chats list + one open private conversation (agent↔Aram). */
+/**
+ * Private chats (batch 14 items 6/13/15): same bubble look as the
+ * main conversation (avatar, name, time, capped width), fully
+ * scrollable list + conversation, sanitized display (no raw cards /
+ * absent tags / internal tokens even in old stored messages), voice
+ * notes playable, rich cards rendered. Aram can read every private
+ * chat; he can write only where he is a participant.
+ */
 @Composable
 private fun PrivateChatsOverlay(
     store: PrivateChatStore,
@@ -1807,88 +2266,190 @@ private fun PrivateChatsOverlay(
     }
     val open = openChatId?.let { store.chat(it) }
     var draft by remember(openChatId) { mutableStateOf("") }
-    Column(modifier.background(WsBg).padding(16.dp)) {
+    Column(modifier.background(WsBg).imePadding().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { if (open != null) onOpenChat(null) else onBack() }) {
                 Text("رجوع", color = WsGold)
             }
             Text(
-                if (open == null) "المحادثات الخاصة"
+                if (open == null) "المحادثات الخاصة (${chats.size})"
                 else "خاصة: ${agentName(open.initiatorId)} ↔ ${agentName(open.peerId)}",
                 color = WsSilver, fontSize = 17.sp, fontWeight = FontWeight.Bold
             )
         }
         Text(
-            "ما يقال هنا خاص ولا يُنشر في المجموعة إلا بموافقة الطرفين. " +
-                "الشكاوى يستطيع القائد/آرام التدخل فيها.",
+            "تستطيع قراءة كل المحادثات الخاصة. لا يُنشر شيء منها في " +
+                "المجموعة إلا بموافقة الطرفين.",
             color = WsMuted, fontSize = 11.5.sp
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         if (open == null) {
             if (chats.isEmpty()) {
                 Text(
-                    "لا محادثات خاصة بعد. حين يحتاج وكيل أن يكلمك على انفراد " +
-                        "(فكرة أو شكوى أو ضرورة) ستظهر هنا مع إشعار.",
+                    "لا محادثات خاصة بعد. اطلب وكيلاً باسمه «روز راسليني خاص» " +
+                        "أو حين يحتاج وكيل زميله على انفراد ستظهر هنا.",
                     color = WsMuted, fontSize = 13.sp
                 )
             }
-            chats.forEach { chat ->
-                Surface(
-                    color = WsPanel, shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                        .border(1.dp, WsGoldSoft, RoundedCornerShape(14.dp))
-                        .clickable { onOpenChat(chat.id) }
-                ) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(
-                            "${agentName(chat.initiatorId)} ↔ ${agentName(chat.peerId)}" +
-                                " • ${chat.kind.labelAr}" +
-                                if (chat.isActive) "" else " • مغلقة",
-                            color = WsSilver, fontWeight = FontWeight.Bold, fontSize = 13.sp
-                        )
-                        Text(chat.topic, color = WsMuted, fontSize = 12.sp, maxLines = 2)
-                        Text(
-                            "${chat.messages.size} رسالة",
-                            color = WsAccent, fontSize = 11.sp
-                        )
+            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                items(chats, key = { it.id }) { chat ->
+                    val other = listOf(chat.initiatorId, chat.peerId)
+                        .firstOrNull { it != DEFAULT_USER_ID }
+                    val agent = other?.let { WorkshopAgents.byId(it) }
+                    Surface(
+                        color = WsPanel, shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                            .border(1.dp, WsGoldSoft, RoundedCornerShape(14.dp))
+                            .clickable { onOpenChat(chat.id) }
+                    ) {
+                        Row(
+                            Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (agent != null) {
+                                AgentAvatar(agent, 40)
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "${agentName(chat.initiatorId)} ↔ ${agentName(chat.peerId)}" +
+                                        " • ${chat.kind.labelAr}" +
+                                        if (chat.isActive) "" else " • مغلقة",
+                                    color = WsSilver, fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    chat.topic, color = WsMuted, fontSize = 12.sp,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "${chat.messages.size} رسالة",
+                                    color = WsAccent, fontSize = 11.sp
+                                )
+                            }
+                        }
                     }
                 }
             }
         } else {
-            Column(Modifier.weight(1f)) {
-                open.messages.forEach { message ->
+            val listState = rememberLazyListState()
+            LaunchedEffect(open.id, open.messages.size) {
+                if (open.messages.isNotEmpty()) {
+                    listState.animateScrollToItem(open.messages.size - 1)
+                }
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                items(open.messages, key = { it.id }) { message ->
                     val mine = message.authorId == DEFAULT_USER_ID
+                    val agent = WorkshopAgents.byId(message.authorId)
+                    val peer = open.participants
+                        .firstOrNull { it != message.authorId }
+                        ?.let { WorkshopAgents.byId(it) }
+                    // Defensive display cleanup for old dirty messages.
+                    val displayText = if (agent != null) {
+                        com.matheus.app.ai.workshop.ChatContextGuard
+                            .cleanPrivateReply(
+                                message.text, agent, peer, WorkshopAgents.all
+                            )
+                    } else {
+                        com.matheus.app.ai.workshop.ChatContextGuard
+                            .stripInternalTokens(message.text)
+                    }
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 3.dp),
                         horizontalArrangement =
-                            if (mine) Arrangement.End else Arrangement.Start
+                            if (mine) Arrangement.End else Arrangement.Start,
+                        verticalAlignment = Alignment.Top
                     ) {
+                        if (!mine && agent != null) {
+                            AgentAvatar(agent, 34)
+                            Spacer(Modifier.width(6.dp))
+                        }
                         Surface(
                             color = if (mine) Color(0xFF0B4F3A) else WsPanel,
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.border(
-                                1.dp, WsGoldSoft, RoundedCornerShape(14.dp)
-                            )
+                            modifier = Modifier.widthIn(max = 320.dp)
+                                .border(1.dp, WsGoldSoft, RoundedCornerShape(14.dp))
                         ) {
                             Column(Modifier.padding(horizontal = 11.dp, vertical = 7.dp)) {
-                                Text(
-                                    agentName(message.authorId),
-                                    color = WsGold, fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                SelectionContainer {
-                                    Text(message.text, color = WsSilver, fontSize = 13.5.sp)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        agentName(message.authorId),
+                                        color = WsGold, fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        java.text.SimpleDateFormat(
+                                            "HH:mm", java.util.Locale("ar")
+                                        ).format(java.util.Date(message.atMs)),
+                                        color = WsMuted, fontSize = 9.sp
+                                    )
+                                }
+                                if (message.voiceAudioPath != null) {
+                                    VoiceNotePlayer(
+                                        audioPath = message.voiceAudioPath,
+                                        durationSec = message.voiceDurationSec,
+                                        peaks = message.voicePeaks,
+                                        accent = WsGold,
+                                        fallbackText = message.text,
+                                        fallbackAgent = agent
+                                    )
+                                } else if (displayText.isNotBlank()) {
+                                    SelectionContainer {
+                                        Text(
+                                            displayText, color = WsSilver,
+                                            fontSize = 13.5.sp
+                                        )
+                                    }
+                                }
+                                message.richCard?.let { card ->
+                                    Spacer(Modifier.height(6.dp))
+                                    Surface(
+                                        color = Color(0xFF101820),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(Modifier.padding(10.dp)) {
+                                            Text(
+                                                card.title, color = WsGold,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            if (card.body.isNotBlank()) {
+                                                Text(
+                                                    com.matheus.app.ai.workshop
+                                                        .ChatContextGuard
+                                                        .stripInternalTokens(card.body),
+                                                    color = WsSilver, fontSize = 12.sp
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            if (open.isActive) {
+            val iAmParticipant = DEFAULT_USER_ID in open.participants
+            if (open.isActive && iAmParticipant) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         draft, { draft = it }, modifier = Modifier.weight(1f),
-                        label = { Text("رسالة خاصة") }
+                        label = { Text("رسالة خاصة") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = WsGold,
+                            unfocusedBorderColor = WsGoldSoft,
+                            focusedTextColor = WsSilver,
+                            unfocusedTextColor = WsSilver,
+                            cursorColor = WsGold
+                        )
                     )
                     Spacer(Modifier.width(8.dp))
                     Button(
@@ -1915,6 +2476,13 @@ private fun PrivateChatsOverlay(
                     onChanged()
                     onOpenChat(null)
                 }) { Text("إنهاء المحادثة والرجوع للمجموعة", color = WsWarn) }
+            } else if (open.isActive) {
+                Text(
+                    "👁️ تقرأ محادثة الوكيلين الخاصة كما طلبت؛ الكتابة فيها " +
+                        "لطرفيها فقط حتى لا تتحول لمجموعة.",
+                    color = WsMuted, fontSize = 11.5.sp,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
             }
         }
     }

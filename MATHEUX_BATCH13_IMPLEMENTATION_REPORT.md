@@ -133,3 +133,25 @@ are preserved.
 - ARTEX remains not integrated (previous batch) and is not claimed.
 
 CI note: build+unit tests green on 4224a51/8097b9b/48b82ad; emulator job failed 3x (historically flaky on this branch: ~1 success per 3-4 runs); re-running on this head.
+
+## CI emulator failure: diagnosed and fixed (2026-12-20)
+
+- Diagnostic annotations (3332ffd, then proper JUnit XML parsing in
+  2c62aa7) identified the failing test with evidence in CI run
+  50632765351: `Scene3DWebViewInstrumentationTest.
+  sceneLoadsSelectsNodeAndBlocksExternalNavigation` —
+  `AssertionError: scene neither ready nor errored` (6 tests,
+  1 failure; Gadget test started and returned successfully).
+- Root cause: `shouldOverrideUrlLoading` returned `true` for every
+  URL including the scene page itself, cancelling the initial
+  `loadUrl` on the emulator WebView, so neither `onReady`, the JS
+  watchdog, nor `onError` could ever fire.
+- Fix (84525e7, `Scene3DView.kt` only): only the exact scene page
+  URL may load, all other navigation stays blocked; plus a native
+  12s watchdog with settle-once callbacks reporting
+  `scene-load-timeout` so the card always falls back to the node
+  list even if a page never loads on an old WebView.
+- Result: CI run 50635635604 on 84525e7 — `build` and
+  `emulator-instrumentation` both succeeded; `Matheus-debug-apk`
+  artifact 98.8 MB. This report update is pushed on top and its CI
+  run is the final-head authority.

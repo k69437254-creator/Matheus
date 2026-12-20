@@ -71,10 +71,54 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         installCrashGuard()
         frida = FridaEngine(this)
+        // Batch 14 item 7: load confirmed user name before any prompt.
+        com.matheus.app.ai.UserIdentity.load(this)
         val crashMessage = intent?.getStringExtra(EXTRA_CRASH_MESSAGE)
         setContent {
             var showCrash by remember { mutableStateOf(crashMessage) }
             MatheusScreen(::inspectApk, frida)
+            // Batch 14 item 7: first launch confirms the user's real
+            // name (prefilled with the existing value); agents then
+            // address him by it. Editable later in Settings.
+            var showNameConfirm by remember {
+                mutableStateOf(!com.matheus.app.ai.UserIdentity.confirmed)
+            }
+            if (showNameConfirm) {
+                var nameDraft by remember {
+                    mutableStateOf(com.matheus.app.ai.UserIdentity.name)
+                }
+                var nameError by remember { mutableStateOf("") }
+                AlertDialog(
+                    onDismissRequest = { },
+                    title = { Text("👋 ما اسمك الحقيقي؟") },
+                    text = {
+                        androidx.compose.foundation.layout.Column {
+                            Text(
+                                "سيعرفك ماثيوكس وكل الوكلاء بهذا الاسم " +
+                                    "وينادونك به. أكّده أو عدّله؛ تستطيع " +
+                                    "تغييره لاحقاً من الإعدادات."
+                            )
+                            androidx.compose.material3.OutlinedTextField(
+                                value = nameDraft,
+                                onValueChange = { nameDraft = it },
+                                label = { Text("اسمك") },
+                                singleLine = true
+                            )
+                            if (nameError.isNotBlank()) {
+                                Text(nameError, color = Color(0xFFE0655A))
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val saved = com.matheus.app.ai.UserIdentity
+                                .confirm(this@MainActivity, nameDraft)
+                            if (saved != null) showNameConfirm = false
+                            else nameError = "أدخل اسماً صحيحاً (حروف ومسافات، 2–40 حرفاً)"
+                        }) { Text("تأكيد اسمي") }
+                    }
+                )
+            }
             showCrash?.let { message ->
                 AlertDialog(
                     onDismissRequest = { showCrash = null },

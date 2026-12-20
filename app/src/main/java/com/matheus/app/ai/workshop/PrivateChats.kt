@@ -31,7 +31,13 @@ data class PrivateMessage(
     val id: String = UUID.randomUUID().toString(),
     val authorId: String,
     val text: String,
-    val atMs: Long
+    val atMs: Long,
+    /** Real voice-note file (batch 14 item 1); text stays hidden transcript. */
+    val voiceAudioPath: String? = null,
+    val voiceDurationSec: Int = 0,
+    val voicePeaks: List<Int> = emptyList(),
+    /** Parsed rich card (batch 14 item 6: never raw card text). */
+    val richCard: RichCard? = null
 )
 
 data class PrivateChat(
@@ -142,14 +148,21 @@ class PrivateChatStore(
 
     // -------------------------------------------------------------- messages
 
-    fun sendMessage(chatId: String, authorId: String, text: String, nowMs: Long): PrivateChatResult {
+    fun sendMessage(chatId: String, authorId: String, text: String, nowMs: Long): PrivateChatResult =
+        sendMessage(chatId, PrivateMessage(authorId = authorId, text = text, atMs = nowMs))
+
+    fun sendMessage(chatId: String, message: PrivateMessage): PrivateChatResult {
         val chat = chat(chatId) ?: return PrivateChatResult.Rejected("المحادثة غير موجودة.")
         if (!chat.isActive) return PrivateChatResult.Rejected("المحادثة مغلقة؛ ارجع للمجموعة.")
-        if (text.isBlank()) return PrivateChatResult.Rejected("رسالة فارغة.")
-        val maySpeak = authorId in chat.participants ||
-            (chat.status == PrivateChatStatus.ESCALATED && authorId == chat.intervenedBy)
+        if (message.text.isBlank() && message.voiceAudioPath == null) {
+            return PrivateChatResult.Rejected("رسالة فارغة.")
+        }
+        val maySpeak = message.authorId in chat.participants ||
+            (chat.status == PrivateChatStatus.ESCALATED && message.authorId == chat.intervenedBy)
         if (!maySpeak) return PrivateChatResult.Rejected("لست طرفاً في هذه المحادثة الخاصة.")
-        val updated = chat.copy(messages = chat.messages + PrivateMessage(authorId = authorId, text = text.trim(), atMs = nowMs))
+        val updated = chat.copy(
+            messages = chat.messages + message.copy(text = message.text.trim())
+        )
         replace(updated)
         return PrivateChatResult.Ok(updated, "أُرسلت الرسالة في المحادثة الخاصة.")
     }
@@ -174,15 +187,18 @@ class PrivateChatStore(
     // --------------------------------------------------------------- privacy
 
     /**
-     * Who may read this chat. Participants always; the leader and Aram only
-     * for harassment complaints or after an intervention escalated it.
-     * Ordinary idea/necessity chats stay between the two participants.
+     * Who may read this chat. Participants always. Batch 14 item 15:
+     * Aram explicitly asked to see the agents' private chats, so the
+     * user can read every private chat (read-only unless participant
+     * or intervening). The leader still only sees complaints/escalated.
+     * Publication to the group still needs both participants' consent.
      */
     fun visibleTo(chat: PrivateChat, viewerId: String): Boolean =
         viewerId in chat.participants ||
+            viewerId == userId ||
             ((chat.kind == PrivateChatKind.HARASSMENT_COMPLAINT ||
                 chat.status == PrivateChatStatus.ESCALATED) &&
-                (viewerId == leaderId || viewerId == userId))
+                viewerId == leaderId)
 
     fun chatsVisibleTo(viewerId: String): List<PrivateChat> = _chats.filter { visibleTo(it, viewerId) }
 
@@ -289,6 +305,10 @@ class PrivateChatStore(
                             put(JSONObject().apply {
                                 put("id", m.id); put("authorId", m.authorId)
                                 put("text", m.text); put("atMs", m.atMs)
+                                put("voiceAudioPath", m.voiceAudioPath ?: JSONObject.NULL)
+                                put("voiceDurationSec", m.voiceDurationSec)
+                                put("voicePeaks", JSONArray(m.voicePeaks))
+                                put("richCard", m.richCard?.toJson() ?: JSONObject.NULL)
                             })
                         }
                     })
@@ -329,7 +349,16 @@ class PrivateChatStore(
                                 id = m.getString("id"),
                                 authorId = m.getString("authorId"),
                                 text = m.getString("text"),
-                                atMs = m.getLong("atMs")
+                                atMs = m.getLong("atMs"),
+                                voiceAudioPath = if (m.isNull("voiceAudioPath")) null
+                                    else m.optString("voiceAudioPath")
+                                        .takeIf(String::isNotBlank),
+                                voiceDurationSec = m.optInt("voiceDurationSec", 0),
+                                voicePeaks = m.optJSONArray("voicePeaks")?.let { arr ->
+                                    (0 until arr.length()).map { arr.optInt(it, 30) }
+                                } ?: emptyList(),
+                                richCard = m.optJSONObject("richCard")
+                                    ?.let { RichCard.fromJson(it) }
                             )
                         }
                     }

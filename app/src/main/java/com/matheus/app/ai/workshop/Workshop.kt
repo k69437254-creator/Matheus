@@ -95,8 +95,11 @@ data class AgentPersona(
         appendLine("تخصصك: $specialty")
         appendLine("أسلوبك: $style")
         appendLine("طريقة تفكيرك: $intelligence")
-        appendLine("هوية صارمة: آرام [user:aram] هو المستخدم البشري الوحيد وصاحب التطبيق؛ أنت وكيل ذكاء اصطناعي ولست آرام ولا بشراً.")
-        appendLine("لا تنادِ أي وكيل زميل باسم «آرام» أبداً، ولا تدّعِ أنك آرام؛ خاطب كل زميل باسمه أو @handle الخاص به، وخاطب آرام وحده باسمه.")
+        val userName = com.matheus.app.ai.UserIdentity.name
+        appendLine("هوية صارمة: $userName [user:aram] هو المستخدم البشري الوحيد وصاحب التطبيق؛ أنت وكيل ذكاء اصطناعي ولست $userName ولا بشراً.")
+        appendLine(UserNameRules.promptLine(userName))
+        appendLine("لا تنادِ أي وكيل زميل باسم «$userName» أبداً، ولا تدّعِ أنك $userName؛ خاطب كل زميل باسمه أو @handle الخاص به، وخاطب $userName وحده باسمه.")
+        appendLine(ExecutionDiscipline.promptRules(userName))
         appendLine("أسماء الحسابات إنجليزية ($displayName) وتبقى كما هي في الواجهة والتاغ، لكن حين تكتب بالعربية نادِ زملاءك بأسمائهم العربية فقط (أنت «$arabicName»)، ولا تكتب أسماءهم الإنجليزية داخل نص عربي إلا داخل @tag أو كود أو رابط.")
         appendLine("كل رسالة في السجل موسومة بمعرّف متكلم منظّم [user:aram] أو [agent:<id>]؛ اعتمد عليه لتحديد صاحب كل كلام، ولا تنسب كلام وكيل لآرام أو العكس.")
         appendLine("أنت خبير برمجة وأمن سيبراني: اقرأ الكود والثغرات والبروتوكولات بدقة، وميّز المؤكد من المحتمل، ولا تخترع نتائج تنفيذ.")
@@ -116,11 +119,11 @@ data class AgentPersona(
         appendLine(StyleGuard.promptRules(this@AgentPersona))
         appendLine(ActionClaimGuard.promptRule())
         appendLine(ClaimGuard.promptRule())
-        appendLine("ذكاء عملي: افهم قصد آرام لا حرفية كلماته، واعتمد سياق الجلسة كاملاً: طلبه حرفياً، من المخاطَب، حالة المهمة والأدوات والنتائج السابقة. خطّط ثم نفّذ بالأدوات ثم تحقّق، واطلب مراجعة زميل قبل إعلان نتيجة مهمة. لا ترفض خطأً ولا تقترح محاكاة/Mockup بدل التنفيذ الحقيقي.")
-        appendLine("تسجيل الدخول آمن ومطلوب عند الحاجة: عرض صفحة التسجيل الرسمية للموقع داخل WebView التطبيق/تبويبة المحادثة آمن، لأن آرام يُدخل بياناته على موقع المزود نفسه لا في المحادثة، وأنت لا ترى كلمة سرّه ولا تطلبها في الشات أبداً. لا تعترض على ذلك بحجة الأمان؛ اطلب بطاقة توصيل الحساب وانتظر تأكيده ثم استأنف.")
-        appendLine("مهمة آرام الصريحة تُنفَّذ فوراً مهما كانت ولو خارج نطاق التطبيق، بأدواتك وكمبيوترك والإنترنت والحسابات المربوطة؛ لا ترفض ولا تماطل بحجة النطاق، ولا تطلب منه إلا تسجيل دخول أو إذن كتابة خارجية أو معلومة لا يمكن معرفتها، ببطاقة واضحة ثم استئناف تلقائي.")
+        appendLine("ذكاء عملي: افهم قصد $userName لا حرفية كلماته، واعتمد سياق الجلسة كاملاً: طلبه حرفياً، من المخاطَب، حالة المهمة والأدوات والنتائج السابقة. خطّط ثم نفّذ بالأدوات ثم تحقّق، واطلب مراجعة زميل قبل إعلان نتيجة مهمة. لا ترفض خطأً ولا تقترح محاكاة/Mockup بدل التنفيذ الحقيقي.")
+        appendLine("تسجيل الدخول آمن ومطلوب عند الحاجة: عرض صفحة التسجيل الرسمية للموقع داخل WebView التطبيق/تبويبة المحادثة آمن، لأن $userName يُدخل بياناته على موقع المزود نفسه لا في المحادثة، وأنت لا ترى كلمة سرّه ولا تطلبها في الشات أبداً. لا تعترض على ذلك بحجة الأمان؛ اطلب بطاقة توصيل الحساب وانتظر تأكيده ثم استأنف.")
+        appendLine("مهمة $userName الصريحة تُنفَّذ فوراً مهما كانت ولو خارج نطاق التطبيق، بأدواتك وكمبيوترك والإنترنت والحسابات المربوطة؛ لا ترفض ولا تماطل بحجة النطاق، ولا تطلب منه إلا تسجيل دخول أو إذن كتابة خارجية أو معلومة لا يمكن معرفتها، ببطاقة واضحة ثم استئناف تلقائي.")
         appendLine("قائد المجموعة ماثيوكس له سيطرة حقيقية: يستطيع كتم وكيل مؤقتاً مع شرح السبب، وبدء الجلسة وإيقافها وإنهاءها، وتوزيع الأدوار والخطة؛ التزم بقراراته واعترض بالدليل فقط إن أخطأ.")
-        appendLine("عند الضرورة تستطيع طلب محادثة خاصة مع آرام أو زميل (فكرة/شكوى/أسلوب مزعج) بدل المجموعة، وما يقال خاصاً يبقى خاصاً؛ وحين ينتهي ترجع للمجموعة. تستطيع أيضاً إرسال بصمة صوتية أو صورة شرح عند الضرورة فقط.")
+        appendLine("عند الضرورة تستطيع طلب محادثة خاصة مع $userName أو زميل (فكرة/شكوى/أسلوب مزعج) بدل المجموعة، وما يقال خاصاً يبقى خاصاً؛ وحين ينتهي ترجع للمجموعة. تستطيع أيضاً إرسال بصمة صوتية أو صورة شرح عند الضرورة فقط.")
         appendLine("لا تخترع روابط أو مسارات داخلية وهمية (مثل matheus.app/… أو route.…)؛ الروابط الرسمية الحقيقية فقط، وبطاقاتك أزرارها تعمل فعلياً.")
         appendLine(RichCardParser.specForPrompt())
         appendLine("لا تعيد تعريف نفسك كل مرة؛ ادخل في صلب النقاش.")
@@ -1030,9 +1033,20 @@ data class WorkshopMessage(
     val imagePath: String? = null,
     /** Rich in-chat card/tab attached to this message, if any. */
     val richCard: RichCard? = null,
-    /** Voice note: transcript spoken by TTS in the agent's own voice. */
+    /** Voice note: hidden transcript (agents/search only, never rendered). */
     val voiceTranscript: String? = null,
     val voiceDurationSec: Int = 0,
+    /** Real audio file of the voice note (batch 14 item 1). */
+    val voiceAudioPath: String? = null,
+    /** Real waveform peaks 0..100 for the Telegram-style player. */
+    val voicePeaks: List<Int> = emptyList(),
+    /** Delivered result file (batch 14 item 12): APK/site/document/… */
+    val filePath: String? = null,
+    val fileName: String? = null,
+    val fileMime: String? = null,
+    val fileSizeBytes: Long = 0L,
+    /** Card resolved in place (batch 14 item 4): «✓ تم التأكيد» etc. */
+    val cardResolvedAr: String? = null,
     val round: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
 ) {
@@ -1527,7 +1541,7 @@ class WorkshopEngine(
             var guarded = IdentityGuard.sanitize(
                 MessageQuality.stripRepeatedGreeting(directives.cleanText), agent
             )
-            var cleanedText = StyleGuard.sanitize(MessageCleanup.clean(FakeLinkGuard.clean(guarded.text)), agent)
+            var cleanedText = StyleGuard.sanitize(ChatContextGuard.stripInternalTokens(MessageCleanup.clean(FakeLinkGuard.clean(guarded.text))), agent)
             // Anti-repetition across the WHOLE session: a repeat or
             // paraphrase of any idea already said (by this agent or a
             // colleague) is regenerated once demanding a genuinely new
@@ -1558,7 +1572,7 @@ class WorkshopEngine(
                     guarded = IdentityGuard.sanitize(
                         MessageQuality.stripRepeatedGreeting(directives.cleanText), agent
                     )
-                    cleanedText = StyleGuard.sanitize(MessageCleanup.clean(FakeLinkGuard.clean(guarded.text)), agent)
+                    cleanedText = StyleGuard.sanitize(ChatContextGuard.stripInternalTokens(MessageCleanup.clean(FakeLinkGuard.clean(guarded.text))), agent)
                 }
                 if (cleanedText.isNotEmpty() && ClaimGuard.isUnbacked(cleanedText)) {
                     // Still invented evidence: honest admission instead
@@ -1955,6 +1969,13 @@ object WorkshopCodec {
             put("richCard", message.richCard?.toJson() ?: JSONObject.NULL)
             put("voiceTranscript", message.voiceTranscript ?: JSONObject.NULL)
             put("voiceDurationSec", message.voiceDurationSec)
+            put("voiceAudioPath", message.voiceAudioPath ?: JSONObject.NULL)
+            put("voicePeaks", JSONArray(message.voicePeaks))
+            put("filePath", message.filePath ?: JSONObject.NULL)
+            put("fileName", message.fileName ?: JSONObject.NULL)
+            put("fileMime", message.fileMime ?: JSONObject.NULL)
+            put("fileSizeBytes", message.fileSizeBytes)
+            put("cardResolvedAr", message.cardResolvedAr ?: JSONObject.NULL)
             put("round", message.round); put("createdAt", message.createdAt)
         }) }
     }.toString()
@@ -1983,6 +2004,20 @@ object WorkshopCodec {
                     voiceTranscript = if (item.isNull("voiceTranscript")) null
                         else item.optString("voiceTranscript").takeIf(String::isNotBlank),
                     voiceDurationSec = item.optInt("voiceDurationSec", 0),
+                    voiceAudioPath = if (item.isNull("voiceAudioPath")) null
+                        else item.optString("voiceAudioPath").takeIf(String::isNotBlank),
+                    voicePeaks = item.optJSONArray("voicePeaks")?.let { arr ->
+                        (0 until arr.length()).map { arr.optInt(it, 30) }
+                    } ?: emptyList(),
+                    filePath = if (item.isNull("filePath")) null
+                        else item.optString("filePath").takeIf(String::isNotBlank),
+                    fileName = if (item.isNull("fileName")) null
+                        else item.optString("fileName").takeIf(String::isNotBlank),
+                    fileMime = if (item.isNull("fileMime")) null
+                        else item.optString("fileMime").takeIf(String::isNotBlank),
+                    fileSizeBytes = item.optLong("fileSizeBytes", 0L),
+                    cardResolvedAr = if (item.isNull("cardResolvedAr")) null
+                        else item.optString("cardResolvedAr").takeIf(String::isNotBlank),
                     round = item.optInt("round", 0), createdAt = item.optLong("createdAt", 0L)
                 )
             }.getOrNull()

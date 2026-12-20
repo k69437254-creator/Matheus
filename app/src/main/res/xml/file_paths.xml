@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Batch 14 item 12: deliverable files (APK/site/documents) and voice
+     notes live in app-private storage; shared read-only via
+     FileProvider only when Aram taps open/share/install. -->
+<paths>
+    <files-path name="app_files" path="." />
+    <cache-path name="app_cache" path="." />
+</paths>

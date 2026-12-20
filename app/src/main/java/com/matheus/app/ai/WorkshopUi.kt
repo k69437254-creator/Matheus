@@ -213,6 +213,7 @@ private fun MessageText(text: String) {
  * stays composed underneath overlays so draft/reply survive trips to
  * group info or an agent's computer.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun WorkshopPanel(
     availability: List<AgentAvailability>,
@@ -225,6 +226,11 @@ fun WorkshopPanel(
     onReact: (messageId: String, emoji: String) -> Unit = { _, _ -> },
     onCardAction: (String, com.matheus.app.ai.workshop.RichCard?) -> Unit = { _, _ -> },
     onOpenComputer: (String) -> Unit = {},
+    /** Batch 14 item 1: Aram's recorded voice note (real audio file). */
+    onSendVoice: (file: java.io.File, durationSec: Int, peaks: List<Int>, replyToId: String?) -> Unit =
+        { _, _, _, _ -> },
+    /** Batch 14 item 2: post the live 3D workshop scene, expanded. */
+    onOpenScene: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -307,7 +313,50 @@ fun WorkshopPanel(
         }
     }
 
+    // Batch 14 item 1: mic tap records a real voice-note FILE sent as
+    // audio (Telegram style); long-press keeps speech-to-draft dictation.
+    val recorder = remember(context) { com.matheus.app.ui.VoiceRecorder(context) }
+    var recording by remember { mutableStateOf(false) }
+    var recordSec by remember { mutableStateOf(0) }
+    LaunchedEffect(recording) {
+        recordSec = 0
+        while (recording) {
+            recorder.samplePeak()
+            kotlinx.coroutines.delay(200)
+            recordSec = recorder.peaks.size / 5
+        }
+    }
+    DisposableEffect(recorder) { onDispose { recorder.cancel() } }
+
+    fun startRecording() {
+        voiceError = ""
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        val id = java.util.UUID.randomUUID().toString()
+        if (recorder.start(id)) {
+            recording = true
+        } else {
+            voiceError = "تعذّر بدء التسجيل؛ تحقق من إذن الميكروفون."
+        }
+    }
+
+    fun stopAndSendRecording() {
+        recording = false
+        val result = recorder.stop()
+        if (result == null) {
+            voiceError = "لم يُسجَّل صوت واضح؛ حاول مجدداً وتحدث قرب الميكروفون."
+            return
+        }
+        onSendVoice(result.file, result.durationSec, result.peaks, replyTo?.id)
+        replyTo = null
+    }
+
     fun toggleVoice() {
+        // Long-press: dictation into the draft (previous behaviour kept).
         voiceError = ""
         if (listening) {
             voiceInput.stop()
@@ -522,6 +571,9 @@ fun WorkshopPanel(
             QuickAction("كمبيوترات الوكلاء", Icons.Default.Computer, enabled = true) {
                 onOpenComputers()
             }
+            QuickAction("🧊 المشهد 3D الحي", Icons.Default.PlayArrow, enabled = true) {
+                onOpenScene()
+            }
         }
 
         // @tag autocomplete: a small chip strip, only while typing '@'.
@@ -626,7 +678,8 @@ fun WorkshopPanel(
                 value = draft, onValueChange = { draft = it },
                 placeholder = {
                     Text(
-                        if (listening) "أستمع… تحدث الآن"
+                        if (recording) "🔴 جارٍ تسجيل بصمتك الصوتية… اضغط الميكروفون للإرسال"
+                        else if (listening) "أستمع… تحدث الآن"
                         else if (busy) "تحدث الآن… ستصلهم رسالتك فوراً دون إيقاف عملهم"
                         else "رسالة إلى المجموعة… (@ لوكيل، «نفّذ» للتنفيذ)",
                         color = if (listening) WcAccent else WcMuted, fontSize = 13.sp
@@ -663,20 +716,39 @@ fun WorkshopPanel(
             when {
                 draft.isBlank() -> Box(
                     Modifier.size(48.dp)
-                        .background(if (listening) Color(0xFF7A1F1F) else WcAccent, CircleShape)
-                        .border(
-                            1.5.dp,
-                            if (listening) Color(0xFFFF8A8A) else WcGold,
+                        .background(
+                            if (recording || listening) Color(0xFF7A1F1F) else WcAccent,
                             CircleShape
                         )
-                        .clickable { toggleVoice() },
+                        .border(
+                            1.5.dp,
+                            if (recording || listening) Color(0xFFFF8A8A) else WcGold,
+                            CircleShape
+                        )
+                        .combinedClickable(
+                            onClick = {
+                                if (recording) stopAndSendRecording()
+                                else if (listening) voiceInput.stop()
+                                else startRecording()
+                            },
+                            onLongClick = { if (!recording) toggleVoice() }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        if (listening) Icons.Default.Stop else Icons.Default.Mic,
-                        if (listening) "إيقاف الاستماع" else "تحدث صوتياً",
-                        tint = Color.White
-                    )
+                    if (recording) {
+                        Text(
+                            com.matheus.app.ui.formatDuration(recordSec),
+                            color = Color.White, fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        Icon(
+                            if (listening) Icons.Default.Stop else Icons.Default.Mic,
+                            if (listening) "إيقاف الاستماع"
+                            else "بصمة صوتية (ضغط مطوّل للإملاء النصي)",
+                            tint = Color.White
+                        )
+                    }
                 }
                 else -> Box(
                     Modifier.size(48.dp)
@@ -885,18 +957,41 @@ private fun WorkshopMessageBubble(
                     PlanImageInBubble(path)
                     Spacer(Modifier.height(5.dp))
                 }
-                MessageText(message.text)
-                message.voiceTranscript?.let { transcript ->
-                    VoiceNotePlayer(
-                        transcript = transcript,
+                // Batch 14 item 1: a voice note is a playable audio
+                // file only — no transcript text above/inside it.
+                val isVoiceNote = message.voiceAudioPath != null ||
+                    message.voiceTranscript != null
+                if (!isVoiceNote && message.text.isNotBlank()) {
+                    MessageText(message.text)
+                }
+                if (isVoiceNote) {
+                    com.matheus.app.ui.VoiceNotePlayer(
+                        audioPath = message.voiceAudioPath,
                         durationSec = message.voiceDurationSec,
-                        agent = agent
+                        peaks = message.voicePeaks,
+                        accent = WcAccent,
+                        fallbackText = message.voiceTranscript,
+                        fallbackAgent = agent
+                    )
+                }
+                // Batch 14 item 12: delivered real result file.
+                message.filePath?.let { path ->
+                    com.matheus.app.ui.DeliverableCard(
+                        filePath = path,
+                        fileName = message.fileName,
+                        fileMime = message.fileMime,
+                        fileSizeBytes = message.fileSizeBytes,
+                        accent = WcAccent,
+                        panel = WcPanel,
+                        textColor = WcSilver,
+                        muted = WcMuted
                     )
                 }
                 message.richCard?.let { card ->
                     RichCardInBubble(
                         card, onCardAction, onOpenComputer, message.authorId,
-                        availability, allMessages
+                        availability, allMessages,
+                        resolvedAr = message.cardResolvedAr
                     )
                 }
                 if (showReactionPicker) {
@@ -1234,48 +1329,6 @@ fun AgentAvatar(agent: AgentPersona, sizeDp: Int = 40) {
 
 
 /** Voice note: real TTS playback in a per-agent pitch/rate voice. */
-@Composable
-private fun VoiceNotePlayer(
-    transcript: String,
-    durationSec: Int,
-    agent: AgentPersona?
-) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val speaker = remember(context) { com.matheus.app.ui.AgentSpeaker(context) }
-    var playing by remember { mutableStateOf(false) }
-    DisposableEffect(speaker) { onDispose { speaker.shutdown() } }
-    val pitch = when {
-        agent?.isFemale == true -> 1.25f
-        agent?.id == "gemini" -> 0.85f
-        else -> 0.95f + ((agent?.avatar?.seed ?: 0) % 5) * 0.05f
-    }
-    Surface(
-        color = WcPanel, shape = RoundedCornerShape(50),
-        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-            .border(1.dp, WcGoldSoft, RoundedCornerShape(50))
-            .clickable {
-                if (playing) { speaker.stop(); playing = false }
-                else { speaker.speak(transcript, pitch, 1.0f); playing = true }
-            }
-    ) {
-        Row(
-            Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            Text(if (playing) "⏸" else "▶", color = WcGold, fontSize = 15.sp)
-            Text(
-                "▂▅▃▇▅▂▆▃▅▇▂▅", color = WcAccent, fontSize = 12.sp,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                "🎙 ${durationSec.coerceAtLeast(1)}ث",
-                color = WcMuted, fontSize = 11.sp
-            )
-        }
-    }
-}
-
 /**
  * A real plan PNG inside the bubble: tap to open full-screen with
  * pinch zoom. Decoded from the local file the leader generated; if the
@@ -1349,9 +1402,16 @@ private fun RichCardInBubble(
     onOpenComputer: (String) -> Unit = {},
     authorId: String = "",
     availability: List<AgentAvailability> = emptyList(),
-    allMessages: List<WorkshopMessage> = emptyList()
+    allMessages: List<WorkshopMessage> = emptyList(),
+    resolvedAr: String? = null
 ) {
-    var expanded by remember(card.title, card.url) { mutableStateOf(false) }
+    // Batch 14 item 2: the 3D scene is VISIBLE by default (it was
+    // folded and practically undiscoverable — Aram never saw 3D).
+    var expanded by remember(card.title, card.url) {
+        mutableStateOf(
+            card.type == com.matheus.app.ai.workshop.RichCardType.SCENE_3D
+        )
+    }
     val icon = when (card.type) {
         com.matheus.app.ai.workshop.RichCardType.ACCOUNT_CONNECT -> "🔐"
         com.matheus.app.ai.workshop.RichCardType.BROWSER -> "🌐"
@@ -1442,7 +1502,18 @@ private fun RichCardInBubble(
                     }
                 }
             }
-            val effectiveOptions = card.options.ifEmpty {
+            // Batch 14 item 4: once Aram confirms/approves, the card
+            // itself shows the resolution in place; options disappear
+            // and no chat message is ever sent for the tap.
+            if (resolvedAr != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    resolvedAr, color = WcAccent, fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            val effectiveOptions = if (resolvedAr != null) emptyList()
+            else card.options.ifEmpty {
                 when (card.type) {
                     com.matheus.app.ai.workshop.RichCardType.PERMISSION ->
                         listOf("✅ أوافق", "❌ أرفض")
