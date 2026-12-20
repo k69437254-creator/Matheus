@@ -54,7 +54,12 @@ Fixes (`Scene3DPage.kt`, `Scene3DView.kt`):
   for scene.json is unreliable on that WebView), so the scene data is now
   also served as a whitelisted local `scene-data.js` script the fallback
   uses directly, and a native console error kicks the fallback
-  immediately via evaluateJavascript.
+  immediately via evaluateJavascript. The diagnostic assertion then
+  revealed the actual outcome: a CSP console error for favicon.ico was
+  settling the scene as failed; the page now declares a data: icon and
+  favicon console errors are ignored. The following run's emulator job
+  exceeded its 45-minute cap (build + unit tests green) and was
+  cancelled by GitHub, so this report update re-triggers CI.
 
 Honest limit: verified by local compile + unit tests + CI emulator;
 the actual WebGL render on Aram's arm64 phone still needs his live test.
