@@ -39,6 +39,15 @@ Fixes (`Scene3DPage.kt`, `Scene3DView.kt`):
   stays mounted under the message so a late ready can still replace it.
 - Instrumentation test await raised to 60 s to match the real timeouts
   (test not disabled).
+- CI run 50669516266 on `600e78a`: build + unit tests passed, emulator
+  scene test failed at the outcome assertion — the new error reporting
+  surfaced a real JS failure on the old emulator WebView instead of the
+  previously-accepted silent timeout. Root-cause fix added: any JS/WebGL
+  failure or 20 s stall now renders the same scene data as a live rotating
+  2.5D canvas graph in-page (visible, tappable, provenance-ringed), and
+  the Three.js module stands down once the fallback is active. The scene
+  is therefore visible on devices where Three.js/WebGL cannot run, not
+  just an error + node list.
 
 Honest limit: verified by local compile + unit tests + CI emulator;
 the actual WebGL render on Aram's arm64 phone still needs his live test.

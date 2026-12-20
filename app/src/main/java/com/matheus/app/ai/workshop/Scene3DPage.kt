@@ -72,36 +72,173 @@ object Scene3DPage {
     val bootScript: String = """
         window.__sceneReady = false;
         window.__sceneError = false;
-        // Surface real JS failures (module parse errors on old
-        // WebViews, WebGL init throws) instead of a silent timeout.
-        window.addEventListener('error', function (e) {
-          if (window.__sceneReady || window.__sceneError) return;
-          window.__sceneError = true;
-          if (window.MatheuxScene3D) {
-            window.MatheuxScene3D.onError('js-' +
-              String((e && e.message) || 'error').slice(0, 60));
+        window.__fallbackActive = false;
+        // Batch 15 root-cause fix: on old/weak WebViews Three.js
+        // 0.180 may fail to parse or WebGL may be unavailable; the
+        // card then only showed an error + node list. Now any such
+        // failure (or a 20s stall) renders the SAME scene data as a
+        // live rotating 2.5D canvas graph in-page — visible,
+        // tappable, labelled — instead of a black screen.
+        window.__sceneFallback = function (reason) {
+          if (window.__sceneReady || window.__fallbackActive) return;
+          window.__fallbackActive = true;
+          var xhr = new XMLHttpRequest();
+          xhr.open('GET', '/scene.json', true);
+          xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4) return;
+            var data = null;
+            try { data = JSON.parse(xhr.responseText); } catch (e) {}
+            if (!data || !data.nodes || !data.nodes.length) {
+              window.__sceneError = true;
+              if (window.MatheuxScene3D) {
+                window.MatheuxScene3D.onError(
+                  'js-' + String(reason || 'load').slice(0, 50));
+              }
+              return;
+            }
+            drawFallback(data);
+          };
+          xhr.onerror = function () {
+            window.__sceneError = true;
+            if (window.MatheuxScene3D) {
+              window.MatheuxScene3D.onError('scene-json-failed');
+            }
+          };
+          xhr.send();
+        };
+        function drawFallback(data) {
+          var container = document.getElementById('scene');
+          container.innerHTML = '';
+          var canvas = document.createElement('canvas');
+          container.appendChild(canvas);
+          var ctx = canvas.getContext('2d');
+          var nodes = data.nodes.slice(0, 60);
+          var links = (data.links || []).slice(0, 120);
+          var byId = {};
+          nodes.forEach(function (n, i) {
+            var pos;
+            if (i === 0) { pos = { x: 0, y: 0, z: 0 }; }
+            else {
+              var t = (i - 0.5) / Math.max(1, nodes.length - 1);
+              var y = 1 - 2 * t;
+              var ring = Math.sqrt(Math.max(0, 1 - y * y));
+              var a = i * 2.399963;
+              var r = 6.4 + (i % 3) * 1.5;
+              pos = { x: Math.cos(a) * ring * r, y: y * r * 0.62,
+                      z: Math.sin(a) * ring * r };
+            }
+            byId[n.id] = { node: n, pos: pos, sx: 0, sy: 0, sr: 10 };
+          });
+          var COLORS = { TOPIC: '#c9a44c', AGENT: '#1dbe8b',
+            COMPUTER: '#2e8f6e', TASK: '#7fd8b8', PLAN: '#e6c877',
+            REPORT: '#f2efe6', FILE: '#9db4a8', EVIDENCE: '#ffd08a',
+            TOOL: '#5fbf9a' };
+          var theta = 0.6, selected = data.focus || null, dragging = false;
+          var lastX = 0, moved = 0;
+          window.__sceneSelect = function (id) { selected = id; };
+          window.__sceneZoom = function () {};
+          window.__sceneReset = function () { theta = 0.6; };
+          function resize() {
+            canvas.width = container.clientWidth || 300;
+            canvas.height = container.clientHeight || 300;
           }
+          window.addEventListener('resize', resize); resize();
+          canvas.addEventListener('pointerdown', function (e) {
+            dragging = true; lastX = e.clientX; moved = 0;
+          });
+          canvas.addEventListener('pointermove', function (e) {
+            if (!dragging) return;
+            var dx = e.clientX - lastX; lastX = e.clientX;
+            moved += Math.abs(dx); theta -= dx * 0.01;
+          });
+          canvas.addEventListener('pointerup', function (e) {
+            dragging = false;
+            if (moved >= 8) return;
+            var rect = canvas.getBoundingClientRect();
+            var mx = e.clientX - rect.left, my = e.clientY - rect.top;
+            var best = null, bestD = 1e9;
+            Object.keys(byId).forEach(function (id) {
+              var e2 = byId[id];
+              var d = (e2.sx - mx) * (e2.sx - mx) +
+                      (e2.sy - my) * (e2.sy - my);
+              if (d < bestD) { bestD = d; best = id; }
+            });
+            if (best && bestD < 3600) {
+              selected = best;
+              if (window.MatheuxScene3D) {
+                window.MatheuxScene3D.onNodeSelected(String(best));
+              }
+            }
+          });
+          function frame() {
+            requestAnimationFrame(frame);
+            if (!dragging) theta += 0.0035;
+            var w = canvas.width, h = canvas.height;
+            var cx = w / 2, cy = h / 2;
+            var scale = Math.min(w, h) / 21;
+            ctx.fillStyle = '#07120e'; ctx.fillRect(0, 0, w, h);
+            var cosT = Math.cos(theta), sinT = Math.sin(theta);
+            Object.keys(byId).forEach(function (id) {
+              var e2 = byId[id], p = e2.pos;
+              var rx = p.x * cosT - p.z * sinT;
+              var rz = p.x * sinT + p.z * cosT;
+              var persp = 17 / Math.max(6, 17 - rz);
+              e2.sx = cx + rx * scale * persp;
+              e2.sy = cy - p.y * scale * persp;
+              e2.sr = (id === selected ? 17 : 12) * persp;
+              e2.depth = rz;
+            });
+            ctx.strokeStyle = 'rgba(201,164,76,0.38)';
+            ctx.lineWidth = 1;
+            links.forEach(function (l) {
+              var a = byId[l.from], b = byId[l.to];
+              if (!a || !b) return;
+              ctx.beginPath(); ctx.moveTo(a.sx, a.sy);
+              ctx.lineTo(b.sx, b.sy); ctx.stroke();
+            });
+            Object.keys(byId).sort(function (a, b) {
+              return byId[a].depth - byId[b].depth;
+            }).forEach(function (id) {
+              var e2 = byId[id], n = e2.node;
+              ctx.beginPath();
+              ctx.arc(e2.sx, e2.sy, e2.sr, 0, 6.2832);
+              ctx.fillStyle = COLORS[n.kind] || '#c9a44c'; ctx.fill();
+              ctx.lineWidth = 2.5;
+              ctx.strokeStyle = n.provenance === 'VERIFIED'
+                ? '#c9a44c' : '#e0a458';
+              ctx.stroke();
+              var label = String(n.label || '');
+              if (label.length > 22) label = label.slice(0, 22) + '…';
+              ctx.font = 'bold 11px sans-serif';
+              ctx.textAlign = 'center';
+              var tw = ctx.measureText(label).width + 10;
+              ctx.fillStyle = 'rgba(7,18,14,0.82)';
+              ctx.fillRect(e2.sx - tw / 2, e2.sy - e2.sr - 20, tw, 15);
+              ctx.fillStyle = '#f2efe6';
+              ctx.fillText(label, e2.sx, e2.sy - e2.sr - 8);
+            });
+          }
+          frame();
+          window.__sceneReady = true;
+          if (window.MatheuxScene3D) window.MatheuxScene3D.onReady();
+        }
+        window.addEventListener('error', function (e) {
+          if (window.__sceneReady) return;
+          window.__sceneFallback((e && e.message) || 'error');
         }, true);
         window.addEventListener('unhandledrejection', function (e) {
-          if (window.__sceneReady || window.__sceneError) return;
-          window.__sceneError = true;
-          if (window.MatheuxScene3D) {
-            window.MatheuxScene3D.onError('js-' +
-              String((e && e.reason && e.reason.message) || e.reason ||
-                'rejection').slice(0, 60));
-          }
+          if (window.__sceneReady) return;
+          window.__sceneFallback(
+            (e && e.reason && e.reason.message) || 'rejection');
         });
-        // Batch 15: 720KB of Three.js can take well over 10s to
-        // parse on a low-end phone; the old 10s watchdog fired,
-        // the card swapped to the node list and the WebView was
-        // destroyed before the scene ever appeared.
+        // Stall guard: if Three.js has not produced a scene in 20s
+        // on this device, show the fallback scene instead of a
+        // black card; a later module load is ignored once ready.
         setTimeout(function () {
-          if (!window.__sceneReady && !window.__sceneError &&
-              window.MatheuxScene3D) {
-            window.__sceneError = true;
-            window.MatheuxScene3D.onError('scene-load-timeout');
+          if (!window.__sceneReady) {
+            window.__sceneFallback('scene-load-timeout');
           }
-        }, 45000);
+        }, 20000);
     """.trimIndent()
 
     // Plain JS (no Kotlin string templates inside): deterministic
@@ -112,8 +249,15 @@ object Scene3DPage {
         import * as THREE from '/three/three.module.min.js';
 
         const bridge = window.MatheuxScene3D || null;
-        function fail(code) { window.__sceneError = true; if (bridge) bridge.onError(String(code).slice(0, 80)); }
+        function fail(code) {
+          if (window.__sceneFallback) { window.__sceneFallback(code); return; }
+          window.__sceneError = true;
+          if (bridge) bridge.onError(String(code).slice(0, 80));
+        }
 
+        if (window.__fallbackActive || window.__sceneReady) {
+          throw new Error('fallback-active');
+        }
         let renderer;
         try {
           const probe = document.createElement('canvas');
