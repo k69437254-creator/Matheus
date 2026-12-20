@@ -175,5 +175,8 @@ if summary:
     with open(summary, 'a') as f: f.write('## Android instrumentation classification\n\n' + '\n'.join('- ' + x for x in out[:-1]) + '\n\n' + detail + '\n')
 print('\n'.join(out))
 print('::notice title=Instrumentation classification::' + ' | '.join(out[:-1]))
+import re as _re
+for _m in _re.finditer(r'<testcase name="([^"]+)" classname="([^"]+)"[^>]*>\s*<(?:failure|error) message="([^"]*)"', text):
+    print('::error title=Failed instrumentation test::' + (_m.group(2) + '.' + _m.group(1) + ': ' + _m.group(3))[:900])
 PY
 exit "${test_status:-42}"
