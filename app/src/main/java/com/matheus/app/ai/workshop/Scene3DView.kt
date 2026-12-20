@@ -171,7 +171,8 @@ fun createScene3DWebView(
                 // settling as an error. Ready cancels the watchdog
                 // and settleError is suppressed once ready.
                 if (msg?.messageLevel() ==
-                    android.webkit.ConsoleMessage.MessageLevel.ERROR
+                    android.webkit.ConsoleMessage.MessageLevel.ERROR &&
+                    !(msg.message() ?: "").contains("favicon")
                 ) {
                     val code = "console-" +
                         (msg.message() ?: "error").take(60)
@@ -185,7 +186,7 @@ fun createScene3DWebView(
                         )
                     }
                     mainHandler.postDelayed(
-                        { settleError(code) }, 25_000
+                        { settleError(code) }, 40_000
                     )
                 }
                 return true
@@ -264,7 +265,7 @@ fun createScene3DWebView(
                             null
                         )
                     }
-                    mainHandler.postDelayed({ settleError(code) }, 25_000)
+                    mainHandler.postDelayed({ settleError(code) }, 40_000)
                 }
             }
         }
