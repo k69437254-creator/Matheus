@@ -108,6 +108,28 @@ fun createScene3DWebView(
     onError: (String) -> Unit
 ): WebView {
     val sceneJson = scene.toJson().toString().toByteArray(Charsets.UTF_8)
+    // Native watchdog: if the page itself never loads (old WebView,
+    // blocked navigation, JS engine hang), neither the JS watchdog
+    // nor onReady/onError can fire. Report a load timeout from
+    // native code so the card always falls back to the node list
+    // instead of spinning forever. Callbacks settle exactly once.
+    val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+    val mainHandler = Handler(Looper.getMainLooper())
+    lateinit var watchdog: Runnable
+    fun settleReady() {
+        if (settled.compareAndSet(false, true)) {
+            mainHandler.removeCallbacks(watchdog)
+            onReady()
+        }
+    }
+    fun settleError(code: String) {
+        if (settled.compareAndSet(false, true)) {
+            mainHandler.removeCallbacks(watchdog)
+            onError(code)
+        }
+    }
+    watchdog = Runnable { settleError("scene-load-timeout") }
+    mainHandler.postDelayed(watchdog, 12_000)
     return WebView(context).apply {
         setBackgroundColor(0xFF07120E.toInt())
         settings.javaScriptEnabled = true // local page + Three.js only
@@ -127,21 +149,25 @@ fun createScene3DWebView(
         addJavascriptInterface(
             Scene3DBridge(
                 scene.nodes.map { it.id }.toSet(),
-                onNodeSelected, onReady, onError
+                onNodeSelected, ::settleReady, ::settleError
             ),
             "MatheuxScene3D"
         )
         webViewClient = object : WebViewClient() {
+            // Only the scene page itself may load; every other
+            // navigation is refused. Returning true for the page
+            // URL too cancels the initial loadUrl on some WebView
+            // versions, so neither ready nor the JS watchdog fires.
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
-            ): Boolean = true // no navigation ever leaves the scene
+            ): Boolean = request?.url?.toString() != Scene3DPage.PAGE_URL
 
             @Deprecated("Deprecated in Java")
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 url: String?
-            ): Boolean = true
+            ): Boolean = url != Scene3DPage.PAGE_URL
 
             override fun shouldInterceptRequest(
                 view: WebView?,
@@ -188,7 +214,7 @@ fun createScene3DWebView(
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
-                    onError("load-${error?.errorCode ?: 0}")
+                    settleError("load-${error?.errorCode ?: 0}")
                 }
             }
         }
