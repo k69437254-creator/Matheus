@@ -164,12 +164,19 @@ fun createScene3DWebView(
                 msg: android.webkit.ConsoleMessage?
             ): Boolean {
                 // Real diagnosis on the card instead of a bare
-                // timeout when the page itself reports a failure.
+                // timeout — but a console error (e.g. Three.js
+                // module parse failure on an old WebView) is exactly
+                // what triggers the in-page 2.5D fallback scene, so
+                // give it a grace period to become ready before
+                // settling as an error. Ready cancels the watchdog
+                // and settleError is suppressed once ready.
                 if (msg?.messageLevel() ==
                     android.webkit.ConsoleMessage.MessageLevel.ERROR
                 ) {
-                    settleError(
-                        "console-" + (msg.message() ?: "error").take(60)
+                    val code = "console-" +
+                        (msg.message() ?: "error").take(60)
+                    mainHandler.postDelayed(
+                        { settleError(code) }, 25_000
                     )
                 }
                 return true

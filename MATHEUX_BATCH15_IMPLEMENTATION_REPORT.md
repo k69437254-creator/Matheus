@@ -47,7 +47,9 @@ Fixes (`Scene3DPage.kt`, `Scene3DView.kt`):
   2.5D canvas graph in-page (visible, tappable, provenance-ringed), and
   the Three.js module stands down once the fallback is active. The scene
   is therefore visible on devices where Three.js/WebGL cannot run, not
-  just an error + node list.
+  just an error + node list. The next CI run showed the native console-
+  error handler settled as an error before the fallback could become
+  ready; console errors now get a 25 s grace period for the fallback.
 
 Honest limit: verified by local compile + unit tests + CI emulator;
 the actual WebGL render on Aram's arm64 phone still needs his live test.
