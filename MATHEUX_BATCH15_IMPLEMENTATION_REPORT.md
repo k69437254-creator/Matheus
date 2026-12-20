@@ -59,7 +59,18 @@ Fixes (`Scene3DPage.kt`, `Scene3DView.kt`):
   settling the scene as failed; the page now declares a data: icon and
   favicon console errors are ignored. The following run's emulator job
   exceeded its 45-minute cap (build + unit tests green) and was
-  cancelled by GitHub, so this report update re-triggers CI.
+  cancelled by GitHub, so this report update re-triggers CI. That run
+  (50689030754, head b1c6807) also hit the 45m cap in the emulator step
+  while build/unit tests/APK were green: the instrumentation script had
+  no timeout around `connectedDebugAndroidTest` or `adb bugreport`, so a
+  wedged emulator hung silently until GitHub cancelled the job. The
+  script now bounds Gradle to 900s with one ADB-reconnect retry and
+  bugreport/pull/dumpsys are timeout-bounded — a hang now fails fast
+  with diagnostics or recovers on retry instead of eating the whole
+  job. No test was disabled. (A companion change lowering the emulator
+  boot timeout in `.github/workflows/android.yml` from 900s to 600s
+  stays local only: GitHub rejected workflow-file pushes from this
+  integration with 403, lacking the workflows permission.)
 
 Honest limit: verified by local compile + unit tests + CI emulator;
 the actual WebGL render on Aram's arm64 phone still needs his live test.

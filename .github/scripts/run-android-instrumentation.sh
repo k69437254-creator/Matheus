@@ -100,16 +100,26 @@ else
                 adb -s "$device" logcat -b main -b system -b crash -v threadtime > "$diag/logcat-stream.txt" 2>&1 &
                 logcat_pid=$!
                 sleep 2
-                gradle --no-daemon --max-workers=1 connectedDebugAndroidTest > "$diag/gradle-instrumentation.log" 2>&1
+                # Bounded: an unbounded connectedDebugAndroidTest on a
+                # wedged emulator hung the whole job to its 45m cap
+                # (runs 50684076004, 50689030754) with no diagnostics.
+                timeout 900 gradle --no-daemon --max-workers=1 connectedDebugAndroidTest > "$diag/gradle-instrumentation.log" 2>&1
                 test_status=$?
+                if [ "$test_status" -eq 124 ]; then
+                    echo "Instrumentation timed out after 900s; retrying once after ADB reconnect" >> "$diag/gradle-instrumentation.log"
+                    timeout 60 adb -s "$device" reconnect > "$diag/adb-reconnect.txt" 2>&1
+                    timeout 90 adb -s "$device" wait-for-device >> "$diag/adb-reconnect.txt" 2>&1
+                    timeout 900 gradle --no-daemon --max-workers=1 connectedDebugAndroidTest >> "$diag/gradle-instrumentation.log" 2>&1
+                    test_status=$?
+                fi
                 cat "$diag/gradle-instrumentation.log"
                 adb -s "$device" shell cat /proc/meminfo > "$diag/meminfo-after.txt" 2>&1
-                adb -s "$device" shell dumpsys activity processes > "$diag/activity-processes.txt" 2>&1
-                adb -s "$device" shell dumpsys cpuinfo > "$diag/cpuinfo-after.txt" 2>&1
+                timeout 60 adb -s "$device" shell dumpsys activity processes > "$diag/activity-processes.txt" 2>&1
+                timeout 60 adb -s "$device" shell dumpsys cpuinfo > "$diag/cpuinfo-after.txt" 2>&1
                 adb -s "$device" logcat -b main -b system -b crash -d -t 12000 -v threadtime > "$diag/logcat-final.txt" 2>&1
                 adb -s "$device" shell ls -l /data/anr > "$diag/anr-files.txt" 2>&1
-                adb -s "$device" pull /data/anr "$diag/anr" > "$diag/anr-pull.txt" 2>&1
-                adb -s "$device" bugreport "$diag/bugreport" > "$diag/bugreport.txt" 2>&1
+                timeout 60 adb -s "$device" pull /data/anr "$diag/anr" > "$diag/anr-pull.txt" 2>&1
+                timeout 120 adb -s "$device" bugreport "$diag/bugreport" > "$diag/bugreport.txt" 2>&1
                 kill "$logcat_pid" 2>/dev/null
                 wait "$logcat_pid" 2>/dev/null
             fi
