@@ -50,6 +50,11 @@ Fixes (`Scene3DPage.kt`, `Scene3DView.kt`):
   just an error + node list. The next CI run showed the native console-
   error handler settled as an error before the fallback could become
   ready; console errors now get a 25 s grace period for the fallback.
+  A further run showed the fallback still did not become ready (its XHR
+  for scene.json is unreliable on that WebView), so the scene data is now
+  also served as a whitelisted local `scene-data.js` script the fallback
+  uses directly, and a native console error kicks the fallback
+  immediately via evaluateJavascript.
 
 Honest limit: verified by local compile + unit tests + CI emulator;
 the actual WebGL render on Aram's arm64 phone still needs his live test.

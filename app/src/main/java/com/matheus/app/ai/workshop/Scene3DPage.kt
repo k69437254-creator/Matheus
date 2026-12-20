@@ -16,13 +16,14 @@ object Scene3DPage {
     const val PAGE_URL = "$ORIGIN/scene3d.html"
 
     /** Whitelisted routes; anything else is refused by the WebView. */
-    enum class Route { PAGE, BOOT, SCRIPT, SCENE_JSON, THREE_MODULE, THREE_CORE }
+    enum class Route { PAGE, BOOT, SCRIPT, SCENE_JSON, SCENE_DATA, THREE_MODULE, THREE_CORE }
 
     fun routeFor(url: String): Route? = when (url) {
         PAGE_URL -> Route.PAGE
         "$ORIGIN/scene3d-boot.js" -> Route.BOOT
         "$ORIGIN/scene3d.js" -> Route.SCRIPT
         "$ORIGIN/scene.json" -> Route.SCENE_JSON
+        "$ORIGIN/scene-data.js" -> Route.SCENE_DATA
         "$ORIGIN/three/three.module.min.js" -> Route.THREE_MODULE
         "$ORIGIN/three/three.core.min.js" -> Route.THREE_CORE
         else -> null
@@ -36,7 +37,7 @@ object Scene3DPage {
 
     fun mimeType(route: Route): String = when (route) {
         Route.PAGE -> "text/html"
-        Route.BOOT, Route.SCRIPT, Route.THREE_MODULE, Route.THREE_CORE ->
+        Route.BOOT, Route.SCRIPT, Route.SCENE_DATA, Route.THREE_MODULE, Route.THREE_CORE ->
             "text/javascript"
         Route.SCENE_JSON -> "application/json"
     }
@@ -59,6 +60,7 @@ object Scene3DPage {
         <body>
         <div id="scene"></div>
         <div id="hint">اسحب للتدوير • قرّب بإصبعين أو عجلة الفأرة • اضغط عقدة لعرض معلوماتها</div>
+        <script src="/scene-data.js"></script>
         <script src="/scene3d-boot.js"></script>
         <script type="module" src="/scene3d.js"></script>
         </body>
@@ -82,6 +84,11 @@ object Scene3DPage {
         window.__sceneFallback = function (reason) {
           if (window.__sceneReady || window.__fallbackActive) return;
           window.__fallbackActive = true;
+          if (window.__sceneData && window.__sceneData.nodes &&
+              window.__sceneData.nodes.length) {
+            drawFallback(window.__sceneData);
+            return;
+          }
           var xhr = new XMLHttpRequest();
           xhr.open('GET', '/scene.json', true);
           xhr.onreadystatechange = function () {

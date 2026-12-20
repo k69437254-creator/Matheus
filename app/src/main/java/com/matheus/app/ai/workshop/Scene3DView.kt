@@ -175,6 +175,15 @@ fun createScene3DWebView(
                 ) {
                     val code = "console-" +
                         (msg.message() ?: "error").take(60)
+                    // Kick the in-page fallback now (module parse
+                    // errors may not fire window.onerror).
+                    mainHandler.post {
+                        evaluateJavascript(
+                            "window.__sceneFallback && " +
+                                "window.__sceneFallback('console')",
+                            null
+                        )
+                    }
                     mainHandler.postDelayed(
                         { settleError(code) }, 25_000
                     )
@@ -216,6 +225,10 @@ fun createScene3DWebView(
                     Scene3DPage.Route.SCRIPT ->
                         Scene3DPage.script.toByteArray(Charsets.UTF_8)
                     Scene3DPage.Route.SCENE_JSON -> sceneJson
+                    Scene3DPage.Route.SCENE_DATA ->
+                        ("window.__sceneData=" +
+                            scene.toJson().toString() + ";")
+                            .toByteArray(Charsets.UTF_8)
                     Scene3DPage.Route.THREE_MODULE,
                     Scene3DPage.Route.THREE_CORE ->
                         runCatching {
