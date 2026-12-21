@@ -135,6 +135,9 @@ else
                             echo "=== $test_class retry status=$class_status ===" >> "$diag/gradle-instrumentation.log"
                         fi
                     fi
+                    # Clean slate between classes: a wedged
+                    # WebView activity must not poison the next.
+                    timeout 30 adb -s "$device" shell am force-stop com.matheus.app >> "$diag/adb-reconnect.txt" 2>&1
                     if [ "$class_status" -ne 0 ]; then test_status=$class_status; fi
                 done
                 cat "$diag/gradle-instrumentation.log"

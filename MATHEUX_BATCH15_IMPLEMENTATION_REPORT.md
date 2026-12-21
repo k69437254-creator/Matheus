@@ -124,6 +124,16 @@ resolved to different process com.matheus.app.test"). The
 activity and its manifest entry moved to the debug source set
 (app process, debug builds only, never release).
 
+Run 50711948195 (head c421ee3): build green; emulator failed
+in 18 m — every scene assertion passed and only the bounded
+activity close failed ("scene host activity did not close"):
+ActivityScenario.close() never returns for a WebView host on
+this emulator, which was the original class hang. Cleanup now
+finishes the activity explicitly, gives close a bounded 30 s,
+logs and continues if it still wedges (cleanup is not a scene
+assertion), and the CI script force-stops the app between
+classes so a wedged activity cannot poison the next class.
+
 Honest limit: verified by local compile + unit tests + CI emulator;
 the actual WebGL render on Aram's arm64 phone still needs his live test.
 
