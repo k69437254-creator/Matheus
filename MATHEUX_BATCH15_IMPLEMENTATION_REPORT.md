@@ -100,6 +100,22 @@ so a wedge is attributed to its class in the log), force-stops
 after a class timeout, and retries that class once only if the
 device is healthy and under 900 s of the test budget is used.
 
+Run 50705826087 (head ae07c64, per-class script): build green;
+emulator failed in 32 m with attribution — ApiKeyVault and
+LocalGadget classes passed, Scene3D class timed out at 360 s and
+again on retry ("Tests 1/2 completed (0 failed)": the hash test
+passed, `sceneLoadsSelectsNodeAndBlocksExternalNavigation`
+hung). Every latch in that test is bounded except
+`ActivityScenario.launch(MainActivity)` / `scenario.close()`:
+launching the full app (Compose workshop, name dialog, services)
+on the 2-core TCG emulator is the wedge. The test now hosts the
+scene WebView in a minimal `SceneTestActivity` declared in the
+androidTest manifest (a real window, which is all the scene
+needs for JS timers/rAF) and bounds activity close at 30 s so a
+wedge fails fast with a clear message instead of hanging the
+class. No test was disabled or weakened: same scene, same
+ready/error, selection and navigation assertions.
+
 Honest limit: verified by local compile + unit tests + CI emulator;
 the actual WebGL render on Aram's arm64 phone still needs his live test.
 

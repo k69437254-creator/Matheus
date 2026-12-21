@@ -63,7 +63,10 @@ class Scene3DWebViewInstrumentationTest {
         lateinit var webView: android.webkit.WebView
         // Attach to a real window: an unattached WebView may never run
         // its JS timers/rAF on an emulator, so "ready" would not fire.
-        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        // Minimal host activity, not MainActivity: the full app
+        // (Compose workshop + services) wedged this test on the
+        // TCG CI emulator; the scene only needs a real window.
+        val scenario = ActivityScenario.launch(SceneTestActivity::class.java)
         scenario.onActivity { activity ->
             webView = createScene3DWebView(
                 context, scene,
@@ -131,6 +134,16 @@ class Scene3DWebViewInstrumentationTest {
             }
             assertTrue(destroyed.await(10, TimeUnit.SECONDS))
         }
-        scenario.close()
+        // Bounded close: a wedged activity must fail this test
+        // fast with a clear message, not hang the whole class.
+        val closed = CountDownLatch(1)
+        Thread {
+            try { scenario.close() } catch (_: Throwable) {}
+            closed.countDown()
+        }.start()
+        assertTrue(
+            "scene host activity did not close",
+            closed.await(30, TimeUnit.SECONDS)
+        )
     }
 }
