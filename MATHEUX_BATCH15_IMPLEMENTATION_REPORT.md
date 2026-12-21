@@ -116,6 +116,14 @@ wedge fails fast with a clear message instead of hanging the
 class. No test was disabled or weakened: same scene, same
 ready/error, selection and navigation assertions.
 
+Run 50709509103 (head 629c30f): build green; emulator failed
+fast (20 m) — the minimal activity was declared in the
+androidTest manifest, so it resolved to the test process and
+ActivityScenario refused it ("Intent in process com.matheus.app
+resolved to different process com.matheus.app.test"). The
+activity and its manifest entry moved to the debug source set
+(app process, debug builds only, never release).
+
 Honest limit: verified by local compile + unit tests + CI emulator;
 the actual WebGL render on Aram's arm64 phone still needs his live test.
 
