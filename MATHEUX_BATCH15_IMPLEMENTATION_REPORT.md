@@ -89,6 +89,17 @@ CI script timeout-bounds every adb install/shell/logcat call and,
 after a timeout, force-stops the app/test processes and retries
 only if the device still answers as healthy API 30.
 
+Run 50700683288 (head b8753c9, throttling above): build green;
+emulator job again cancelled at the 45 m cap with no
+classification annotation — 900 s + a healthy-device retry at
+900 s simply exceeds the job budget once boot/preflight are
+counted, and several preflight adb calls were still unbounded.
+The script now bounds every adb call, runs each instrumentation
+class separately at 360 s (ApiKeyVault, LocalGadget, Scene3D —
+so a wedge is attributed to its class in the log), force-stops
+after a class timeout, and retries that class once only if the
+device is healthy and under 900 s of the test budget is used.
+
 Honest limit: verified by local compile + unit tests + CI emulator;
 the actual WebGL render on Aram's arm64 phone still needs his live test.
 

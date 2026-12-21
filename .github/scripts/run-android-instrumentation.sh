@@ -3,27 +3,27 @@ set +e
 
 diag=app/build/outputs/androidTest-results/diagnostics
 mkdir -p "$diag"
-adb devices -l > "$diag/adb-devices-before.txt" 2>&1
+timeout 15 adb devices -l > "$diag/adb-devices-before.txt" 2>&1
 
 device=""
 sdk=""
 preflight_reason=""
 stable_checks=0
 for attempt in $(seq 1 180); do
-    candidate=$(adb devices | awk '$2 == "device" {print $1; exit}')
+    candidate=$(timeout 15 adb devices | awk '$2 == "device" {print $1; exit}')
     if [ -z "$candidate" ]; then
         preflight_reason="no adb device"
         stable_checks=0
         sleep 2
         continue
     fi
-    candidate_sdk=$(adb -s "$candidate" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' | tr -d '\n')
-    boot_completed=$(adb -s "$candidate" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' | tr -d '\n')
-    package_manager=$(adb -s "$candidate" shell cmd package list packages 2>/dev/null)
+    candidate_sdk=$(timeout 15 adb -s "$candidate" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' | tr -d '\n')
+    boot_completed=$(timeout 15 adb -s "$candidate" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' | tr -d '\n')
+    package_manager=$(timeout 30 adb -s "$candidate" shell cmd package list packages 2>/dev/null)
     package_manager_status=$?
-    android_package=$(adb -s "$candidate" shell pm path android 2>/dev/null)
+    android_package=$(timeout 15 adb -s "$candidate" shell pm path android 2>/dev/null)
     android_package_status=$?
-    device_state=$(adb -s "$candidate" get-state 2>/dev/null | tr -d '\r' | tr -d '\n')
+    device_state=$(timeout 15 adb -s "$candidate" get-state 2>/dev/null | tr -d '\r' | tr -d '\n')
     if [ "$candidate_sdk" = "30" ] && [ "$boot_completed" = "1" ] && \
        [ "$package_manager_status" -eq 0 ] && [ -n "$package_manager" ] && \
        [ "$android_package_status" -eq 0 ] && [ -n "$android_package" ] && \
@@ -75,10 +75,10 @@ else
             adb start-server
         } > "$diag/adb-server-refresh.txt" 2>&1
         timeout 90 adb -s "$device" wait-for-device > "$diag/adb-wait-for-device.txt" 2>&1
-        refreshed_sdk=$(adb -s "$device" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' | tr -d '\n')
-        refreshed_boot=$(adb -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' | tr -d '\n')
-        refreshed_state=$(adb -s "$device" get-state 2>/dev/null | tr -d '\r' | tr -d '\n')
-        refreshed_android=$(adb -s "$device" shell pm path android 2>/dev/null)
+        refreshed_sdk=$(timeout 30 adb -s "$device" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' | tr -d '\n')
+        refreshed_boot=$(timeout 30 adb -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' | tr -d '\n')
+        refreshed_state=$(timeout 30 adb -s "$device" get-state 2>/dev/null | tr -d '\r' | tr -d '\n')
+        refreshed_android=$(timeout 30 adb -s "$device" shell pm path android 2>/dev/null)
         if [ "$refreshed_sdk" != "30" ] || [ "$refreshed_boot" != "1" ] || [ "$refreshed_state" != "device" ] || [ -z "$refreshed_android" ]; then
             printf 'sdk=%s\nboot_completed=%s\nstate=%s\nandroid_package=%s\n' "$refreshed_sdk" "$refreshed_boot" "$refreshed_state" "$refreshed_android" > "$diag/adb-refresh-failure.txt"
             echo "ADB transport did not recover after server refresh; instrumentation was not started."
@@ -100,32 +100,43 @@ else
                 adb -s "$device" logcat -b main -b system -b crash -v threadtime > "$diag/logcat-stream.txt" 2>&1 &
                 logcat_pid=$!
                 sleep 2
-                # Bounded: an unbounded connectedDebugAndroidTest on a
-                # wedged emulator hung the whole job to its 45m cap
-                # (runs 50684076004, 50689030754) with no diagnostics.
-                timeout 900 gradle --no-daemon --max-workers=1 connectedDebugAndroidTest > "$diag/gradle-instrumentation.log" 2>&1
-                test_status=$?
-                if [ "$test_status" -eq 124 ]; then
-                    echo "Instrumentation timed out after 900s" >> "$diag/gradle-instrumentation.log"
-                    # A wedged test process can pin the emulator;
-                    # force-stop it, then retry only if the device
-                    # still answers as a healthy API 30 device
-                    # (run 50697084304 retried blindly into
-                    # "No compatible devices connected").
-                    timeout 30 adb -s "$device" shell am force-stop com.matheus.app >> "$diag/adb-reconnect.txt" 2>&1
-                    timeout 30 adb -s "$device" shell am force-stop com.matheus.app.test >> "$diag/adb-reconnect.txt" 2>&1
-                    timeout 60 adb -s "$device" reconnect >> "$diag/adb-reconnect.txt" 2>&1
-                    timeout 90 adb -s "$device" wait-for-device >> "$diag/adb-reconnect.txt" 2>&1
-                    retry_sdk=$(timeout 30 adb -s "$device" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' | tr -d '\n')
-                    retry_boot=$(timeout 30 adb -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' | tr -d '\n')
-                    echo "retry health: sdk=$retry_sdk boot_completed=$retry_boot" >> "$diag/adb-reconnect.txt"
-                    if [ "$retry_sdk" = "30" ] && [ "$retry_boot" = "1" ]; then
-                        timeout 900 gradle --no-daemon --max-workers=1 connectedDebugAndroidTest >> "$diag/gradle-instrumentation.log" 2>&1
-                        test_status=$?
-                    else
-                        echo "Emulator unhealthy after timeout; not retrying" >> "$diag/gradle-instrumentation.log"
+                # Per-class bounded runs: a single unbounded
+                # connectedDebugAndroidTest wedged the whole job to
+                # its 45m cap (runs 50684076004, 50689030754), and
+                # even 900s + retry exceeded the cap (50700683288).
+                # Each class gets 360s; a timed-out class is
+                # force-stopped and retried once only if the device
+                # is still healthy and the script budget allows.
+                script_start=$(date +%s)
+                test_status=0
+                for test_class in \
+                    com.matheus.app.ApiKeyVaultInstrumentationTest \
+                    com.matheus.app.LocalGadgetInstrumentationTest \
+                    com.matheus.app.Scene3DWebViewInstrumentationTest; do
+                    echo "=== $test_class $(date +%H:%M:%S) ===" >> "$diag/gradle-instrumentation.log"
+                    timeout 360 gradle --no-daemon --max-workers=1 connectedDebugAndroidTest \
+                        -Pandroid.testInstrumentationRunnerArguments.class="$test_class" \
+                        >> "$diag/gradle-instrumentation.log" 2>&1
+                    class_status=$?
+                    echo "=== $test_class status=$class_status ===" >> "$diag/gradle-instrumentation.log"
+                    if [ "$class_status" -eq 124 ]; then
+                        timeout 30 adb -s "$device" shell am force-stop com.matheus.app >> "$diag/adb-reconnect.txt" 2>&1
+                        timeout 30 adb -s "$device" shell am force-stop com.matheus.app.test >> "$diag/adb-reconnect.txt" 2>&1
+                        retry_sdk=$(timeout 30 adb -s "$device" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' | tr -d '\n')
+                        retry_boot=$(timeout 30 adb -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' | tr -d '\n')
+                        elapsed=$(( $(date +%s) - script_start ))
+                        echo "retry health $test_class: sdk=$retry_sdk boot=$retry_boot elapsed=${elapsed}s" >> "$diag/adb-reconnect.txt"
+                        if [ "$retry_sdk" = "30" ] && [ "$retry_boot" = "1" ] && [ "$elapsed" -lt 900 ]; then
+                            echo "=== $test_class retry ===" >> "$diag/gradle-instrumentation.log"
+                            timeout 360 gradle --no-daemon --max-workers=1 connectedDebugAndroidTest \
+                                -Pandroid.testInstrumentationRunnerArguments.class="$test_class" \
+                                >> "$diag/gradle-instrumentation.log" 2>&1
+                            class_status=$?
+                            echo "=== $test_class retry status=$class_status ===" >> "$diag/gradle-instrumentation.log"
+                        fi
                     fi
-                fi
+                    if [ "$class_status" -ne 0 ]; then test_status=$class_status; fi
+                done
                 cat "$diag/gradle-instrumentation.log"
                 timeout 30 timeout 30 adb -s "$device" shell cat /proc/meminfo > "$diag/meminfo-after.txt" 2>&1
                 timeout 60 adb -s "$device" shell dumpsys activity processes > "$diag/activity-processes.txt" 2>&1
@@ -135,7 +146,8 @@ else
                 timeout 60 adb -s "$device" pull /data/anr "$diag/anr" > "$diag/anr-pull.txt" 2>&1
                 timeout 120 adb -s "$device" bugreport "$diag/bugreport" > "$diag/bugreport.txt" 2>&1
                 kill "$logcat_pid" 2>/dev/null
-                wait "$logcat_pid" 2>/dev/null
+                for _ in 1 2 3 4 5; do kill -0 "$logcat_pid" 2>/dev/null || break; sleep 1; done
+                kill -9 "$logcat_pid" 2>/dev/null
             fi
         fi
     fi
