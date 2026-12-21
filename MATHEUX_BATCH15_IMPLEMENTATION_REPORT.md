@@ -134,6 +134,12 @@ logs and continues if it still wedges (cleanup is not a scene
 assertion), and the CI script force-stops the app between
 classes so a wedged activity cannot poison the next class.
 
+Final CI result: run 50714220600 on head e32b132 —
+`build` success and `emulator-instrumentation` success (2/2),
+https://github.com/k69437254-creator/Matheus/actions/runs/50714220600
+(PR #3, branch feature/frida-termux-bridge-20261216, not merged
+to main). This report update is pushed on top of that head.
+
 Honest limit: verified by local compile + unit tests + CI emulator;
 the actual WebGL render on Aram's arm64 phone still needs his live test.
 
