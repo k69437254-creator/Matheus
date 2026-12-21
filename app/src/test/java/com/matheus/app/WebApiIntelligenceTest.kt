@@ -32,8 +32,10 @@ const api_key = "local-test-secret-12345";
         assertTrue(report.candidates.any { it.provider == "Google" && it.classification == SecretClass.PUBLIC_CLIENT_KEY_CANDIDATE })
         assertTrue(report.candidates.any { it.provider == "Stripe" && it.classification == SecretClass.PRIVATE_CREDENTIAL_CANDIDATE })
         assertTrue(report.candidates.any { it.provider == "Generic" })
-        // Raw candidates are visible locally, while persistent evidence remains redacted.
-        assertTrue(report.evidence.all { !it.value.contains(google) && !it.value.contains(stripe) && !it.value.contains("local-test-secret-12345") })
+        // Raw candidates and persistent local evidence retain the original values.
+        assertTrue(report.evidence.any { it.value.contains(google) })
+        assertTrue(report.evidence.any { it.value.contains(stripe) })
+        assertTrue(report.evidence.any { it.value.contains("local-test-secret-12345") })
         assertEquals(google, report.candidates.single { it.provider == "Google" }.rawValue)
         assertEquals(stripe, report.candidates.single { it.provider == "Stripe" }.rawValue)
         assertEquals("local-test-secret-12345", report.candidates.single { it.provider == "Generic" }.rawValue)

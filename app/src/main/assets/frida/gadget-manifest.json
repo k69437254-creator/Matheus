@@ -1,0 +1,25 @@
+{
+  "version": "17.32.1",
+  "source": "https://github.com/frida/frida/releases/tag/17.32.1",
+  "license": "wxWindows Library Licence 3.1 with Frida exception; see FRIDA-COPYING",
+  "gadgetSha256": {
+    "arm64-v8a": "37d92d00036db71a97ad5998e3ede9219b45d762ef13c8e9524ff090a5a62f8e",
+    "armeabi-v7a": "16e2deb7eb76e490d48915ec8ae62f7b376be4edac7ee2699b3f24894f9fb149",
+    "x86": "8cffdef8d416c3cd39b8de3255d8ae110982b45a8f0122357cf09b5e8ef8bd8b",
+    "x86_64": "25c6c528e71ac2687febdb156794e76a701be600ac38c8ebbd73a6b5c5f786c1"
+  },
+  "gadgetArchiveSha256": {
+    "arm64-v8a": "327033d01013bf362609c8a0b23b7dbf08b65517968fdf2693919dc2a9d1499f",
+    "armeabi-v7a": "df0e1ec30e05293ceb3a45d9bd54c46db886868a724339db784bb84c434ccc6f",
+    "x86": "7e35a32299306f13a26992cc2de25e18280f469c12ef97351f9b1a09fd125fef",
+    "x86_64": "0bea9de830290729ff96e38e715c0ced37de4d7fa0e8bf1793d505861c53fa58"
+  },
+  "javaBridge": {
+    "name": "frida-java-bridge",
+    "version": "7.1.0",
+    "license": "LGPL-2.0 WITH WxWindows-exception-3.1",
+    "bundledWith": "frida-compile -S -c -B iife",
+    "file": "libfrida-java-bridge.script.so",
+    "sha256": "0a0896d32ec828fa2f1774c8cde60d7149167006bc293570a801b72101ff0379"
+  }
+}

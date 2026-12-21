@@ -20,6 +20,7 @@ val releaseSigningConfigured = listOf(
 android {
     namespace = "com.matheus.app"
     compileSdk = 35
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.matheus.app"
@@ -27,6 +28,21 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        externalNativeBuild {
+            cmake { cppFlags += listOf("-std=c++17") }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    packaging {
+        jniLibs { useLegacyPackaging = true }
     }
 
     signingConfigs {
@@ -66,7 +82,34 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+    // Google-maintained smali/baksmali (BSD-3-Clause): real DEX parsing and disassembly.
+    implementation("com.android.tools.smali:smali-baksmali:3.0.10")
+    implementation("org.tukaani:xz:1.9")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // Real SSH client for the optional per-agent remote computer (mwiede JSch fork, BSD).
+    implementation("com.github.mwiede:jsch:0.2.21")
+    // On-device OCR for screenshots sent to Matheux (no cloud upload).
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
+
+// The pinned official Frida Gadget binaries are fetched (SHA-256 verified
+// against gadget-manifest.json) before any build/test, so the repository
+// itself only carries text: config, java-bridge script and this fetcher.
+val fetchFridaGadget = tasks.register<Exec>("fetchFridaGadget") {
+    workingDir = rootProject.projectDir
+    commandLine("python3", "tools/fetch_frida_gadget.py")
+    inputs.file(rootProject.file("app/src/main/assets/frida/gadget-manifest.json"))
+    inputs.file(rootProject.file("tools/fetch_frida_gadget.py"))
+    outputs.files(
+        listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64").map {
+            file("src/main/jniLibs/$it/libfrida-gadget.so")
+        }
+    )
+}
+tasks.named("preBuild") { dependsOn(fetchFridaGadget) }

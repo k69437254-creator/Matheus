@@ -1,5 +1,7 @@
 package com.matheus.app.secrets
 
+import com.matheus.app.io.StreamCompat
+
 import com.matheus.app.core.*
 import java.io.File
 import java.security.MessageDigest
@@ -22,18 +24,29 @@ data class SecretScanOptions(
     val maxTotalBytes: Long = 512L * 1024 * 1024, val maxCandidates: Int = 5_000
 )
 
-/** Local source triage only. Raw candidates are returned for local review; evidence retains only redacted metadata and fingerprints. */
-class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions()) {
+/** Local source triage only. Raw candidates and their original values remain available for local review/export. */
+class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions()) : AnalysisEngine<File, SecretScanReport> {
+    override val id = EngineId.SECRETS
     init {
         require(options.maxArchiveEntries > 0 && options.maxEntryBytes > 0)
         require(options.maxTotalBytes > 0 && options.maxCandidates > 0)
     }
 
-    fun analyze(input: File): Result<SecretScanReport> = runCatching {
+    override fun analyze(input: File): Result<SecretScanReport> = runCatching {
         require(input.isFile && input.canRead()) { "المصدر غير موجود أو غير قابل للقراءة" }
         val state = State(input.name)
         if (isZip(input)) scanArchive(input, state) else scanFile(input, state)
         SecretScanReport(state.name, state.files, state.bytes, state.candidates.toList(),
+            state.evidence.toList(), state.findings.toList(), state.warnings.distinct(), state.truncated)
+    }
+
+    /** Scan already-extracted text (DEX strings, web pages, decoded payloads) through the same detectors. */
+    fun scanText(source: String, text: String): SecretScanReport {
+        val state = State(source)
+        val bounded = if (text.length > options.maxEntryBytes) text.substring(0, options.maxEntryBytes) else text
+        if (bounded.length < text.length) { state.truncated = true; state.warnings += "اقتُطع النص عند حد الفحص." }
+        scanText(source, bounded.toByteArray(Charsets.UTF_8), state)
+        return SecretScanReport(source, state.files, bounded.length.toLong(), state.candidates.toList(),
             state.evidence.toList(), state.findings.toList(), state.warnings.distinct(), state.truncated)
     }
 
@@ -53,7 +66,7 @@ class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions
                 if (!isScannable(entry.name)) continue
                 val remaining = (options.maxTotalBytes - state.bytes).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 val limit = minOf(options.maxEntryBytes, remaining)
-                val bytes = zip.getInputStream(entry).use { it.readNBytes(limit + 1) }
+                val bytes = zip.getInputStream(entry).use { StreamCompat.readUpTo(it, limit + 1) }
                 val truncated = bytes.size > limit || (entry.size > limit && entry.size >= 0)
                 val content = if (bytes.size > limit) bytes.copyOf(limit) else bytes
                 state.bytes += content.size
@@ -68,7 +81,7 @@ class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions
 
     private fun scanFile(file: File, state: State) {
         val limit = minOf(options.maxEntryBytes.toLong(), options.maxTotalBytes).toInt()
-        val bytes = file.inputStream().use { it.readNBytes(limit + 1) }
+        val bytes = file.inputStream().use { StreamCompat.readUpTo(it, limit + 1) }
         val content = if (bytes.size > limit) bytes.copyOf(limit) else bytes
         state.bytes += content.size
         if (bytes.size > limit) {
@@ -93,7 +106,6 @@ class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions
                 val raw = match.groups[1]?.value ?: match.value
                 if (raw.length < detector.minimumLength) continue
                 val fingerprint = sha256(raw).take(20)
-                if (!state.seen.add("${detector.provider}|${fingerprint}")) continue
                 val line = 1 + text.take(match.range.first).count { it == '\n' }
                 val contextPreview = sourceLineContext(text, match.range.first)
                 val candidate = SecretCandidate(detector.provider, detector.label, detector.classification,
@@ -102,16 +114,18 @@ class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions
                 val evidence = Evidence(
                     engine = EngineId.SECRETS, kind = EvidenceKind.SECRET_CANDIDATE,
                     source = source,
-                    value = "candidate=${candidate.label};fingerprint=${candidate.fingerprint};value=[REDACTED]",
+                    // Keep the full original string unredacted. Reuse the same String reference as the UI candidate.
+                    value = candidate.rawValue,
                     confidence = detector.confidence,
-                    details = mapOf("provider" to candidate.provider, "classification" to candidate.classification.name,
-                        "line" to candidate.line.toString(), "rawValueStored" to "false")
+                    details = mapOf("provider" to candidate.provider, "label" to candidate.label,
+                        "classification" to candidate.classification.name, "line" to candidate.line.toString(),
+                        "fingerprint" to candidate.fingerprint, "rawValueStored" to "true", "storage" to "plain-local")
                 )
                 state.evidence += evidence
                 state.findings += Finding(
                     engine = EngineId.SECRETS, ruleId = "SECRET_CANDIDATE_${detector.id}",
                     title = "مرشح سر مكشوف: ${candidate.label}",
-                    description = "عُثر على نمط يشبه بيانات اعتماد في مصدر محلي اختاره المستخدم. لم تُفحص صلاحية القيمة ولم تُحفظ القيمة الأصلية.",
+                    description = "عُثر على نمط يشبه بيانات اعتماد في مصدر محلي اختاره المستخدم. القيمة الأصلية محفوظة محلياً كما ظهرت، ولم تُفحص صلاحيتها أو تُستخدم خارجياً.",
                     severity = when (candidate.classification) {
                         SecretClass.PRIVATE_KEY_MATERIAL -> Severity.HIGH
                         SecretClass.PRIVATE_CREDENTIAL_CANDIDATE, SecretClass.TOKEN_CANDIDATE -> Severity.MEDIUM
@@ -148,7 +162,6 @@ class SecretDiscovery(private val options: SecretScanOptions = SecretScanOptions
         val candidates = mutableListOf<SecretCandidate>()
         val evidence = mutableListOf<Evidence>()
         val findings = mutableListOf<Finding>()
-        val seen = mutableSetOf<String>()
     }
     /** Full local source line, bounded to avoid rendering a pathological single-line file. */
     private fun sourceLineContext(text: String, matchStart: Int): String {

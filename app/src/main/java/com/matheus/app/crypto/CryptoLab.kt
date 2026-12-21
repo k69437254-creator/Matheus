@@ -1,5 +1,7 @@
 package com.matheus.app.crypto
 
+import com.matheus.app.io.StreamCompat
+
 import com.matheus.app.core.*
 import java.io.File
 import java.security.MessageDigest
@@ -30,7 +32,7 @@ class CryptoLab(
             dexEntries.take(maxDexEntries).forEach { entry ->
                 if (totalRead >= maxTotalDexBytes) { warnings += "تم بلوغ الحد الإجمالي لقراءة DEX ($maxTotalDexBytes بايت)"; return@forEach }
                 val readLimit = minOf(maxBytesPerDex, maxTotalDexBytes - totalRead)
-                val bytes = zip.getInputStream(entry).use { it.readNBytes(readLimit + 1) }
+                val bytes = zip.getInputStream(entry).use { StreamCompat.readUpTo(it, readLimit + 1) }
                 val scannedBytes = minOf(bytes.size, readLimit)
                 totalRead += scannedBytes
                 if (bytes.size > readLimit) warnings += "${entry.name}: تم الاقتصار على أول $readLimit بايت"

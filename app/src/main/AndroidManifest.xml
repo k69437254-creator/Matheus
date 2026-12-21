@@ -1,6 +1,24 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Voice talk with Matheux (SpeechRecognizer); requested at runtime -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Let SpeechRecognizer find the system recognition service on Android 11+ -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+    <!-- Target picker must enumerate installed apps on Android 11+ -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
+    <!-- Assistant replies while the app is in the background -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Optional floating banner; only used after explicit user grant in system settings -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Install an APK the agents delivered in chat, only when Aram taps install -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application
         android:allowBackup="false"
         android:label="Matheus"
@@ -14,5 +32,29 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- Keeps assistant/tool sessions alive in the background -->
+        <service
+            android:name=".background.MatheusBackgroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <!--
+          Frida Gadget runs in its own process. A native abort inside Gadget
+          (incompatible ART/device, script fault) kills only :gadget, never
+          the main UI process. Results return through the shared event store.
+        -->
+        <service
+            android:name=".frida.GadgetHostService"
+            android:exported="false"
+            android:process=":gadget" />
+        <!-- Delivered result files / voice notes, shared read-only on tap -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.matheus.app.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

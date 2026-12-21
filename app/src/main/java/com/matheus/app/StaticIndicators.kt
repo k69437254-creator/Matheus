@@ -1,10 +1,12 @@
 package com.matheus.app
 
+import com.matheus.app.io.StreamCompat
+
 import java.io.File
 import java.util.zip.ZipFile
 
 /** Local, heuristic APK indicators. This is triage, not a malware verdict. */
-internal object StaticIndicators {
+object StaticIndicators {
     data class Result(
         val urls: List<String>,
         val domains: List<String>,
@@ -56,7 +58,7 @@ internal object StaticIndicators {
                 }
                 dexEntriesScanned++
                 val readLimit = minOf(MAX_BYTES_PER_DEX, remaining)
-                val readBytes = zip.getInputStream(entry).use { it.readNBytes(readLimit + 1) }
+                val readBytes = zip.getInputStream(entry).use { StreamCompat.readUpTo(it, readLimit + 1) }
                 val bytes = if (readBytes.size > readLimit) readBytes.copyOf(readLimit) else readBytes
                 totalDexBytes += bytes.size
                 if (readBytes.size > readLimit) {
