@@ -147,8 +147,17 @@ object Scene3DPage {
           window.__sceneZoom = function () {};
           window.__sceneReset = function () { theta = 0.6; };
           function resize() {
-            canvas.width = container.clientWidth || 300;
-            canvas.height = container.clientHeight || 300;
+            // Cap backing-store size: a full-screen canvas redrawn
+            // every frame saturates weak GPUs / software renderers
+            // (the CI emulator wedged under it). CSS size is
+            // unchanged; the graph stays sharp enough at 720p.
+            var cw = container.clientWidth || 300;
+            var ch = container.clientHeight || 300;
+            var k = Math.min(1, 720 / Math.max(cw, ch));
+            canvas.width = Math.max(160, Math.round(cw * k));
+            canvas.height = Math.max(160, Math.round(ch * k));
+            canvas.style.width = cw + 'px';
+            canvas.style.height = ch + 'px';
           }
           window.addEventListener('resize', resize); resize();
           canvas.addEventListener('pointerdown', function (e) {
@@ -163,7 +172,10 @@ object Scene3DPage {
             dragging = false;
             if (moved >= 8) return;
             var rect = canvas.getBoundingClientRect();
-            var mx = e.clientX - rect.left, my = e.clientY - rect.top;
+            var mx = (e.clientX - rect.left) *
+              canvas.width / Math.max(1, rect.width);
+            var my = (e.clientY - rect.top) *
+              canvas.height / Math.max(1, rect.height);
             var best = null, bestD = 1e9;
             Object.keys(byId).forEach(function (id) {
               var e2 = byId[id];
@@ -178,9 +190,15 @@ object Scene3DPage {
               }
             }
           });
-          function frame() {
+          var lastFrame = 0;
+          function frame(now) {
             requestAnimationFrame(frame);
-            if (!dragging) theta += 0.0035;
+            // ~20 fps and paused while hidden: continuous
+            // full-canvas redraws starve weak devices/emulators.
+            if (document.hidden) return;
+            if (now && now - lastFrame < 50) return;
+            lastFrame = now || 0;
+            if (!dragging) theta += 0.01;
             var w = canvas.width, h = canvas.height;
             var cx = w / 2, cy = h / 2;
             var scale = Math.min(w, h) / 21;
@@ -517,8 +535,14 @@ object Scene3DPage {
         }).catch(function (e) { fail(e && e.message ? e.message : 'load-failed'); });
 
         const clock = new THREE.Clock();
-        function animate() {
+        let lastRender = 0;
+        function animate(now) {
           requestAnimationFrame(animate);
+          // Cap at ~30 fps and pause while hidden so a software
+          // renderer / weak GPU is not saturated by the scene.
+          if (document.hidden) { clock.getDelta(); return; }
+          if (now && now - lastRender < 33) return;
+          lastRender = now || 0;
           const dt = Math.min(clock.getDelta(), 0.05);
           if (autoRotate) targetTheta += dt * 0.12;
           theta += (targetTheta - theta) * 0.12;

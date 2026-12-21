@@ -72,6 +72,23 @@ Fixes (`Scene3DPage.kt`, `Scene3DView.kt`):
   stays local only: GitHub rejected workflow-file pushes from this
   integration with 403, lacking the workflows permission.)
 
+Run 50697084304 (head d9f0158, the timeout script above): build
+green again; the emulator step hit the new 900 s bound (the test
+process had started and Gadget had returned, per classification
+annotations), and the blind ADB-reconnect retry then failed fast
+with "No compatible devices connected" — the emulator itself was
+wedged, consistent with the two earlier 45 m cancellations. The
+likely load: the new fallback canvas redrew full-screen every
+animation frame with per-frame label measurement, and Three.js
+rendered uncapped, on a 2-core TCG emulator with SwiftShader.
+Fixes: fallback capped at ~20 fps, 720p backing store, paused
+while hidden (pointer coordinates rescaled); Three.js capped at
+~30 fps and paused while hidden; the scene instrumentation test
+now always destroys its WebView before closing the activity; the
+CI script timeout-bounds every adb install/shell/logcat call and,
+after a timeout, force-stops the app/test processes and retries
+only if the device still answers as healthy API 30.
+
 Honest limit: verified by local compile + unit tests + CI emulator;
 the actual WebGL render on Aram's arm64 phone still needs his live test.
 

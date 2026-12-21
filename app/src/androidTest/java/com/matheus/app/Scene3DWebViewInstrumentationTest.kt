@@ -120,6 +120,16 @@ class Scene3DWebViewInstrumentationTest {
             }
             assertTrue(read.await(10, TimeUnit.SECONDS))
             assertEquals(Scene3DPage.PAGE_URL, url.get())
+        } else {
+            // Always release the WebView/render loop before closing
+            // the activity, whatever the outcome was.
+            val destroyed = CountDownLatch(1)
+            main.post {
+                webView.stopLoading()
+                webView.destroy()
+                destroyed.countDown()
+            }
+            assertTrue(destroyed.await(10, TimeUnit.SECONDS))
         }
         scenario.close()
     }

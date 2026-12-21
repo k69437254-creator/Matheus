@@ -51,15 +51,15 @@ if [ -z "$device" ]; then
     echo "ADB preflight failed after 360 seconds: $preflight_reason" | tee "$diag/preflight-failure.txt"
     test_status=42
 else
-    adb -s "$device" shell getprop > "$diag/getprop.txt" 2>&1
-    adb -s "$device" shell cat /proc/meminfo > "$diag/meminfo-before.txt" 2>&1
-    adb -s "$device" shell cat /proc/cpuinfo > "$diag/cpuinfo.txt" 2>&1
-    adb -s "$device" shell settings put secure location_mode 0 > "$diag/location-disabled.txt" 2>&1
+    timeout 30 adb -s "$device" shell getprop > "$diag/getprop.txt" 2>&1
+    timeout 30 adb -s "$device" shell cat /proc/meminfo > "$diag/meminfo-before.txt" 2>&1
+    timeout 30 adb -s "$device" shell cat /proc/cpuinfo > "$diag/cpuinfo.txt" 2>&1
+    timeout 30 adb -s "$device" shell settings put secure location_mode 0 > "$diag/location-disabled.txt" 2>&1
     app_apk="app/build/outputs/apk/debug/app-debug.apk"
     test_apk="app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
-    adb -s "$device" install -r -g "$app_apk" > "$diag/preflight-install-app.txt" 2>&1
+    timeout 240 adb -s "$device" install -r -g "$app_apk" > "$diag/preflight-install-app.txt" 2>&1
     app_install_status=$?
-    adb -s "$device" install -r -g "$test_apk" > "$diag/preflight-install-test.txt" 2>&1
+    timeout 240 adb -s "$device" install -r -g "$test_apk" > "$diag/preflight-install-test.txt" 2>&1
     test_install_status=$?
     printf 'app_install_status=%s\ntest_install_status=%s\n' "$app_install_status" "$test_install_status" > "$diag/preflight-install-status.txt"
     if [ "$app_install_status" -ne 0 ] || [ "$test_install_status" -ne 0 ]; then
@@ -85,18 +85,18 @@ else
             test_status=44
         else
             # Reinstall after the refresh so Gradle and adb agree on the exact package state.
-            adb -s "$device" install -r -g "$app_apk" > "$diag/post-refresh-install-app.txt" 2>&1
+            timeout 240 adb -s "$device" install -r -g "$app_apk" > "$diag/post-refresh-install-app.txt" 2>&1
             app_refresh_status=$?
-            adb -s "$device" install -r -g "$test_apk" > "$diag/post-refresh-install-test.txt" 2>&1
+            timeout 240 adb -s "$device" install -r -g "$test_apk" > "$diag/post-refresh-install-test.txt" 2>&1
             test_refresh_status=$?
             if [ "$app_refresh_status" -ne 0 ] || [ "$test_refresh_status" -ne 0 ]; then
                 echo "Post-refresh APK install failed; instrumentation was not started." | tee "$diag/adb-refresh-failure.txt"
                 test_status=45
             else
-                adb -s "$device" shell getprop sys.boot_completed > "$diag/post-install-boot-completed.txt" 2>&1
-                adb -s "$device" shell cmd package list packages > "$diag/post-install-packages.txt" 2>&1
-                adb -s "$device" get-state > "$diag/post-install-adb-state.txt" 2>&1
-                adb -s "$device" logcat -c
+                timeout 30 adb -s "$device" shell getprop sys.boot_completed > "$diag/post-install-boot-completed.txt" 2>&1
+                timeout 60 adb -s "$device" shell cmd package list packages > "$diag/post-install-packages.txt" 2>&1
+                timeout 30 adb -s "$device" get-state > "$diag/post-install-adb-state.txt" 2>&1
+                timeout 30 adb -s "$device" logcat -c
                 adb -s "$device" logcat -b main -b system -b crash -v threadtime > "$diag/logcat-stream.txt" 2>&1 &
                 logcat_pid=$!
                 sleep 2
@@ -106,18 +106,32 @@ else
                 timeout 900 gradle --no-daemon --max-workers=1 connectedDebugAndroidTest > "$diag/gradle-instrumentation.log" 2>&1
                 test_status=$?
                 if [ "$test_status" -eq 124 ]; then
-                    echo "Instrumentation timed out after 900s; retrying once after ADB reconnect" >> "$diag/gradle-instrumentation.log"
-                    timeout 60 adb -s "$device" reconnect > "$diag/adb-reconnect.txt" 2>&1
+                    echo "Instrumentation timed out after 900s" >> "$diag/gradle-instrumentation.log"
+                    # A wedged test process can pin the emulator;
+                    # force-stop it, then retry only if the device
+                    # still answers as a healthy API 30 device
+                    # (run 50697084304 retried blindly into
+                    # "No compatible devices connected").
+                    timeout 30 adb -s "$device" shell am force-stop com.matheus.app >> "$diag/adb-reconnect.txt" 2>&1
+                    timeout 30 adb -s "$device" shell am force-stop com.matheus.app.test >> "$diag/adb-reconnect.txt" 2>&1
+                    timeout 60 adb -s "$device" reconnect >> "$diag/adb-reconnect.txt" 2>&1
                     timeout 90 adb -s "$device" wait-for-device >> "$diag/adb-reconnect.txt" 2>&1
-                    timeout 900 gradle --no-daemon --max-workers=1 connectedDebugAndroidTest >> "$diag/gradle-instrumentation.log" 2>&1
-                    test_status=$?
+                    retry_sdk=$(timeout 30 adb -s "$device" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' | tr -d '\n')
+                    retry_boot=$(timeout 30 adb -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' | tr -d '\n')
+                    echo "retry health: sdk=$retry_sdk boot_completed=$retry_boot" >> "$diag/adb-reconnect.txt"
+                    if [ "$retry_sdk" = "30" ] && [ "$retry_boot" = "1" ]; then
+                        timeout 900 gradle --no-daemon --max-workers=1 connectedDebugAndroidTest >> "$diag/gradle-instrumentation.log" 2>&1
+                        test_status=$?
+                    else
+                        echo "Emulator unhealthy after timeout; not retrying" >> "$diag/gradle-instrumentation.log"
+                    fi
                 fi
                 cat "$diag/gradle-instrumentation.log"
-                adb -s "$device" shell cat /proc/meminfo > "$diag/meminfo-after.txt" 2>&1
+                timeout 30 timeout 30 adb -s "$device" shell cat /proc/meminfo > "$diag/meminfo-after.txt" 2>&1
                 timeout 60 adb -s "$device" shell dumpsys activity processes > "$diag/activity-processes.txt" 2>&1
                 timeout 60 adb -s "$device" shell dumpsys cpuinfo > "$diag/cpuinfo-after.txt" 2>&1
-                adb -s "$device" logcat -b main -b system -b crash -d -t 12000 -v threadtime > "$diag/logcat-final.txt" 2>&1
-                adb -s "$device" shell ls -l /data/anr > "$diag/anr-files.txt" 2>&1
+                timeout 60 adb -s "$device" logcat -b main -b system -b crash -d -t 12000 -v threadtime > "$diag/logcat-final.txt" 2>&1
+                timeout 30 adb -s "$device" shell ls -l /data/anr > "$diag/anr-files.txt" 2>&1
                 timeout 60 adb -s "$device" pull /data/anr "$diag/anr" > "$diag/anr-pull.txt" 2>&1
                 timeout 120 adb -s "$device" bugreport "$diag/bugreport" > "$diag/bugreport.txt" 2>&1
                 kill "$logcat_pid" 2>/dev/null
